@@ -1,0 +1,137 @@
+import { execFile, fork } from 'node:child_process';
+import { promisify } from 'node:util';
+import { createRequire } from 'node:module';
+import { randomUUID } from 'node:crypto';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { readAccount, writePrivate, ProxyError } from './state.mjs';
+
+const execute = promisify(execFile);
+const CLIENT_ID = 'aebc6443-996d-45c2-90f0-388ff96faa56';
+const AUTHORITY = 'https://login.microsoftonline.com/organizations';
+const SCOPE = '42c8f7bd-c7a8-4ba9-bc1c-91edfb716247/.default';
+
+export function githubEnvironment() {
+  const env = { ...process.env };
+  delete env.GH_TOKEN;
+  delete env.GITHUB_TOKEN;
+  return env;
+}
+
+export async function githubToken(signal) {
+  try {
+    const { stdout } = await execute('gh', ['auth', 'token', '--hostname', 'github.com'], {
+      env: githubEnvironment(), signal, timeout: 15_000, maxBuffer: 64 * 1024,
+    });
+    const token = stdout.trim();
+    if (!token || /[\r\n\s]/.test(token)) throw new ProxyError('GITHUB_LOGIN_REQUIRED', 401);
+    return token;
+  } catch (error) {
+    if (signal?.aborted) throw signal.reason;
+    if (error instanceof ProxyError) throw error;
+    throw new ProxyError('GITHUB_LOGIN_REQUIRED', 401);
+  }
+}
+
+export async function brokerRequest(operation, accountId, signal) {
+  if (process.platform !== 'darwin') throw new ProxyError('M365_REQUIRES_MACOS', 503);
+  signal?.throwIfAborted();
+  let modulePath;
+  try {
+    modulePath = createRequire(import.meta.url).resolve('@azure/msal-node-extensions');
+  } catch {
+    throw new ProxyError('M365_BROKER_NOT_INSTALLED', 503);
+  }
+  return new Promise((resolve, reject) => {
+    const child = fork(fileURLToPath(new URL('./broker-worker.mjs', import.meta.url)), [modulePath], {
+      execPath: process.execPath, execArgv: [], env: githubEnvironment(),
+      stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+    });
+    let response;
+    let failed = false;
+    let stopping = false;
+    let escalation;
+    const stop = () => {
+      if (stopping) return;
+      stopping = true;
+      child.kill('SIGTERM');
+      escalation = setTimeout(() => child.kill('SIGKILL'), 1000);
+    };
+    const deadline = setTimeout(() => { failed = true; stop(); }, 120_000);
+    const onAbort = () => stop();
+    child.on('error', () => { failed = true; stop(); });
+    child.on('message', message => {
+      if (response || JSON.stringify(message).length > 1024 * 1024) {
+        failed = true;
+        stop();
+      } else {
+        response = message;
+      }
+    });
+    child.once('close', (code, exitSignal) => {
+      clearTimeout(deadline);
+      clearTimeout(escalation);
+      signal?.removeEventListener('abort', onAbort);
+      if (signal?.aborted) reject(signal.reason);
+      else if (failed || code !== 0 || exitSignal || !response) {
+        reject(new ProxyError('M365_BROKER_PROCESS_FAILED', 503));
+      } else if (response.kind === 'error') {
+        const codes = { cancelled: 'M365_CANCELLED', 'auth-required': 'M365_LOGIN_REQUIRED',
+          'load-failed': 'M365_BROKER_NOT_INSTALLED', unavailable: 'M365_BROKER_UNAVAILABLE' };
+        reject(new ProxyError(codes[response.code] || 'M365_AUTH_FAILED', 401));
+      } else resolve(response);
+    });
+    signal?.addEventListener('abort', onAbort, { once: true });
+    if (signal?.aborted) stop();
+    else child.send({ operation, clientId: CLIENT_ID, authority: AUTHORITY, scopes: [SCOPE],
+      accountId, correlationId: randomUUID(), forceRefresh: false },
+    error => { if (error) { failed = true; stop(); } });
+  });
+}
+
+function validCredential(reply, account) {
+  const credential = reply?.kind === 'credential' && reply.credential;
+  if (!credential || typeof credential.accessToken !== 'string' || !credential.accessToken
+    || !Number.isFinite(credential.expiresAt) || credential.expiresAt <= Date.now() + 60_000
+    || !credential.account?.nativeAccountId || !credential.account.homeAccountId
+    || (account && (credential.account.homeAccountId !== account.homeAccountId
+      || credential.account.nativeAccountId !== account.nativeAccountId))) {
+    throw new ProxyError('M365_CREDENTIAL_REJECTED', 401);
+  }
+  return credential;
+}
+
+export async function loginMicrosoft(directory, signal, run = brokerRequest) {
+  const credential = validCredential(await run('interactive', undefined, signal));
+  await writePrivate(join(directory, 'm365-account.json'), JSON.stringify({
+    nativeAccountId: credential.account.nativeAccountId,
+    homeAccountId: credential.account.homeAccountId,
+  }));
+}
+
+export function microsoftTokenProvider(directory, run = brokerRequest, lifetimeSignal) {
+  let cached;
+  let pending;
+  return async signal => {
+    signal?.throwIfAborted();
+    if (!pending) {
+      pending = (async () => {
+        const account = await readAccount(directory);
+        if (cached?.expiresAt > Date.now() + 5 * 60_000
+          && cached.account.homeAccountId === account.homeAccountId
+          && cached.account.nativeAccountId === account.nativeAccountId) return cached.accessToken;
+        cached = validCredential(await run('silent', account.nativeAccountId, lifetimeSignal), account);
+        return cached.accessToken;
+      })().finally(() => { pending = undefined; });
+    }
+    // A disconnected request must not cancel another request's shared silent acquisition.
+    const token = await new Promise((resolve, reject) => {
+      const onAbort = () => reject(signal.reason);
+      signal?.addEventListener('abort', onAbort, { once: true });
+      pending.then(resolve, reject).finally(() => signal?.removeEventListener('abort', onAbort));
+      if (signal?.aborted) onAbort();
+    });
+    signal?.throwIfAborted();
+    return token;
+  };
+}

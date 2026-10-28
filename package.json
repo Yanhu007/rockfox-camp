@@ -1,0 +1,20 @@
+{
+  "name": "rockfox-ms-llm-gateway",
+  "version": "0.1.0",
+  "description": "Standalone loopback GitHub Copilot and Microsoft 365 Copilot inference gateway",
+  "type": "module",
+  "private": true,
+  "engines": { "node": ">=22.12.0" },
+  "repository": { "type": "git", "url": "https://github.com/Yanhu007/rockfox-ms-llm-gateway.git" },
+  "bin": { "rockfox-ms-llm-gateway": "cli.mjs", "copilot-llm-proxy": "cli.mjs" },
+  "files": ["*.mjs", "README.md"],
+  "scripts": {
+    "build": "node build.mjs",
+    "prepack": "npm run build",
+    "start": "node cli.mjs serve",
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "@azure/msal-node-extensions": "5.3.1"
+  }
+}

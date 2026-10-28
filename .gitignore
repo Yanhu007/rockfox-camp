@@ -147,3 +147,10 @@ vite.config.ts.timestamp-*
 
 # Turbo Repo
 .turbo
+
+# Local gateway credentials, client exports and private backups
+proxy.key
+m365-account.json
+claude-*-gateway.json
+*.backup-*
+*.tmp
