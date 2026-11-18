@@ -60,4 +60,16 @@ test('unreadable and unknown upstream errors never expose arbitrary messages or 
   }, { status: 400 }));
   assert.equal(required.reason, 'invalid-parameter');
   assert.deepEqual(required.parameters, ['max_tokens']);
+  for (const [code, payload] of [
+    ['access_blocked', { error: { code: 'access_blocked', message: 'PRIVATE_POLICY_TEXT', type: 'invalid_request_error' } }],
+    ['copilot_cli_entra_access_disabled', { code: 'copilot_cli_entra_access_disabled', message: 'PRIVATE_POLICY_TEXT' }],
+  ]) {
+    const policy = await upstreamRejection(Response.json(payload, { status: 403 }));
+    assert.deepEqual(policy, { upstreamCode: code, parameters: [], reason: 'application-policy' });
+  }
+  const entitlement = await upstreamRejection(Response.json({
+    error: { code: 'model_not_allowed', message: 'model is not allowed for this user' },
+  }, { status: 403 }));
+  assert.equal(entitlement.upstreamCode, 'model_not_allowed');
+  assert.notEqual(entitlement.reason, 'application-policy');
 });

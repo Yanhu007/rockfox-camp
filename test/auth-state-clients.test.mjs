@@ -3,9 +3,12 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readFile, writeFile, stat, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { initialize, readAccount, writePrivate, createAudit } from '../state.mjs';
-import { githubEnvironment, loginMicrosoft, microsoftTokenProvider } from '../auth.mjs';
-import { configureCodex, configureClaude, exportClaude, installService } from '../clients.mjs';
+import { initialize, readAccount, writePrivate, createAudit, stateDirectory } from '../state.mjs';
+import {
+  assertM365Supported, brokerRequest, githubEnvironment, isM365Supported,
+  loginMicrosoft, M365_CLIENT_ID, microsoftTokenProvider,
+} from '../auth.mjs';
+import { configureCodex, configureClaude, configureClaudePath, exportClaude, installService } from '../clients.mjs';
 import { createProviders, limitedJson } from '../providers.mjs';
 
 async function directory(t) {
@@ -40,12 +43,15 @@ test('injected GitHub credentials are removed without changing process environme
   assert.equal(before.PATH, process.env.PATH);
 });
 
-test('Microsoft sign-in persists only exact account metadata, then silently renews with single-flight acquisition', async t => {
+test('Microsoft sign-in persists only exact account metadata on Windows, then silently renews with single-flight acquisition', async t => {
   const path = await directory(t);
+  assert.equal(M365_CLIENT_ID, '0ec893e0-5785-4de6-99da-4ed124e5296c');
+  assert.equal(isM365Supported('win32'), true);
+  assert.equal(isM365Supported('darwin'), false);
   await loginMicrosoft(path, undefined, async operation => {
     assert.equal(operation, 'interactive');
     return credential();
-  });
+  }, 'win32');
   const saved = await readFile(join(path, 'm365-account.json'), 'utf8');
   assert(!saved.includes('private-upstream-token'));
   let calls = 0;
@@ -54,30 +60,49 @@ test('Microsoft sign-in persists only exact account metadata, then silently rene
     assert.equal(id, account.nativeAccountId);
     calls++;
     return credential();
-  });
+  }, undefined, 'win32');
   const signal = new AbortController().signal;
   assert.deepEqual(await Promise.all([acquire(signal), acquire(signal)]), ['private-upstream-token', 'private-upstream-token']);
   await acquire(signal);
   assert.equal(calls, 1);
   await writePrivate(join(path, 'm365-account.json'), JSON.stringify({ ...account, homeAccountId: 'replacement' }));
   await assert.rejects(acquire(signal), { code: 'M365_CREDENTIAL_REJECTED' });
-  await assert.rejects(loginMicrosoft(path, undefined, async () => ({ kind: 'credential', credential: null })),
+  await assert.rejects(loginMicrosoft(path, undefined, async () => ({ kind: 'credential', credential: null }), 'win32'),
     { code: 'M365_CREDENTIAL_REJECTED' });
   const controller = new AbortController();
   controller.abort();
   await assert.rejects(acquire(controller.signal));
 });
 
+test('macOS and other unsupported M365 hosts fail closed before reading or mutating credentials', async t => {
+  const path = await directory(t);
+  await writePrivate(join(path, 'm365-account.json'), JSON.stringify(account));
+  const before = await readFile(join(path, 'm365-account.json'), 'utf8');
+  let invoked = false;
+  const run = async () => { invoked = true; return credential(); };
+  assert.throws(() => assertM365Supported('darwin'), { code: 'M365_PROVIDER_DISABLED', status: 503 });
+  await assert.rejects(brokerRequest('accounts', undefined, undefined, 'darwin'), { code: 'M365_PROVIDER_DISABLED' });
+  await assert.rejects(loginMicrosoft(path, undefined, run, 'darwin'), { code: 'M365_PROVIDER_DISABLED' });
+  const acquire = microsoftTokenProvider(path, run, undefined, 'darwin');
+  await assert.rejects(acquire(new AbortController().signal), { code: 'M365_PROVIDER_DISABLED' });
+  assert.equal(invoked, false);
+  assert.equal(await readFile(join(path, 'm365-account.json'), 'utf8'), before);
+  assert.equal(stateDirectory('win32', { APPDATA: 'C:\\Users\\test\\AppData\\Roaming' }, 'C:\\Users\\test'),
+    join('C:\\Users\\test\\AppData\\Roaming', 'copilot-llm-proxy'));
+  assert.equal(configureClaudePath('C:\\Users\\test', 'win32', { LOCALAPPDATA: 'C:\\Users\\test\\AppData\\Local' }),
+    join('C:\\Users\\test\\AppData\\Local', 'Claude-3p', 'configLibrary'));
+});
+
 test('Microsoft caller cancellation does not poison another concurrent silent renewal', async t => {
   const path = await directory(t);
-  await loginMicrosoft(path, undefined, async () => credential());
+  await loginMicrosoft(path, undefined, async () => credential(), 'win32');
   let resolve;
   let entered;
   const started = new Promise(done => { entered = done; });
   const acquire = microsoftTokenProvider(path, async () => {
     entered();
     return new Promise(done => { resolve = done; });
-  });
+  }, undefined, 'win32');
   const controller = new AbortController();
   const cancelled = acquire(controller.signal);
   await started;
@@ -91,12 +116,15 @@ test('Microsoft caller cancellation does not poison another concurrent silent re
 test('provider contracts preserve private fixed origins and replace all downstream authentication', async () => {
   const calls = [];
   const providers = createProviders('/unused', {
+    platform: 'win32',
     tokens: { github: async () => 'github-secret', m365: async () => 'm365-secret' },
     fetch: async (url, options) => {
       calls.push([url, options]);
       return new Response('{"data":[{"id":"claude-test","supported_endpoints":["/v1/messages"]},{}]}');
     },
   });
+  assert.equal(providers.isSupported('github'), true);
+  assert.equal(providers.isSupported('m365'), true);
   const signal = new AbortController().signal;
   await providers.send('github', '/responses', { model: 'gpt-test' }, signal, { authorization: 'BAD' });
   await providers.send('m365', '/v1/messages', { model: 'claude-test' }, signal,
@@ -113,6 +141,15 @@ test('provider contracts preserve private fixed origins and replace all downstre
   assert.equal(catalog[0].type, 'model');
   assert.equal(catalog[0].display_name, 'claude-test');
   providers.close();
+
+  const darwinProviders = createProviders('/unused', {
+    platform: 'darwin',
+    tokens: { github: async () => 'github-secret', m365: async () => { throw Error('Must not acquire'); } },
+  });
+  assert.equal(darwinProviders.isSupported('github'), true);
+  assert.equal(darwinProviders.isSupported('m365'), false);
+  await assert.rejects(darwinProviders.send('m365', '/models', undefined, signal), { code: 'M365_PROVIDER_DISABLED' });
+  darwinProviders.close();
 });
 
 test('bounded catalog parsing rejects invalid, empty, oversized and rejected upstreams', async () => {

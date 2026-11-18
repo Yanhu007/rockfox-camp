@@ -28,10 +28,13 @@ function reply(res, status, value) {
   res.end(JSON.stringify(value));
 }
 
-function failure(res, status, code, id, rejection) {
-  const detail = rejection?.parameters.length
-    ? ` (${rejection.reason}: ${rejection.parameters.join(', ')})` : '';
-  reply(res, status, { type: 'error', error: { type: 'proxy_error', code, message: `${code}${detail}`,
+function failure(res, status, code, id, rejection, detail) {
+  const suffix = rejection?.reason === 'application-policy'
+    ? `: Microsoft 365 blocked model access for this application by policy (HTTP ${status}, ${rejection.upstreamCode}). Contact your administrator or support to confirm access.`
+    : rejection?.parameters.length
+      ? ` (${rejection.reason}: ${rejection.parameters.join(', ')})`
+      : detail ? `: ${detail}` : '';
+  reply(res, status, { type: 'error', error: { type: 'proxy_error', code, message: `${code}${suffix}`,
     ...rejection }, request_id: id });
 }
 
@@ -58,6 +61,13 @@ export async function startGateway({
   key, providers, audit, port = 18189, maximum = 32 * 1024 * 1024,
   timeoutMs = 10 * 60_000, maximumConcurrent = 8,
 }) {
+  const providerSupported = owner => providers.isSupported ? providers.isSupported(owner) : true;
+  const assertProviderSupported = owner => {
+    if (!providerSupported(owner)) {
+      throw new ProxyError('M365_PROVIDER_DISABLED', 503,
+        'Microsoft 365 Copilot is unavailable on this platform. Choose a GitHub Copilot model instead.');
+    }
+  };
   const controllers = new Set();
   const pending = new Set();
   let active = 0;
@@ -117,7 +127,7 @@ export async function startGateway({
       }
       if (path === '/health' && req.method === 'GET') {
         action = 'health';
-        reply(res, 200, { status: 'ok', providers: ['github', 'm365'] });
+        reply(res, 200, { status: 'ok', providers: ['github', 'm365'].filter(providerSupported) });
       } else if ((isCatalog || modelLookup) && req.method === 'GET') {
         action = modelLookup ? 'model' : 'models';
         phase = 'catalog';
@@ -128,8 +138,10 @@ export async function startGateway({
           || (query.has('after_id') && query.has('before_id'))) {
           throw new ProxyError('INVALID_MODEL_PAGINATION', 400);
         }
-        // Mixed discovery is all-or-error; an unavailable provider is never silently omitted.
-        const groups = await Promise.all((provider ? [provider] : ['github', 'm365']).map(async owner => {
+        if (provider) assertProviderSupported(provider);
+        // Mixed discovery queries supported providers and remains all-or-error among them.
+        const owners = provider ? [provider] : ['github', 'm365'].filter(providerSupported);
+        const groups = await Promise.all(owners.map(async owner => {
           const models = await providers.models(owner, controller.signal);
           return models.filter(model => !match?.[2] || /^claude-/i.test(model.id))
             .map(model => provider ? model : { ...model, id: `${owner}/${model.id}` });
@@ -168,6 +180,7 @@ export async function startGateway({
         } else if (/^(github|m365)\//.test(body.model)) {
           throw new ProxyError('SCOPED_ROUTE_REQUIRES_RAW_MODEL', 400);
         }
+        assertProviderSupported(provider);
         if (match?.[2] && !/^claude-/i.test(body.model)) throw new ProxyError('CLAUDE_MODEL_REQUIRED', 400);
         if (provider === 'm365' && match?.[2] && path.startsWith('/v1/messages')) {
           const adapted = adaptDesktopCache(body);
@@ -221,16 +234,23 @@ export async function startGateway({
                     if (['message_stop', 'response.completed'].includes(line.slice(7))) complete = true;
                     if (['error', 'response.failed', 'response.incomplete'].includes(line.slice(7))) domainError = true;
                   }
-                  if (line.startsWith('data: {')) {
-                    try {
-                      const data = JSON.parse(line.slice(6));
-                      if (data.error || data.response?.error
-                        || ['failed', 'incomplete', 'cancelled'].includes(data.response?.status)
-                        || ['error', 'response.failed', 'response.incomplete'].includes(data.type)) {
-                        domainError = true;
-                      }
-                      if (['message_stop', 'response.completed'].includes(data.type)) complete = true;
-                    } catch { /* Forward unknown SSE data verbatim; it is not completion evidence. */ }
+                  if (line.startsWith('data: ')) {
+                    const payload = line.slice(6).trim();
+                    if (payload && payload !== '[DONE]') {
+                      try {
+                        const data = JSON.parse(payload);
+                        if (!data || typeof data !== 'object' || Array.isArray(data)) {
+                          domainError = true;
+                        } else {
+                          if (data.error || data.response?.error
+                            || ['failed', 'incomplete', 'cancelled'].includes(data.response?.status)
+                            || ['error', 'response.failed', 'response.incomplete'].includes(data.type)) {
+                            domainError = true;
+                          }
+                          if (['message_stop', 'response.completed'].includes(data.type)) complete = true;
+                        }
+                      } catch { /* Forward unknown SSE data verbatim; it is not completion evidence. */ }
+                    }
                   }
                 }
               }
@@ -256,9 +276,10 @@ export async function startGateway({
       status = timedOut ? 504 : controller.signal.aborted ? (controller.signal.reason?.status || 499)
         : error instanceof ProxyError ? error.status : 502;
       outcome = timedOut ? 'timeout' : controller.signal.aborted ? 'cancelled' : bytes ? 'partial' : 'failure';
+      const detail = !timedOut && !controller.signal.aborted && error instanceof ProxyError ? error.detail : undefined;
       controller.abort();
       if (res.headersSent) res.destroy();
-      else failure(res, status, code, id, rejection);
+      else failure(res, status, code, id, rejection, detail);
     } finally {
       clearTimeout(deadline);
       res.removeListener('close', disconnect);

@@ -4,16 +4,20 @@ import { join } from 'node:path';
 import { randomBytes, randomUUID } from 'node:crypto';
 
 export class ProxyError extends Error {
-  constructor(code, status = 502) {
-    super(code);
+  constructor(code, status = 502, detail) {
+    super(detail ? `${code}: ${detail}` : code);
     this.code = code;
     this.status = status;
+    this.detail = detail;
   }
 }
 
-export function stateDirectory() {
-  return process.env.COPILOT_PROXY_HOME
-    || join(homedir(), 'Library', 'Application Support', 'copilot-llm-proxy');
+export function stateDirectory(platform = process.platform, env = process.env, home = homedir()) {
+  if (env.COPILOT_PROXY_HOME) return env.COPILOT_PROXY_HOME;
+  if (platform === 'win32') {
+    return join(env.APPDATA || join(home, 'AppData', 'Roaming'), 'copilot-llm-proxy');
+  }
+  return join(home, 'Library', 'Application Support', 'copilot-llm-proxy');
 }
 
 export async function writePrivate(path, value) {

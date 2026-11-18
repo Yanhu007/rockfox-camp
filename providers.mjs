@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { githubToken, microsoftTokenProvider } from './auth.mjs';
+import { assertM365Supported, githubToken, isM365Supported, microsoftTokenProvider } from './auth.mjs';
 import { ProxyError } from './state.mjs';
 
 const ORIGINS = {
@@ -8,12 +8,20 @@ const ORIGINS = {
 };
 
 export function createProviders(directory, options = {}) {
+  const platform = options.platform || process.platform;
   const lifetime = new AbortController();
-  const tokens = options.tokens || { github: githubToken, m365: microsoftTokenProvider(directory, undefined, lifetime.signal) };
+  const tokens = options.tokens || {
+    github: githubToken,
+    m365: microsoftTokenProvider(directory, undefined, lifetime.signal, platform),
+  };
   const request = options.fetch || globalThis.fetch;
   return {
+    isSupported(provider) {
+      return provider === 'github' || (provider === 'm365' && isM365Supported(platform));
+    },
     close() { lifetime.abort(); },
     async send(provider, endpoint, body, signal, clientHeaders = {}) {
+      if (provider === 'm365') assertM365Supported(platform);
       const token = await tokens[provider](signal);
       signal.throwIfAborted();
       const id = randomUUID();

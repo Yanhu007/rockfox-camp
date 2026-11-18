@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { parseArgs } from 'node:util';
 import { initialize, stateDirectory, createAudit, ProxyError } from './state.mjs';
-import { loginMicrosoft } from './auth.mjs';
+import { assertM365Supported, loginMicrosoft } from './auth.mjs';
 import { createProviders } from './providers.mjs';
 import { startGateway } from './server.mjs';
 import { configureCodex, configureClaude, exportClaude, installService } from './clients.mjs';
@@ -22,7 +22,7 @@ async function main() {
 
 Commands:
   init                 Create private local state (no upstream tokens are saved)
-  login-m365           Explicit Microsoft Native Broker sign-in
+  login-m365           Explicit Microsoft Native Broker sign-in (Windows only)
   serve                Run the loopback-only gateway
   models               Query the selected provider through the gateway
   smoke                Run a small nonstreaming request (--model required)
@@ -33,7 +33,7 @@ Commands:
 
 Options:
   --port 18189         Local port
-  --provider github    github or m365 (no automatic fallback)
+  --provider github    github (all hosts) or m365 (Windows only; no automatic fallback)
   --model MODEL        Exact live model ID for smoke/configure-codex
   --wire responses     responses, messages, or chat (smoke)
 
@@ -109,8 +109,10 @@ GitHub authentication: existing gh keychain login; injected tokens are ignored.`
     }
     console.log(JSON.stringify(await configureCodex({ ...state, url, provider, model: values.model })));
   } else if (command === 'export-claude') {
+    if (provider === 'm365') assertM365Supported();
     console.log(JSON.stringify(await exportClaude({ ...state, url, provider })));
   } else if (command === 'configure-claude') {
+    if (provider === 'm365') assertM365Supported();
     console.log(JSON.stringify(await configureClaude({ ...state, url, provider })));
   } else if (command === 'install-service') {
     console.log(JSON.stringify(await installService({ ...state, port })));
@@ -118,6 +120,6 @@ GitHub authentication: existing gh keychain login; injected tokens are ignored.`
 }
 
 main().catch(error => {
-  process.stderr.write(`${error instanceof ProxyError ? error.code : 'COMMAND_FAILED'}\n`);
+  process.stderr.write(`${error instanceof ProxyError ? error.message : 'COMMAND_FAILED'}\n`);
   process.exitCode = 1;
 });

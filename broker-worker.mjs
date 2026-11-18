@@ -2,9 +2,9 @@ import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 
 const require = createRequire(import.meta.url);
-const CLIENT = 'aebc6443-996d-45c2-90f0-388ff96faa56';
-const AUTHORITY = 'https://login.microsoftonline.com/organizations';
-const SCOPE = '42c8f7bd-c7a8-4ba9-bc1c-91edfb716247/.default';
+export const M365_CLIENT_ID = '0ec893e0-5785-4de6-99da-4ed124e5296c';
+export const M365_AUTHORITY = 'https://login.microsoftonline.com/organizations';
+export const M365_SCOPE = '42c8f7bd-c7a8-4ba9-bc1c-91edfb716247/.default';
 const CANCELLATIONS = new Set(['user_cancelled', 'user_canceled', 'user_cancel', 'user_canceled_error']);
 
 function accountBinding(account) {
@@ -20,8 +20,8 @@ function failure(code) {
 
 export async function executeBroker(request, loadPlugin) {
   if (!request || !['accounts', 'interactive', 'silent'].includes(request.operation)
-    || request.clientId !== CLIENT || request.authority !== AUTHORITY
-    || !Array.isArray(request.scopes) || request.scopes.length !== 1 || request.scopes[0] !== SCOPE
+    || request.clientId !== M365_CLIENT_ID || request.authority !== M365_AUTHORITY
+    || !Array.isArray(request.scopes) || request.scopes.length !== 1 || request.scopes[0] !== M365_SCOPE
     || typeof request.correlationId !== 'string'
     || (request.operation === 'silent' && (typeof request.accountId !== 'string' || !request.accountId))) {
     return failure('failed');
@@ -37,11 +37,11 @@ export async function executeBroker(request, loadPlugin) {
   // Keep the official default logger; native diagnostic callbacks are not needed.
   try {
     if (request.operation === 'accounts') {
-      const accounts = await broker.getAllAccounts(CLIENT, request.correlationId);
+      const accounts = await broker.getAllAccounts(M365_CLIENT_ID, request.correlationId);
       return { kind: 'accounts', accounts: accounts.map(accountBinding) };
     }
     const parameters = {
-      clientId: CLIENT, authority: AUTHORITY, scopes: [SCOPE],
+      clientId: M365_CLIENT_ID, authority: M365_AUTHORITY, scopes: [M365_SCOPE],
       correlationId: request.correlationId, accountId: request.accountId,
       forceRefresh: request.forceRefresh === true,
     };

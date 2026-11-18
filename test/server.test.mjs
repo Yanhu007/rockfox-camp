@@ -174,6 +174,8 @@ test('upstream HTTP, JSON, domain and incomplete-stream failures are not success
     ['data: {"type":"response.output_text.delta","delta":"PRIVATE_OUTPUT"}\n\n', 'INCOMPLETE_UPSTREAM_STREAM'],
     ['data: {"type":"response.failed","error":{"message":"PRIVATE_ERROR"}}\n\n', 'UPSTREAM_DOMAIN_FAILURE'],
     ['data: {"type":"response.completed","response":{"status":"incomplete"}}\n\n', 'UPSTREAM_DOMAIN_FAILURE'],
+    ['data: null\n\nevent: response.completed\ndata: {"type":"response.completed"}\n\n', 'UPSTREAM_DOMAIN_FAILURE'],
+    ['data: []\n\nevent: response.completed\ndata: {"type":"response.completed"}\n\n', 'UPSTREAM_DOMAIN_FAILURE'],
   ]) {
     await t.test(code, async t => {
       const f = await fixture(t, { providers: { send: async () => new Response(source, {
@@ -276,4 +278,64 @@ test('only the explicitly selected M365 Desktop route adapts 1h cache TTL and re
     assert.equal(f.calls.at(-1)[2].cache_control.ttl, desktop ? '5m' : '1h');
     assert.equal(f.records.at(-1).cacheTtlAdaptations, desktop ? 1 : undefined);
   }
+});
+
+test('application-policy rejections surface safe policy codes without exposing raw body text', async t => {
+  for (const [code, payload] of [
+    ['access_blocked', { error: { code: 'access_blocked', message: 'PRIVATE_POLICY_TEXT', type: 'invalid_request_error' } }],
+    ['copilot_cli_entra_access_disabled', { code: 'copilot_cli_entra_access_disabled', message: 'PRIVATE_POLICY_TEXT' }],
+  ]) {
+    await t.test(code, async t => {
+      const f = await fixture(t, { providers: {
+        send: async () => Response.json(payload, { status: 403 }),
+      } });
+      const response = await f.request('/m365/claude/v1/messages?beta=true', { model: 'claude-test' });
+      const body = await response.json();
+      assert.equal(response.status, 403);
+      assert.equal(body.error.upstreamCode, code);
+      assert.equal(body.error.reason, 'application-policy');
+      assert(body.error.message.includes('blocked model access for this application by policy'));
+      assert(body.error.message.includes(code));
+      await f.gateway.close();
+      const log = await readFile(join(f.directory, 'gateway.log'), 'utf8');
+      assert(!JSON.stringify(body).includes('PRIVATE_POLICY_TEXT'));
+      assert(!log.includes('PRIVATE_POLICY_TEXT'));
+      assert.equal(f.records.at(-1).upstreamCode, code);
+      assert.equal(f.records.at(-1).reason, 'application-policy');
+    });
+  }
+});
+
+test('unsupported M365 platform omits M365 from health/mixed discovery and rejects M365 routes before upstream calls', async t => {
+  let m365Touched = false;
+  const f = await fixture(t, { providers: {
+    isSupported: provider => provider === 'github',
+    models: async provider => {
+      if (provider === 'm365') m365Touched = true;
+      return [{ id: `${provider}-model` }];
+    },
+    send: async provider => {
+      if (provider === 'm365') m365Touched = true;
+      return Response.json({ content: [{ type: 'text', text: 'OK' }] });
+    },
+  } });
+  const health = await (await f.request('/health')).json();
+  assert.deepEqual(health.providers, ['github']);
+  const mixed = await (await f.request('/v1/models')).json();
+  assert.deepEqual(mixed.data.map(m => m.id), ['github/github-model']);
+  for (const [path, body] of [
+    ['/m365/v1/models', undefined],
+    ['/m365/claude/v1/models', undefined],
+    ['/m365/claude/v1/models/claude-test?beta=true', undefined],
+    ['/m365/claude/v1/messages', { model: 'claude-test', messages: [] }],
+    ['/v1/messages', { model: 'm365/claude-test', messages: [] }],
+  ]) {
+    const response = await f.request(path, body);
+    const payload = await response.json();
+    assert.equal(response.status, 503, path);
+    assert.equal(payload.error.code, 'M365_PROVIDER_DISABLED');
+    assert(payload.error.message.includes('unavailable on this platform'));
+  }
+  assert.equal(m365Touched, false);
+  assert(f.records.some(r => r.code === 'M365_PROVIDER_DISABLED' && r.status === 503));
 });

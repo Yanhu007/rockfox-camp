@@ -10,9 +10,27 @@ The worker calls the public API of the official pinned MSAL dependency; build
 never copies files from another checkout. Install dependencies with `npm ci`,
 run `npm test` and `npm run build`, then follow the configuration below.
 
+## Current platform support (2026-11-18)
+
+| Provider | Windows (`win32`) | macOS (`darwin`) | Notes / blocker |
+|---|---|---|---|
+| `github` | Supported | Supported | Uses existing `gh` keychain authentication; injected `GH_TOKEN`/`GITHUB_TOKEN` are stripped. |
+| `m365` | Supported (experimental) | **Unsupported** | Uses the Copilot public client `0ec893e0-5785-4de6-99da-4ed124e5296c` via the official MSAL Native Broker. On macOS, Native Broker renewal fails with `platform_broker_error` / `AADSTS50011` (redirect URI mismatch) before Loki HTTP requests. |
+
+Historical macOS M365 results below used the former CLI public client
+(`aebc6443-996d-45c2-90f0-388ff96faa56`), which Microsoft 365 now blocks on
+production (`403 / access_blocked`) and MSIT
+(`403 / copilot_cli_entra_access_disabled`). On unsupported hosts (`darwin` /
+non-Windows), the gateway omits `m365` from `/health` and mixed `/v1/models`
+discovery and rejects `m365` CLI/HTTP operations at admission with
+`503 M365_PROVIDER_DISABLED` before reading or mutating stored credentials.
+Existing state files and client backups are preserved without silent fallback.
+
 ## Configuration at a glance
 
-Verified on macOS, 2026-10-28. These are configuration examples, not promises
+Historical macOS snapshot (2026-10-28, superseded for `m365` on macOS by the
+2026-11-18 Windows-only M365 boundary above; `github` remains active on macOS).
+These are configuration examples, not promises
 that a model will remain available to every account.
 
 | Component | Current setup |
@@ -82,19 +100,23 @@ regenerating the LaunchAgent with this package's installed CLI path.
 
 ## Requirements and authorization
 
-- macOS and Node.js >=22.12; `gh` must be on PATH for GitHub requests.
+- Node.js >=22.12 on Windows or macOS; `gh` must be on PATH for GitHub requests.
 - An explicitly authorized GitHub Copilot account in `gh`'s existing credential
   store. Run `env -u GH_TOKEN -u GITHUB_TOKEN gh auth login` if necessary.
   The gateway strips both injected token variables before invoking `gh`. It
   obtains the credential per request without copying or modifying that store.
-- M365 requires the official MSAL Native Broker and Company Portal/device
-  compliance where required by the tenant. Run `login-m365` explicitly.
+- M365 is currently **Windows-only** (`win32`) and requires the official MSAL
+  Native Broker and WAM/Company Portal device compliance where required by the
+  tenant. Run `login-m365` explicitly on Windows. On macOS, M365 operations fail
+  closed with `M365_PROVIDER_DISABLED` until the Copilot-client Broker redirect
+  contract (`AADSTS50011`) is resolved.
   No device-code fallback, browser-token extraction, CLI-cache reading,
   conditional-access bypass, or cross-provider fallback is implemented.
 - Access remains subject to your subscription, tenant policy and service terms.
   These upstream integrations are not public API support guarantees. The M365
-  public registration matches the established Copilot CLI broker contract;
-  its consent UI may identify Visual Studio Code. This does not imply a
+  provider uses the Copilot public client `0ec893e0-5785-4de6-99da-4ed124e5296c`
+  with `organizations` authority, bare Loki resource scope and SDK-default
+  redirects, replacing the rejected CLI public client. This does not imply a
   separately registered application or official endorsement of this gateway.
 
 Only the existing pinned `@azure/msal-node-extensions` dependency is required.
@@ -124,7 +146,8 @@ Every endpoint, including health and discovery, requires the generated local key
 in `Authorization: Bearer ...` or `x-api-key`. Browser origins and unexpected Host
 headers are rejected. There is no unauthenticated configuration/login endpoint.
 
-State defaults to `~/Library/Application Support/copilot-llm-proxy`; override it
+State defaults to `%APPDATA%\copilot-llm-proxy` on Windows and
+`~/Library/Application Support/copilot-llm-proxy` on macOS; override it
 with `COPILOT_PROXY_HOME`. State is outside the checkout, the directory is private
 and sensitive files use mode `0600`. `proxy.key` is a **local gateway key**, not an
 upstream credential. Only the two broker account-binding identifiers are saved
@@ -514,6 +537,8 @@ foreground gateway on the same port.
 | `This deployment doesn't support this model` despite 10 visible models | Execution SDK requests model retrieval/Beta query forms beyond picker discovery | Implement exact scoped `GET /v1/models/{id}?beta=true`, accept list/Message Beta queries, and retain exact IDs. Opus 5.5 and Opus 5 passed live preflight and streamed inference. |
 | Next attempt fails with `400 UPSTREAM_REJECTED` | Native Chat/Cowork execution requests `cache_control.ttl=1h`; Loki rejects non-5m caching with `invalid_body` | Owner-approved 1h-to-5m adaptation on the M365 Desktop route only. Native retry succeeded; its terminal record contained `cacheTtlAdaptations: 3`. |
 | A generic 400 does not identify what to fix | Returning only `UPSTREAM_REJECTED` discarded usable failure classification | Preserve bounded allowlisted `upstreamCode`, `parameters` and `reason`; never dump the provider's raw error message, which could contain private request data. |
+| M365 returns HTTP 403 `access_blocked` or `copilot_cli_entra_access_disabled` | Loki blocked the former CLI OAuth client registration by policy | Replaced the CLI public client with the Copilot public client `0ec893e0-5785-4de6-99da-4ed124e5296c` on Windows and surfaced both policy codes explicitly (`reason: "application-policy"`) instead of mislabeling them as model-entitlement errors. |
+| M365 fails on macOS with `platform_broker_error` / `AADSTS50011` | Copilot public client hits a Native Broker redirect URI mismatch on macOS before Loki HTTP admission | Gate M365 to Windows (`win32`) and fail closed on macOS with `503 M365_PROVIDER_DISABLED` without reading or deleting stored credentials or silently falling back to another client/provider. |
 | Fix caching by deleting all `cache_control` fields | Disables caching rather than adapting the unsupported TTL | Keep cache marker placement/content and change only explicit 1h TTLs. Never recurse into arbitrary tool schemas or input values. Generic M365 and GitHub routes remain unchanged. |
 | Native Broker cannot load after dependency installation | `--ignore-scripts` left `keytar.node` missing; Electron-native binaries are also the wrong target | Install for standalone Node; rebuild the package's `keytar` after a skipped-script install. Verify actual broker load and clean subprocess exit. |
 | Microsoft sign-in behaves differently inside Electron | macOS broker callback identity depends on its host | Reuse the official physical worker under standalone Node and the established client/resource. Do not introduce browser/device-code fallback or extract another CLI's credentials. |

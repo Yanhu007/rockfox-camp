@@ -58,9 +58,15 @@ export async function exportClaude({ directory, key, url, provider }) {
   return { path, backup: saved };
 }
 
-export async function configureClaude({ directory, key, url, provider, home = homedir() }) {
+export function configureClaudePath(home, platform = process.platform, env = process.env) {
+  return platform === 'win32'
+    ? join(env.LOCALAPPDATA || join(home, 'AppData', 'Local'), 'Claude-3p', 'configLibrary')
+    : join(home, 'Library', 'Application Support', 'Claude-3p', 'configLibrary');
+}
+
+export async function configureClaude({ directory, key, url, provider, home = homedir(), platform = process.platform, env = process.env }) {
   const exported = await exportClaude({ directory, key, url, provider });
-  const library = join(home, 'Library', 'Application Support', 'Claude-3p', 'configLibrary');
+  const library = configureClaudePath(home, platform, env);
   await mkdir(library, { recursive: true, mode: 0o700 });
   const metaPath = join(library, '_meta.json');
   let meta = { appliedId: '', entries: [] };

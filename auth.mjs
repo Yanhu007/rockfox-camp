@@ -7,9 +7,20 @@ import { fileURLToPath } from 'node:url';
 import { readAccount, writePrivate, ProxyError } from './state.mjs';
 
 const execute = promisify(execFile);
-const CLIENT_ID = 'aebc6443-996d-45c2-90f0-388ff96faa56';
-const AUTHORITY = 'https://login.microsoftonline.com/organizations';
-const SCOPE = '42c8f7bd-c7a8-4ba9-bc1c-91edfb716247/.default';
+export const M365_CLIENT_ID = '0ec893e0-5785-4de6-99da-4ed124e5296c';
+export const M365_AUTHORITY = 'https://login.microsoftonline.com/organizations';
+export const M365_SCOPE = '42c8f7bd-c7a8-4ba9-bc1c-91edfb716247/.default';
+export const M365_UNSUPPORTED_DETAIL = 'Microsoft 365 Copilot is currently supported on Windows only; macOS is unsupported until the Copilot-client Broker redirect contract (AADSTS50011) is resolved. Choose GitHub Copilot instead.';
+
+export function isM365Supported(platform = process.platform) {
+  return platform === 'win32';
+}
+
+export function assertM365Supported(platform = process.platform) {
+  if (!isM365Supported(platform)) {
+    throw new ProxyError('M365_PROVIDER_DISABLED', 503, M365_UNSUPPORTED_DETAIL);
+  }
+}
 
 export function githubEnvironment() {
   const env = { ...process.env };
@@ -33,8 +44,8 @@ export async function githubToken(signal) {
   }
 }
 
-export async function brokerRequest(operation, accountId, signal) {
-  if (process.platform !== 'darwin') throw new ProxyError('M365_REQUIRES_MACOS', 503);
+export async function brokerRequest(operation, accountId, signal, platform = process.platform) {
+  assertM365Supported(platform);
   signal?.throwIfAborted();
   let modulePath;
   try {
@@ -83,7 +94,7 @@ export async function brokerRequest(operation, accountId, signal) {
     });
     signal?.addEventListener('abort', onAbort, { once: true });
     if (signal?.aborted) stop();
-    else child.send({ operation, clientId: CLIENT_ID, authority: AUTHORITY, scopes: [SCOPE],
+    else child.send({ operation, clientId: M365_CLIENT_ID, authority: M365_AUTHORITY, scopes: [M365_SCOPE],
       accountId, correlationId: randomUUID(), forceRefresh: false },
     error => { if (error) { failed = true; stop(); } });
   });
@@ -101,7 +112,8 @@ function validCredential(reply, account) {
   return credential;
 }
 
-export async function loginMicrosoft(directory, signal, run = brokerRequest) {
+export async function loginMicrosoft(directory, signal, run = brokerRequest, platform = process.platform) {
+  assertM365Supported(platform);
   const credential = validCredential(await run('interactive', undefined, signal));
   await writePrivate(join(directory, 'm365-account.json'), JSON.stringify({
     nativeAccountId: credential.account.nativeAccountId,
@@ -109,10 +121,11 @@ export async function loginMicrosoft(directory, signal, run = brokerRequest) {
   }));
 }
 
-export function microsoftTokenProvider(directory, run = brokerRequest, lifetimeSignal) {
+export function microsoftTokenProvider(directory, run = brokerRequest, lifetimeSignal, platform = process.platform) {
   let cached;
   let pending;
   return async signal => {
+    assertM365Supported(platform);
     signal?.throwIfAborted();
     if (!pending) {
       pending = (async () => {

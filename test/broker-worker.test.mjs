@@ -1,10 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { executeBroker, attachBrokerChannel } from '../broker-worker.mjs';
+import { executeBroker, attachBrokerChannel, M365_CLIENT_ID } from '../broker-worker.mjs';
 
 const request = operation => ({
-  operation, clientId: 'aebc6443-996d-45c2-90f0-388ff96faa56',
+  operation, clientId: '0ec893e0-5785-4de6-99da-4ed124e5296c',
   authority: 'https://login.microsoftonline.com/organizations',
   scopes: ['42c8f7bd-c7a8-4ba9-bc1c-91edfb716247/.default'],
   correlationId: 'test-correlation', accountId: 'test-native',
@@ -22,8 +22,10 @@ function plugin(overrides = {}) {
   } });
 }
 
-test('repository-owned broker accepts only its fixed public client/resource contract', async () => {
+test('repository-owned broker selects the Copilot public client and rejects the former CLI client', async () => {
+  assert.equal(M365_CLIENT_ID, '0ec893e0-5785-4de6-99da-4ed124e5296c');
   for (const invalid of [null, {}, { ...request('silent'), accountId: '' },
+    { ...request('silent'), clientId: 'aebc6443-996d-45c2-90f0-388ff96faa56' },
     { ...request('silent'), clientId: 'different-client' },
     { ...request('interactive'), authority: 'https://untrusted.example' },
     { ...request('accounts'), scopes: ['different-resource'] },
