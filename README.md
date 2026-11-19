@@ -26,6 +26,10 @@ discovery and rejects `m365` CLI/HTTP operations at admission with
 `503 M365_PROVIDER_DISABLED` before reading or mutating stored credentials.
 Existing state files and client backups are preserved without silent fallback.
 
+For the Windows deployment and client-configuration runbook, including verified
+Secret Storage, Codex model-selection and request-size pitfalls, see
+[Windows M365 best practices](docs/windows-m365-best-practices.md).
+
 ## Configuration at a glance
 
 Historical macOS snapshot (2026-10-28, superseded for `m365` on macOS by the
