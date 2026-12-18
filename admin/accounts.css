@@ -1,0 +1,152 @@
+.provider-account-workspace .account-directory {
+  overflow: visible;
+}
+
+.connection-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--line);
+}
+
+.connection-title,
+.connection-checks,
+.connection-actions,
+.device-login > div {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+}
+
+.connection-info,
+.device-login {
+  overflow-wrap: anywhere;
+}
+
+.connection-checks {
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.connection-status {
+  padding: 2px 7px;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  background: var(--surface-soft);
+}
+
+.connection-status[data-status="可用"],
+.connection-status[data-status="已连接"] {
+  color: var(--success);
+  background: var(--success-soft);
+}
+
+.connection-status[data-status="策略受限"],
+.connection-status[data-status="需要重新认证"] {
+  color: #864811;
+  background: var(--amber-soft);
+}
+
+.connection-status[data-status="连接失败"] {
+  color: var(--red);
+  background: var(--red-soft);
+}
+
+.connection-more {
+  position: relative;
+}
+
+.connection-more summary {
+  cursor: pointer;
+  list-style: none;
+  padding: 5px 9px;
+  letter-spacing: 2px;
+  border-radius: var(--radius-sm);
+}
+
+.connection-more summary::-webkit-details-marker {
+  display: none;
+}
+
+.connection-more summary:focus-visible {
+  outline: 2px solid var(--accent);
+}
+
+.connection-more > div {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  z-index: 10;
+  padding: 5px;
+  min-width: 140px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: var(--shadow-md);
+}
+
+.connection-more button {
+  display: block;
+  width: 100%;
+  padding: 8px 12px;
+  border: 0;
+  text-align: left;
+  background: transparent;
+  cursor: pointer;
+}
+
+.connection-more button:disabled {
+  opacity: .5;
+  cursor: not-allowed;
+}
+
+.connection-more summary:hover,
+.connection-more[open] summary,
+.connection-more button:enabled:hover {
+  background: var(--surface-soft);
+}
+
+.device-login {
+  display: grid;
+  gap: 16px;
+  text-align: center;
+}
+
+.device-login > code {
+  padding: 20px 8px;
+  border-radius: var(--radius);
+  background: var(--surface-soft);
+  color: var(--ink);
+  font: bold clamp(24px, 7vw, 42px) monospace;
+  letter-spacing: .06em;
+  user-select: all;
+}
+
+.device-login > div {
+  justify-content: center;
+}
+
+.device-login p {
+  color: var(--muted);
+}
+
+.device-login p svg {
+  margin-right: 6px;
+  vertical-align: middle;
+}
+
+@media (max-width: 760px) {
+  .connection-row {
+    grid-template-columns: auto minmax(0, 1fr);
+    padding: 12px;
+  }
+
+  .connection-actions {
+    grid-column: 1 / -1;
+    justify-content: flex-end;
+  }
+}

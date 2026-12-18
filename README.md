@@ -10,12 +10,30 @@ The worker calls the public API of the official pinned MSAL dependency; build
 never copies files from another checkout. Install dependencies with `npm ci`,
 run `npm test` and `npm run build`, then follow the configuration below.
 
-## Current platform support (2026-11-18)
+## Current provider model (2026-12-18)
 
-| Provider | Windows (`win32`) | macOS (`darwin`) | Notes / blocker |
-|---|---|---|---|
-| `github` | Supported | Supported | Uses existing `gh` keychain authentication; injected `GH_TOKEN`/`GITHUB_TOKEN` are stripped. |
-| `m365` | Supported (experimental) | **Unsupported** | Uses the Copilot public client `0ec893e0-5785-4de6-99da-4ed124e5296c` via the official MSAL Native Broker. On macOS, Native Broker renewal fails with `platform_broker_error` / `AADSTS50011` (redirect URI mismatch) before Loki HTTP requests. |
+The gateway registers five independent Provider types. Each Provider has its
+own account collection, default account and scoped endpoint; account identity
+is always `(providerId, account)`, never a flattened GitHub login.
+
+| Provider ID | Identity source | Windows (`win32`) | macOS (`darwin`) | Notes |
+|---|---|---|---|---|
+| `microsoft-ghe` | `microsoft.ghe.com` accounts in the `gh` keychain | Supported | Supported | Uses the host-specific keychain token. Copilot origin can be overridden with `ROCKFOX_MICROSOFT_GHE_COPILOT_API_ORIGIN`. |
+| `msft-ghe` | `msft.ghe.com` accounts in the `gh` keychain | Supported | Supported | Uses the host-specific keychain token. Copilot origin can be overridden with `ROCKFOX_MSFT_GHE_COPILOT_API_ORIGIN`. |
+| `github-emu` | `github.com` account classified as `emu_user` | Supported | Supported | Classification comes from authenticated `/user` metadata and is persisted; the Admin console can correct an unclassified mapping. |
+| `github-personal` | Other `github.com` accounts | Supported | Supported | Independent of the EMU collection even though both share the `github.com` keychain host. |
+| `m365` | Microsoft Native Broker bindings | Supported (experimental) | **Unsupported** | Supports multiple broker account bindings. Uses public client `0ec893e0-5785-4de6-99da-4ed124e5296c`. |
+
+The GHE Providers use the data-residency API endpoints advertised by each host's
+Copilot metadata: `https://copilot-api.microsoft.ghe.com` and
+`https://copilot-api.msft.ghe.com`. A successful `gh` login does not override
+organization policy; if the host rejects the Copilot feature, the scoped route
+returns `COPILOT_FEATURE_NOT_AUTHORIZED` and unified discovery keeps the other
+accessible Providers.
+
+Injected `GH_TOKEN`/`GITHUB_TOKEN` values are stripped before every `gh`
+operation. A Provider-specific request can never reuse another Provider's
+selected token.
 
 Historical macOS M365 results below used the former CLI public client
 (`aebc6443-996d-45c2-90f0-388ff96faa56`), which Microsoft 365 now blocks on
@@ -81,7 +99,10 @@ package.
 | `~/Library/Application Support/copilot-llm-proxy/` | Private independent gateway state |
 | `.../app/node_modules/rockfox-ms-llm-gateway/` | Permanent independently installed package |
 | `.../proxy.key` | Local gateway key; not a GitHub or M365 token |
-| `.../m365-account.json` | Exact broker account binding; no access token |
+| `.../provider-accounts.json` | GitHub host/account classification, each Provider default and the legacy `/github` mapping; no token |
+| `.../github-account.json` | Legacy default GitHub login used for migration; no token |
+| `.../m365-accounts.json` | Multiple exact broker bindings plus opaque local IDs and labels; no access token |
+| `.../m365-account.json` | Legacy/default M365 binding kept for migration compatibility; no access token |
 | `.../claude-m365-gateway.json` | Export for Claude's official configuration window; contains local key |
 | `.../gateway.log`, `.../gateway.log.1` | Current and previous bounded structured outcome logs |
 | `.../service.stdout.log`, `.../service.stderr.log` | LaunchAgent startup and safe operational failures |
@@ -146,30 +167,177 @@ node cli.mjs serve
 ```
 
 Default address: `http://127.0.0.1:18189`. The listener is never exposed to the LAN.
-Every endpoint, including health and discovery, requires the generated local key
+Every inference, health and discovery endpoint requires the generated local key
 in `Authorization: Bearer ...` or `x-api-key`. Browser origins and unexpected Host
-headers are rejected. There is no unauthenticated configuration/login endpoint.
+headers are rejected on those API routes. The separate local console uses an
+HttpOnly same-site session and exact same-origin/Host checks instead of exposing
+the gateway key to browser JavaScript.
 
 State defaults to `%APPDATA%\copilot-llm-proxy` on Windows and
 `~/Library/Application Support/copilot-llm-proxy` on macOS; override it
 with `COPILOT_PROXY_HOME`. State is outside the checkout, the directory is private
 and sensitive files use mode `0600`. `proxy.key` is a **local gateway key**, not an
 upstream credential. Only the two broker account-binding identifiers are saved
-in `m365-account.json`; access tokens stay in process memory or the OS broker.
-Protect backups and exported client configurations because they contain the local
-key. This independent program uses the Node executable that starts it, including
-for broker subprocesses. No external runtime manager or application Profile is
-read or modified.
+per M365 account in `m365-accounts.json`; `m365-account.json` remains a
+legacy/default compatibility mirror. Access tokens stay in process memory or
+the OS broker. Protect backups and exported client configurations because they
+contain the local key. This independent program uses the Node executable that
+starts it, including for broker subprocesses. The inference path does not read
+client application profiles. The optional Admin status endpoint inspects only
+client configuration status on request; client writes occur only after an
+explicit confirmed action.
+
+### Local admin console
+
+While `serve` is running, open the URL printed by the CLI:
+
+```text
+Admin console: http://127.0.0.1:18189/admin
+```
+
+The overview always reports the last 24 hours across all accounts. Model
+discovery starts in the unified catalog. Diagnostics can filter by provider,
+account, operation and outcome; the system information page is read-only.
+The packaged console provides the live gateway overview, provider connection
+checks, exact live model inventory, synthetic inference checks, client setup
+status, terminal diagnostics and runtime settings. It has no external assets or
+frontend build dependency. The static files under `admin/` are served directly
+by the gateway and included in the package archive.
+
+### Multiple Providers and accounts
+
+In **供应商连接**, the list shows added accounts only. Open **添加账户**
+and select a provider to start its sign-in flow. Each account row shows its
+own catalog and inference results and lets you run either check for that account.
+
+The console can list every account already stored in the `gh` credential store,
+start a host-specific GitHub login, classify `github.com` accounts as EMU or
+personal, and select an independent default for each Provider. `gh` remains the
+only GitHub credential store. `provider-accounts.json` contains host/account
+classification and defaults, never an OAuth token.
+
+An Admin login starts `gh auth login --hostname <provider-host> --web
+--git-protocol https`. For the two GHE Providers, the host is fixed. For EMU and
+Personal, both use `github.com`, while authenticated `/user` metadata
+(`plan.name == "emu_user"`) determines the Provider; an unclassifiable account
+is shown explicitly and must be assigned before routing. The console displays
+both the one-time Device Code and its verified `https://<host>/login/device`
+URL, copies the code to the clipboard as soon as `gh` returns it, and opens the
+verification page in the user's browser. Manual copy/open buttons remain
+available when browser clipboard or popup permissions block the automatic
+action. The real token is written only by `gh` to the operating-system Keychain.
+The same flow can be launched for `microsoft-ghe`, `msft-ghe`, `github-emu`, or
+`github-personal` from the CLI:
+
+```sh
+env -u GH_TOKEN -u GITHUB_TOKEN \
+  node cli.mjs login-github --provider microsoft-ghe
+```
+
+M365 uses the same Native Broker flow as before, but each repeated
+`login-m365` adds another binding. The console stores only an opaque local ID,
+label and non-secret binding metadata; the account list never returns broker
+binding IDs or access tokens.
+
+To pin an external Agent to one Provider/account instance, use:
+
+```text
+http://127.0.0.1:18189/providers/microsoft-ghe/accounts/alice/v1
+http://127.0.0.1:18189/providers/github-emu/accounts/yanhu_microsoft/v1
+http://127.0.0.1:18189/providers/github-personal/accounts/Yanhu007/v1
+http://127.0.0.1:18189/providers/m365/accounts/m365-<opaque-id>/v1
+```
+
+The headers `X-Rockfox-Provider-Account` and the legacy
+`X-Rockfox-GitHub-Account` can select an account on a Provider-scoped route.
+Both model discovery and inference resolve the same exact tuple. CLI model,
+smoke and client-configuration commands accept `--provider` and `--account`;
+Codex configurations and Claude profiles therefore remain independently
+addressable by Provider and account.
+
+The root base is the unified external-Agent entry point:
+
+```text
+http://127.0.0.1:18189/v1
+```
+
+`GET /v1/models` merges every currently usable Provider/account instance and
+groups the catalog by that tuple. Canonical model IDs are:
+
+```text
+microsoft-ghe/alice/gpt-6.1-sol
+msft-ghe/alice/gpt-6.1-sol
+github-emu/yanhu_microsoft/gpt-6.1-sol
+github-personal/Yanhu007/gpt-6.1-sol
+m365/m365-<opaque-id>/<m365-model-id>
+```
+
+For backward compatibility, `/github` and `/m365` remain available. The legacy
+`github/<model>` or provider-level `github-emu/<model>` aliases point only to
+the persisted default account for that Provider. They are marked with
+`isDefaultAlias`. Unified entries expose `provider`, `providerAccount`,
+compatibility `githubAccount`, `group`, `groupLabel`, `catalogModelId` and
+`isDefaultAlias`. Inference with a canonical three-part ID cannot fall through
+to another Provider if the account is unknown.
+
+The console remains loopback-only. Static access establishes an in-memory,
+eight-hour HttpOnly session; Admin API requests require that cookie, an exact
+`127.0.0.1:<port>` Host and the expected same-origin value for writes. The
+original inference APIs continue to require `proxy.key` and reject browser
+origins. The console never returns the local key, upstream tokens, request prompts,
+images, response text or M365 broker binding IDs.
+
+Model discovery and synthetic tests continue through the production gateway
+routes, so the same admission, model-protocol validation, upstream result
+classification and audit behavior applies. Codex and Claude configuration
+actions require an explicit confirmation, validate a live provider/model and
+preserve the existing backup behavior. VS Code remains a manual native
+configuration flow because its credential belongs in the application's Secret
+Storage; the console does not write plaintext keys or fabricate secret
+references. Microsoft login and operating-system service loading remain
+explicit actions; the Admin console can launch Broker login on supported hosts,
+while service installation remains CLI-only.
+
+Overview metrics deliberately separate client inference from Admin model and
+smoke checks. A success rate appears only after enough client requests to be
+meaningful; low-sample checks and internal `unknown` admission records do not
+dominate the activity feed.
+
+### Usage, quota and billing
+
+The console's **Usage & quota** view separates three sources:
+
+1. **Copilot cycle quota** uses `/copilot_internal/user` through the existing
+   `gh` credential. Only plan, entitlement, remaining quota, used percentage,
+   reset time and fetch time are normalized; the Bearer token and raw entitlement
+   document are never returned or persisted.
+2. **Gateway-observed usage** records numeric Responses, Chat Completions and
+   Messages usage from completed requests. Responses streams are sampled at
+   `response.completed`; Messages streams merge `message_start` and
+   `message_delta`; Chat usage is captured when the upstream supplies it.
+   Missing usage is reported as unknown, never as zero.
+3. **GitHub official billing** queries AI-credit and premium-request reports for
+   the signed-in user or a selected organization. A 403 or 404 is retained as an
+   explicit permission/not-found state and is never rendered as an empty bill.
+
+The audit sink stores only normalized model, protocol, duration, first-token and
+numeric usage metadata. It does not store prompts, tool arguments, images,
+response text, OAuth tokens, upstream bearer tokens or raw account-entitlement
+documents. Opening a model detail view reuses the live catalog already loaded by
+the console; it adds no second catalog request.
 
 ## Native APIs and explicit routing
 
 | Client base | Model IDs | Purpose |
 |---|---|---|
-| `/github/v1` | Original GitHub IDs | OpenAI clients, including Codex |
+| `/providers/{provider}/v1` | Original IDs from the Provider default account | OpenAI clients for one Provider |
+| `/providers/{provider}/accounts/{account}/v1` | Original upstream IDs | OpenAI clients pinned to one Provider/account tuple |
+| `/github/v1` | Original GitHub IDs | Legacy route mapped to the persisted legacy GitHub Provider |
+| `/github/accounts/{login}/v1` | Original GitHub IDs | Legacy account route with compatibility classification |
 | `/m365/v1` | Original Loki IDs | OpenAI clients using M365 GPT models |
-| `/github/claude` | Original Claude IDs, if authorized | Claude Desktop gateway |
+| `/providers/{provider}/accounts/{account}/claude` | Original Claude IDs, if authorized | Account-pinned Claude Desktop gateway |
 | `/m365/claude` | Original Claude IDs | Claude Desktop gateway |
-| `/v1` | `github/<id>` or `m365/<id>` | Mixed-provider API clients |
+| `/v1` | `{provider}/{account}/{id}` and default aliases | Unified multi-Provider/multi-account API clients |
 
 Supported paths under the first two bases: `GET /models`,
 `POST /chat/completions`, `POST /responses`, `POST /responses/compact`,
@@ -196,8 +364,12 @@ compaction and token counting are forwarded, **not emulated**; upstream may reje
 them. Images, tools, tool results, reasoning, prompt-cache fields, SSE and usage
 stay in their original protocol. There is no lossy Chat-to-Messages or
 Chat-to-Responses conversion, WebSocket upgrade, server-side conversation store,
-or claim that every model supports every endpoint. Mixed discovery fails explicitly
-if either provider cannot be queried; scoped discovery is independent.
+or claim that every model supports every endpoint. Mixed discovery skips
+Provider instances that have no logged-in account or whose account is explicitly
+blocked by Copilot policy/authentication, and returns `partial: true` plus a
+deidentified `errors` list for those instances. Unexpected 5xx and malformed
+catalog failures still fail the mixed request explicitly; scoped discovery
+remains independent.
 
 Requests have a ten-minute total deadline, a 32 MiB request/JSON/event bound and
 an eight-request concurrency limit. Disconnect/shutdown aborts in-flight HTTP.
@@ -208,9 +380,13 @@ error/incomplete JSON and SSE domain failures are classified as failures, and
 streaming success requires the protocol completion marker.
 
 ```sh
-node cli.mjs models --provider github
+node cli.mjs models --provider github-personal
+node cli.mjs models --provider github-emu
+node cli.mjs models --provider microsoft-ghe
 node cli.mjs models --provider m365
-node cli.mjs smoke --provider github --model gpt-6.1-sol
+node cli.mjs models --provider github-personal --account Yanhu007
+node cli.mjs smoke --provider github-personal --model gpt-6.1-sol
+node cli.mjs smoke --provider github-personal --account Yanhu007 --model gpt-6.1-sol
 node cli.mjs smoke --provider m365 --model claude-haiku-5.5 --wire messages
 ```
 
@@ -222,13 +398,15 @@ This integration targets the application with bundle ID `com.openai.codex`, not
 ChatGPT Classic or a cloud chat application's model picker.
 
 ```sh
-node cli.mjs configure-codex --provider github --model gpt-6.1-sol
+node cli.mjs configure-codex \
+  --provider github-personal --account Yanhu007 --model gpt-6.1-sol
 ```
 
 The command requires the model in the live catalog with `/responses` support.
 It backs up `~/.codex/config.toml` privately, preserves existing VM providers,
-MCP/plugin configuration and preferences, appends `copilot_local_github`, and
-selects it. The provider uses authenticated HTTP Responses, not WebSockets.
+MCP/plugin configuration and preferences, appends
+`copilot_local_github_personal_yanhu007`, and selects it. The provider uses
+authenticated HTTP Responses, not WebSockets.
 An existing local section is not overwritten; restore the backup or edit it
 explicitly to change an already configured section. Quit/reopen the app or start
 a fresh session after applying configuration. Existing sessions can retain their
@@ -255,6 +433,12 @@ http_headers = { Authorization = "Bearer <LOCAL_PROXY_KEY>" }
 Keep the top-level selection before TOML tables. Do not copy the old VM
 provider's `supports_websockets = true`: this gateway implements HTTP/SSE,
 not WebSocket Responses.
+
+The live provider catalog may advertise `ws:/responses` for a model even
+though this package does not implement that transport. The admin console marks
+that value as an upstream-declared capability and continues to label `/responses`
+as the HTTP/SSE route implemented here. A WebSocket implementation in another
+application or repository is not automatically part of this gateway.
 
 Use `--provider m365` with an exact live M365 GPT ID to select the other provider.
 IDs are not interchangeable; for example, the observed M365 catalog advertised
@@ -420,9 +604,10 @@ npm pack --pack-destination /absolute/output/directory
 npm install --prefix /absolute/installation/directory /absolute/output/package.tgz
 ```
 
-The tarball includes all gateway modules and this repository's own
-`broker-worker.mjs`, which uses the official MSAL package. The installed package needs neither checkout
-nor root `node_modules`. Do not distribute local state or client credentials.
+The tarball includes all gateway modules, the local `admin/` console assets and
+this repository's own `broker-worker.mjs`, which uses the official MSAL package.
+The installed package needs neither checkout nor root `node_modules`. Do not
+distribute local state or client credentials.
 Run its installed `cli.mjs`, then:
 
 ```sh
@@ -462,12 +647,13 @@ env -u GH_TOKEN -u GITHUB_TOKEN gh auth status
 # Explicitly reconnect Microsoft only when required.
 node "$PROXY_CLI" login-m365
 
-# Inspect each account's current inventory.
-node "$PROXY_CLI" models --provider github
+# Inspect each Provider/account's current inventory.
+node "$PROXY_CLI" models --provider github-personal --account Yanhu007
+node "$PROXY_CLI" models --provider github-emu --account yanhu_microsoft
 node "$PROXY_CLI" models --provider m365
 
 # Verify actual generation, not merely discovery.
-node "$PROXY_CLI" smoke --provider github --model gpt-6.1-sol
+node "$PROXY_CLI" smoke --provider github-personal --account Yanhu007 --model gpt-6.1-sol
 node "$PROXY_CLI" smoke --provider m365 --model claude-opus-5 --wire messages
 ```
 
@@ -490,9 +676,9 @@ console.log(await response.json());
 NODE
 ```
 
-Health reports the listener's availability, **not** both providers' credentials,
-model permissions or inference readiness. Change the port if you selected a
-non-default port during setup.
+Health reports the listener's availability and supported Provider IDs, **not**
+their credentials, model permissions or inference readiness. Change the port if
+you selected a non-default port during setup.
 
 To update an existing installation, pack from this source package and install
 the new archive into the same permanent prefix:
@@ -581,9 +767,12 @@ result as evidence; never waive local-key verification to remove a probe error.
 
 `gateway.log` is the production JSONL sink, with one terminal summary per request:
 request ID, fixed action/provider, actual outcome, last phase, duration, HTTP
-status and safe code. It never contains prompts, response text, images, account
-identifiers, URLs or credentials. Logs rotate at 5 MiB with one retained previous
-file. Audit write failure stops new admission and emits a fixed stderr error.
+status and safe code. Successful inference records also include only the exact
+model ID, protocol, streaming flag and normalized numeric usage/latency fields.
+Missing upstream usage remains unknown instead of being written as zero. The log
+never contains prompts, response text, images, account identifiers, URLs or
+credentials. Logs rotate at 5 MiB with one retained previous file. Audit write
+failure stops new admission and emits a fixed stderr error.
 Upstream rejections additionally retain bounded allowlisted error classifications
 and known parameter names; raw upstream error messages are not returned or logged.
 LaunchAgent stdout/stderr contain startup and safe operational failures only.

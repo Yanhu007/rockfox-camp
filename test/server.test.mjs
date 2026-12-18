@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { request as httpRequest } from 'node:http';
 import { startGateway } from '../server.mjs';
-import { createAudit } from '../state.mjs';
+import { createAudit, ProxyError } from '../state.mjs';
 
 const key = 'local-test-key';
 const messages = 'event: message_start\ndata: {"type":"message_start"}\n\n'
@@ -107,6 +107,109 @@ test('native wires and request bodies pass through without lossy conversion', as
   }
 });
 
+test('account-scoped routes pin GitHub inference and record the exact selected account', async t => {
+  const f = await fixture(t);
+  const result = await f.request(
+    '/github/accounts/work-account/v1/responses',
+    { model: 'gpt-test', stream: false },
+  );
+  assert.equal(result.status, 200);
+  assert.equal(f.records.at(-1).githubAccount, 'work-account');
+  assert.equal(f.calls.at(-1)[4]['x-rockfox-github-account'], 'work-account');
+
+  const header = await f.request('/github/v1/responses', { model: 'gpt-test' }, {
+    'x-rockfox-github-account': 'personal',
+  });
+  assert.equal(header.status, 200);
+  assert.equal(f.records.at(-1).githubAccount, 'personal');
+
+  const ambiguous = await f.request('/github/accounts/work-account/v1/responses',
+    { model: 'gpt-test' }, { 'x-rockfox-github-account': 'personal' });
+  assert.equal(ambiguous.status, 400);
+  assert.equal((await ambiguous.json()).error.code, 'AMBIGUOUS_GITHUB_ACCOUNT');
+});
+
+test('unified catalog groups every GitHub account and keeps default aliases', async t => {
+  const seenAccounts = [];
+  const f = await fixture(t, { providers: {
+    isSupported: provider => provider === 'github',
+    githubAccountList: async () => ({
+      host: 'github.com',
+      defaultAccount: 'personal',
+      activeAccount: 'personal',
+      accounts: [
+        { login: 'personal', state: 'success' },
+        { login: 'work_account', state: 'success' },
+      ],
+    }),
+    models: async (_provider, _signal, account) => {
+      seenAccounts.push(account);
+      return [{ id: `model-${account}`, display_name: `Model ${account}`,
+        supported_endpoints: ['/responses'] }];
+    },
+    send: async (...args) => {
+      f.calls.push(args);
+      return Response.json({ output: [], usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } });
+    },
+  } });
+  const response = await (await f.request('/v1/models')).json();
+  assert.deepEqual(response.data.map(model => model.id), [
+    'github/personal/model-personal',
+    'github/model-personal',
+    'github/work_account/model-work_account',
+  ]);
+  assert.equal(response.data[0].group, 'github/personal');
+  assert.equal(response.data[1].isDefaultAlias, true);
+  assert.deepEqual(seenAccounts, ['personal', 'work_account']);
+
+  const inference = await f.request('/v1/responses', {
+    model: 'github/work_account/model-work_account',
+    stream: false,
+  });
+  assert.equal(inference.status, 200);
+  assert.equal(f.records.at(-1).githubAccount, 'work_account');
+  assert.equal(f.calls.at(-1)[4]['x-rockfox-github-account'], 'work_account');
+  assert.equal(f.calls.at(-1)[2].model, 'model-work_account');
+});
+
+test('unified discovery keeps accessible providers when one account is policy-blocked', async t => {
+  const f = await fixture(t, { providers: {
+    providerIds: () => ['microsoft-ghe', 'msft-ghe'],
+    providerDefinitions: () => [
+      { id: 'microsoft-ghe', kind: 'github', name: 'Microsoft GHE', shortName: 'Microsoft GHE' },
+      { id: 'msft-ghe', kind: 'github', name: 'MSFT GHE', shortName: 'MSFT GHE' },
+    ],
+    isSupported: provider => ['microsoft-ghe', 'msft-ghe'].includes(provider),
+    providerAccountList: async provider => ({
+      providerId: provider,
+      name: provider,
+      shortName: provider,
+      defaultAccount: 'same-login',
+      accounts: [{ login: 'same-login', state: 'success' }],
+      unassignedAccounts: [],
+    }),
+    models: async provider => {
+      if (provider === 'microsoft-ghe') {
+        throw new ProxyError('COPILOT_FEATURE_NOT_AUTHORIZED', 403);
+      }
+      return [{ id: 'gpt-test', supported_endpoints: ['/responses'] }];
+    },
+  } });
+  const response = await f.request('/v1/models');
+  assert.equal(response.status, 200);
+  const catalog = await response.json();
+  assert.equal(catalog.partial, true);
+  assert(catalog.data.some(model =>
+    model.id === 'msft-ghe/same-login/gpt-test'));
+  assert(!catalog.data.some(model => model.provider === 'microsoft-ghe'));
+  assert.deepEqual(catalog.errors, [{
+    provider: 'microsoft-ghe',
+    providerAccount: 'same-login',
+    code: 'COPILOT_FEATURE_NOT_AUTHORIZED',
+    status: 403,
+  }]);
+});
+
 test('admission rejects credentials, origins, routes, ambiguous models and oversized bodies', async t => {
   const f = await fixture(t, { maximum: 100 });
   const cases = [
@@ -135,6 +238,13 @@ test('admission rejects credentials, origins, routes, ambiguous models and overs
   assert.equal(malformed.status, 400);
 });
 
+test('inference rejects oversized model identifiers before upstream admission', async t => {
+  const f = await fixture(t);
+  const response = await f.request('/github/v1/responses', { model: 'x'.repeat(201) });
+  assert.equal(response.status, 400);
+  assert.equal(f.calls.length, 0);
+});
+
 test('native SSE bytes remain intact across split UTF-8/CRLF frames and completion is required', async t => {
   for (const [route, text] of [['messages', messages], ['responses', responses], ['chat/completions', chat]]) {
     await t.test(route, async t => {
@@ -151,6 +261,69 @@ test('native SSE bytes remain intact across split UTF-8/CRLF frames and completi
       assert.equal(f.records.at(-1).outcome, 'success');
     });
   }
+});
+
+test('successful native responses record normalized usage without prompts or response text', async t => {
+  for (const [route, source, expected] of [
+    ['responses',
+      'data: {"type":"response.output_text.delta","delta":"PRIVATE_OUTPUT"}\n\n'
+      + 'data: {"type":"response.completed","response":{"usage":'
+      + '{"input_tokens":100,"input_tokens_details":{"cached_tokens":40},'
+      + '"output_tokens":20,"output_tokens_details":{"reasoning_tokens":5},"total_tokens":120}}}\n\n',
+      { inputTokens: 100, outputTokens: 20, cachedTokens: 40, reasoningTokens: 5, totalTokens: 120 }],
+    ['messages',
+      'data: {"type":"message_start","message":{"usage":'
+      + '{"input_tokens":80,"cache_read_input_tokens":30,"cache_creation_input_tokens":4}}}\n\n'
+      + 'data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"PRIVATE_OUTPUT"}}\n\n'
+      + 'data: {"type":"message_delta","usage":{"output_tokens":12}}\n\n'
+      + 'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+      { inputTokens: 80, outputTokens: 12, cachedTokens: 30, cacheWriteTokens: 4, totalTokens: 92 }],
+    ['chat/completions',
+      'data: {"choices":[{"delta":{"content":"PRIVATE_OUTPUT"}}]}\n\n'
+      + 'data: {"choices":[],"usage":{"prompt_tokens":60,"completion_tokens":8,"total_tokens":68,'
+      + '"prompt_tokens_details":{"cached_tokens":20}}}\n\n'
+      + 'data: [DONE]\n\n',
+      { inputTokens: 60, outputTokens: 8, cachedTokens: 20, totalTokens: 68 }],
+  ]) {
+    await t.test(route, async t => {
+      const f = await fixture(t, { providers: {
+        send: async () => new Response(source, { headers: { 'content-type': 'text/event-stream' } }),
+      } });
+      const response = await f.request(`/github/v1/${route}`, {
+        model: 'usage-test', stream: true, input: 'PRIVATE_PROMPT',
+        messages: [{ role: 'user', content: 'PRIVATE_PROMPT' }],
+      });
+      assert.equal(response.status, 200);
+      await response.text();
+      const terminal = f.records.at(-1);
+      assert.equal(terminal.outcome, 'success');
+      assert.equal(terminal.model, 'usage-test');
+      assert.equal(terminal.stream, true);
+      assert.deepEqual(terminal.usage, expected);
+      assert(Number.isFinite(terminal.firstTokenMs));
+      assert(!JSON.stringify(terminal).includes('PRIVATE_PROMPT'));
+      assert(!JSON.stringify(terminal).includes('PRIVATE_OUTPUT'));
+    });
+  }
+});
+
+test('nonstreaming Responses records usage metadata from the upstream document', async t => {
+  const f = await fixture(t, { providers: {
+    send: async () => Response.json({
+      output: [{ type: 'message', content: [{ type: 'output_text', text: 'OK' }] }],
+      usage: { input_tokens: 11, output_tokens: 5, total_tokens: 16 },
+    }),
+  } });
+  const response = await f.request('/github/v1/responses', {
+    model: 'gpt-usage', input: 'PRIVATE_PROMPT', stream: false,
+  });
+  assert.equal(response.status, 200);
+  await response.json();
+  assert.deepEqual(f.records.at(-1).usage, {
+    inputTokens: 11, outputTokens: 5, totalTokens: 16,
+  });
+  assert.equal(f.records.at(-1).model, 'gpt-usage');
+  assert(!JSON.stringify(f.records.at(-1)).includes('PRIVATE_PROMPT'));
 });
 
 test('upstream HTTP, JSON, domain and incomplete-stream failures are not success-shaped', async t => {

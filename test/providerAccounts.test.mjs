@@ -1,0 +1,431 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { EventEmitter } from 'node:events';
+import { loginMicrosoft, microsoftTokenProvider } from '../auth.mjs';
+import { createProviderAccountManager } from '../githubAccounts.mjs';
+import { createProviders } from '../providers.mjs';
+import {
+  PROVIDER_DEFINITIONS,
+  PROVIDER_IDS,
+  publicProviderDefinition,
+} from '../providerRegistry.mjs';
+import { startGateway } from '../server.mjs';
+import { createAudit, readM365Accounts, setM365DefaultAccount } from '../state.mjs';
+
+async function directory(t) {
+  const path = await mkdtemp(join(tmpdir(), 'copilot-provider-test-'));
+  t.after(() => rm(path, { recursive: true, force: true }));
+  return path;
+}
+
+function githubStatus(hosts) {
+  return {
+    stdout: JSON.stringify({
+      hosts: Object.fromEntries(Object.entries(hosts).map(([hostname, accounts]) => [
+        hostname,
+        accounts.map((account, index) => ({
+          active: index === 0,
+          state: 'success',
+          tokenSource: 'keyring',
+          ...account,
+        })),
+      ])),
+    }),
+  };
+}
+
+test('provider registry and account manager isolate all GitHub hosts and github.com account classes', async t => {
+  const path = await directory(t);
+  assert.deepEqual(PROVIDER_IDS, [
+    'microsoft-ghe',
+    'msft-ghe',
+    'github-emu',
+    'github-personal',
+    'm365',
+  ]);
+  assert.deepEqual(
+    PROVIDER_DEFINITIONS.filter(provider => provider.kind === 'github').map(provider => provider.host),
+    ['microsoft.ghe.com', 'msft.ghe.com', 'github.com', 'github.com'],
+  );
+
+  const hosts = {
+    'microsoft.ghe.com': [{ login: 'shared' }, { login: 'microsoft-b' }],
+    'msft.ghe.com': [{ login: 'shared' }, { login: 'msft-b' }],
+    'github.com': [{ login: 'emu-user' }, { login: 'personal-user' }],
+  };
+  const tokenCalls = [];
+  const manager = createProviderAccountManager(path, {
+    run: async (_command, args) => {
+      const hostname = args[args.indexOf('--hostname') + 1];
+      return githubStatus({ [hostname]: hosts[hostname] || [] });
+    },
+    classify: async ({ login }) => login === 'emu-user'
+      ? 'github-emu'
+      : 'github-personal',
+    tokenProvider: async (_signal, account, hostname) => {
+      tokenCalls.push([hostname, account]);
+      return `secret-${hostname}-${account}`;
+    },
+  });
+  const state = await manager.all();
+  assert.equal(state.providers.length, 4);
+  assert.deepEqual(
+    state.providers.map(provider => [provider.providerId, provider.accounts.map(account => account.login)]),
+    [
+      ['microsoft-ghe', ['shared', 'microsoft-b']],
+      ['msft-ghe', ['shared', 'msft-b']],
+      ['github-emu', ['emu-user']],
+      ['github-personal', ['personal-user']],
+    ],
+  );
+  assert.deepEqual(state.unassignedAccounts, []);
+  await assert.rejects(manager.locate('shared'), {
+    code: 'GITHUB_ACCOUNT_NOT_FOUND',
+  });
+  assert.equal(await manager.locate('personal-user'), 'github-personal');
+  assert.equal(await manager.resolve('msft-ghe', 'shared'), 'shared');
+  assert.equal(
+    await manager.token('github-emu', undefined, 'emu-user'),
+    'secret-github.com-emu-user',
+  );
+  assert.equal(
+    tokenCalls.at(-1)[0],
+    'github.com',
+  );
+  await manager.setDefault('github-personal', 'personal-user');
+  await manager.setDefault('msft-ghe', 'shared');
+
+  const persisted = await readFile(join(path, 'provider-accounts.json'), 'utf8');
+  assert(!persisted.includes('secret-'));
+  assert.equal(JSON.parse(persisted).assignments['github.com']['emu-user'], 'github-emu');
+  assert.equal(JSON.parse(persisted).defaults['github-personal'], 'personal-user');
+  assert.equal(JSON.parse(persisted).defaults['msft-ghe'], 'shared');
+  assert.equal(JSON.parse(persisted).legacyGithub.providerId, 'github-personal');
+  manager.close();
+});
+
+test('GitHub account login is scoped to the selected provider host and classifies new accounts', async t => {
+  const path = await directory(t);
+  let loggedIn = false;
+  const child = new EventEmitter();
+  child.stdout = new EventEmitter();
+  child.stderr = new EventEmitter();
+  child.stdin = { write: value => child.written = String(value) };
+  child.kill = () => {};
+  const commands = [];
+  const openedUrls = [];
+  const manager = createProviderAccountManager(path, {
+    run: async (_command, args) => {
+      const hostname = args[args.indexOf('--hostname') + 1];
+      return githubStatus({
+        [hostname]: loggedIn ? [{ login: `${hostname.split('.')[0]}-account` }] : [],
+      });
+    },
+    classify: async () => 'github-emu',
+    spawn: (command, args) => {
+      commands.push([command, args]);
+      return child;
+    },
+    launchBrowser: async url => {
+      openedUrls.push(url);
+      return true;
+    },
+  });
+  const flow = await manager.startLogin('microsoft-ghe');
+  assert.equal(flow.providerId, 'microsoft-ghe');
+  assert.equal(flow.host, 'microsoft.ghe.com');
+  assert(commands[0][1].includes('microsoft.ghe.com'));
+  await new Promise(resolve => setTimeout(resolve, 800));
+  assert.equal(child.written, '\n');
+  child.stderr.emit('data', '! One-time code (WXYZ-1234) copied to clipboard\n');
+  assert.equal(manager.loginStatus('microsoft-ghe').code, 'WXYZ-1234');
+  child.stderr.emit(
+    'data',
+    'Open this URL to continue in your web browser: https://microsoft.ghe.com/login/device\n',
+  );
+  assert.equal(
+    manager.loginStatus('microsoft-ghe').verificationUrl,
+    'https://microsoft.ghe.com/login/device',
+  );
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.deepEqual(openedUrls, ['https://microsoft.ghe.com/login/device']);
+  assert.equal(manager.loginStatus('microsoft-ghe').browserOpened, true);
+  loggedIn = true;
+  child.emit('close', 0);
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(manager.loginStatus('microsoft-ghe').status, 'complete');
+  assert.deepEqual(manager.loginStatus('microsoft-ghe').addedAccounts, ['microsoft-account']);
+  manager.close();
+});
+
+test('github.com login uses the explicitly selected Provider when automatic metadata is ambiguous', async t => {
+  const path = await directory(t);
+  let loggedIn = false;
+  const child = new EventEmitter();
+  child.stdout = new EventEmitter();
+  child.stderr = new EventEmitter();
+  child.stdin = { write() {} };
+  child.kill = () => {};
+  const manager = createProviderAccountManager(path, {
+    run: async () => githubStatus({
+      'github.com': loggedIn ? [{ login: 'yanhu_microsoft' }] : [],
+    }),
+    classify: async () => 'github-personal',
+    launchBrowser: async () => true,
+    spawn: () => child,
+  });
+  await manager.startLogin('github-emu');
+  child.stderr.emit('data', '! One-time code (ABCD-1234) copied to clipboard\n');
+  child.stderr.emit(
+    'data',
+    'Open this URL to continue in your web browser: https://github.com/login/device\n',
+  );
+  loggedIn = true;
+  child.emit('close', 0);
+  await new Promise(resolve => setTimeout(resolve, 10));
+  const state = await manager.accounts('github-emu');
+  assert.equal(state.defaultAccount, 'yanhu_microsoft');
+  assert.deepEqual(state.accounts.map(account => account.login), ['yanhu_microsoft']);
+  const personal = await manager.accounts('github-personal');
+  assert.equal(personal.accounts.length, 0);
+  manager.close();
+});
+
+function credential(homeAccountId, nativeAccountId) {
+  return {
+    kind: 'credential',
+    credential: {
+      accessToken: `token-${nativeAccountId}`,
+      account: { homeAccountId, nativeAccountId },
+      expiresAt: Date.now() + 3_600_000,
+    },
+  };
+}
+
+test('M365 keeps multiple broker bindings with account-isolated token acquisition', async t => {
+  const path = await directory(t);
+  const first = await loginMicrosoft(
+    path,
+    undefined,
+    async () => credential('home-a', 'native-a'),
+    'win32',
+  );
+  const second = await loginMicrosoft(
+    path,
+    undefined,
+    async () => credential('home-b', 'native-b'),
+    'win32',
+  );
+  assert.equal(first.id === second.id, false);
+  const state = await readM365Accounts(path);
+  assert.equal(state.accounts.length, 2);
+  assert.equal(state.defaultAccount, first.id);
+  assert.equal(state.accounts[0].nativeAccountId, 'native-a');
+  await setM365DefaultAccount(path, second.id);
+  assert.equal((await readM365Accounts(path)).defaultAccount, second.id);
+
+  const acquired = [];
+  const acquire = microsoftTokenProvider(path, async (operation, id) => {
+    acquired.push([operation, id]);
+    return id === 'native-a'
+      ? credential('home-a', 'native-a')
+      : credential('home-b', 'native-b');
+  }, undefined, 'win32');
+  assert.equal(await acquire(undefined, first.id), 'token-native-a');
+  assert.equal(await acquire(undefined, second.id), 'token-native-b');
+  assert.deepEqual(acquired, [
+    ['silent', 'native-a'],
+    ['silent', 'native-b'],
+  ]);
+  const providers = createProviders(path, { platform: 'win32' });
+  const publicAccounts = await providers.providerAccountList(
+    'm365',
+    new AbortController().signal,
+  );
+  assert(!JSON.stringify(publicAccounts).includes('native-a'));
+  assert(!JSON.stringify(publicAccounts).includes('home-a'));
+  providers.close();
+  const multiState = await readFile(join(path, 'm365-accounts.json'), 'utf8');
+  assert(!multiState.includes('token-native'));
+  assert(!multiState.includes('undefined'));
+});
+
+test('canonical providers use host-specific origins and expose no credential material', async t => {
+  const path = await directory(t);
+  const hosts = {
+    'microsoft.ghe.com': [{ login: 'microsoft-user' }],
+    'msft.ghe.com': [{ login: 'msft-user' }],
+    'github.com': [{ login: 'emu-user' }, { login: 'personal-user' }],
+  };
+  const calls = [];
+  const providers = createProviders(path, {
+    platform: 'win32',
+    run: async (_command, args) => {
+      const hostname = args[args.indexOf('--hostname') + 1];
+      return githubStatus({ [hostname]: hosts[hostname] || [] });
+    },
+    classifyGithubAccount: async ({ login }) =>
+      login === 'emu-user' ? 'github-emu' : 'github-personal',
+    githubTokenProvider: async (_signal, account, hostname) =>
+      `secret-${hostname}-${account}`,
+    m365Run: async () => credential('home-m365', 'native-m365'),
+    loginMicrosoft: async directory => {
+      await loginMicrosoft(
+        directory,
+        undefined,
+        async () => credential('home-m365', 'native-m365'),
+        'win32',
+      );
+      return (await readM365Accounts(directory)).accounts[0];
+    },
+    fetch: async (url, init) => {
+      calls.push([url, init]);
+      return Response.json({ data: [{ id: 'model-test' }] });
+    },
+  });
+  await loginMicrosoft(
+    path,
+    undefined,
+    async () => credential('home-m365', 'native-m365'),
+    'win32',
+  );
+  assert.deepEqual(providers.providerIds(), PROVIDER_IDS);
+  const catalogs = [];
+  for (const [provider, account] of [
+    ['microsoft-ghe', 'microsoft-user'],
+    ['msft-ghe', 'msft-user'],
+    ['github-emu', 'emu-user'],
+    ['github-personal', 'personal-user'],
+  ]) {
+    catalogs.push(await providers.models(provider, new AbortController().signal, account));
+  }
+  const m365 = (await readM365Accounts(path)).defaultAccount;
+  catalogs.push(await providers.models('m365', new AbortController().signal, m365));
+  assert(catalogs.every(models => models[0].id === 'model-test'));
+  assert.equal(
+    calls[0][0],
+    'https://copilot-api.microsoft.ghe.com/models',
+  );
+  assert.equal(
+    calls[2][0],
+    'https://api.githubcopilot.com/models',
+  );
+  assert.equal(
+    calls[4][0],
+    'https://loki.delve.office.com/api/v1/llmapi/models',
+  );
+  assert(calls.every(([, init]) => !String(init.headers.Authorization).includes('undefined')));
+  assert(!JSON.stringify(providers.providerDefinitions()).includes('secret-'));
+  providers.close();
+});
+
+test('unified catalog and inference route canonical provider/account/model IDs without collisions', async t => {
+  const path = await directory(t);
+  const definitions = PROVIDER_DEFINITIONS.map(provider =>
+    publicProviderDefinition(provider.id));
+  const accountMap = {
+    'microsoft-ghe': 'shared',
+    'msft-ghe': 'shared',
+    'github-emu': 'emu-user',
+    'github-personal': 'personal-user',
+    m365: 'm365-a',
+  };
+  const calls = [];
+  const audit = await createAudit(path);
+  const providers = {
+    providerIds: () => PROVIDER_IDS,
+    providerDefinitions: () => definitions,
+    isSupported: () => true,
+    legacyGithubProvider: async account => account === 'emu-user' ? 'github-emu' : 'github-personal',
+    providerForGithubAccount: async account =>
+      account === 'emu-user' ? 'github-emu' : 'github-personal',
+    providerAccountList: async provider => ({
+      providerId: provider,
+      ...publicProviderDefinition(provider),
+      defaultAccount: accountMap[provider],
+      accounts: [{
+        login: provider === 'm365' ? undefined : accountMap[provider],
+        id: provider === 'm365' ? accountMap[provider] : undefined,
+        state: 'success',
+      }],
+      unassignedAccounts: [],
+    }),
+    models: async (provider, _signal, account) => [{
+      id: `${provider}-model`,
+      display_name: `${provider} model`,
+      supported_endpoints: ['/responses'],
+      selectedAccount: account,
+    }],
+    send: async (provider, endpoint, body, _signal, headers, metadata) => {
+      metadata.providerId = provider;
+      metadata.providerAccount = headers['x-rockfox-provider-account'] || accountMap[provider];
+      metadata.githubAccount = provider === 'm365' ? undefined : metadata.providerAccount;
+      calls.push({ provider, endpoint, body, headers });
+      return Response.json({ output: [{ content: [{ type: 'output_text', text: 'OK' }] }] });
+    },
+  };
+  const gateway = await startGateway({
+    key: 'provider-test-key',
+    providers,
+    audit,
+    port: 0,
+    directory: path,
+  });
+  t.after(() => gateway.close());
+  const request = (route, body) => fetch(`${gateway.url}${route}`, {
+    method: body ? 'POST' : 'GET',
+    headers: { Authorization: 'Bearer provider-test-key', 'Content-Type': 'application/json' },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const catalog = await (await request('/v1/models')).json();
+  assert(catalog.data.some(model => model.id === 'microsoft-ghe/shared/microsoft-ghe-model'));
+  assert(catalog.data.some(model => model.id === 'msft-ghe/shared/msft-ghe-model'));
+  assert(catalog.data.some(model => model.id === 'github-emu/emu-user/github-emu-model'));
+  assert(catalog.data.some(model => model.id === 'm365/m365-a/m365-model'));
+  assert(catalog.data.some(model => model.id === 'github-personal/github-personal-model'
+    && model.isDefaultAlias));
+  const landing = await fetch(`${gateway.url}/admin`);
+  const cookie = landing.headers.get('set-cookie')?.split(';', 1)[0];
+  assert(cookie);
+  const state = await (await fetch(`${gateway.url}/admin/api/state`, {
+    headers: { Cookie: cookie },
+  })).json();
+  assert.deepEqual(state.providers.map(provider => provider.id), PROVIDER_IDS);
+  assert(state.providers.every(provider => provider.accountCount === 1));
+  const accountState = await (await fetch(`${gateway.url}/admin/api/providers/accounts?provider=msft-ghe`, {
+    headers: { Cookie: cookie },
+  })).json();
+  assert.equal(accountState.defaultAccount, 'shared');
+
+  const inference = await request('/v1/responses', {
+    model: 'github-emu/emu-user/github-emu-model',
+    stream: false,
+  });
+  assert.equal(inference.status, 200);
+  assert.equal(calls.at(-1).provider, 'github-emu');
+  assert.equal(calls.at(-1).body.model, 'github-emu-model');
+  assert.equal(calls.at(-1).headers['x-rockfox-provider-account'], 'emu-user');
+
+  const scoped = await request(
+    '/providers/msft-ghe/accounts/shared/v1/responses',
+    { model: 'msft-ghe-model', stream: false },
+  );
+  assert.equal(scoped.status, 200);
+  await scoped.json();
+  assert.equal(calls.at(-1).provider, 'msft-ghe');
+  assert.equal(calls.at(-1).headers['x-rockfox-provider-account'], 'shared');
+  const callCount = calls.length;
+  const unknownAccount = await request('/v1/responses', {
+    model: 'github-emu/not-this-account/github-emu-model',
+    stream: false,
+  });
+  assert.equal(unknownAccount.status, 404);
+  assert.equal(calls.length, callCount);
+  assert.equal((await request('/health')).status, 200);
+  await new Promise(resolve => setTimeout(resolve, 10));
+  const log = await readFile(join(path, 'gateway.log'), 'utf8');
+  assert(log.includes('"providerAccount":"shared"'));
+});

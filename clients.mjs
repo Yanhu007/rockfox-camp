@@ -4,6 +4,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { writePrivate, ProxyError } from './state.mjs';
+import { validateGithubAccount } from './githubAccounts.mjs';
+import { isProviderId, validateProviderAccount } from './providerRegistry.mjs';
 
 async function backup(path) {
   try {
@@ -17,14 +19,42 @@ async function backup(path) {
   }
 }
 
-export async function configureCodex({ key, url, provider, model, home = homedir() }) {
+function selectedAccount(provider, providerAccount, githubAccount) {
+  const account = providerAccount || githubAccount;
+  if (!account) return null;
+  if (provider === 'github') return validateGithubAccount(account);
+  if (isProviderId(provider)) return validateProviderAccount(provider, account);
+  throw new ProxyError('INVALID_PROVIDER', 400);
+}
+
+function scopedBase(url, provider, account, suffix = '/v1') {
+  if (provider === 'unified') return `${url}${suffix === '/v1' ? '/v1' : ''}`;
+  if (account) {
+    if (provider === 'github') {
+      return `${url}/github/accounts/${encodeURIComponent(account)}${suffix}`;
+    }
+    return `${url}/providers/${provider}/accounts/${encodeURIComponent(account)}${suffix}`;
+  }
+  return isProviderId(provider) && provider !== 'm365'
+    ? `${url}/providers/${provider}${suffix}`
+    : `${url}/${provider}${suffix}`;
+}
+
+export async function configureCodex({
+  key, url, provider, model, home = homedir(), githubAccount, providerAccount,
+}) {
+  const account = selectedAccount(provider, providerAccount, githubAccount);
   const directory = join(home, '.codex');
   await mkdir(directory, { recursive: true, mode: 0o700 });
   const path = join(directory, 'config.toml');
   let text = '';
   try { text = await readFile(path, 'utf8'); }
   catch (error) { if (error.code !== 'ENOENT') throw error; }
-  const name = `copilot_local_${provider}`;
+  const accountSuffix = account
+    ? `_${account.toLowerCase().replace(/[^a-z0-9_]/g, '_')}`
+    : '';
+  const providerName = provider.toLowerCase().replace(/[^a-z0-9_]/g, '_');
+  const name = `copilot_local_${providerName}${accountSuffix}`;
   if (text.includes(`[model_providers.${name}]`)) {
     throw new ProxyError('CODEX_PROVIDER_ALREADY_CONFIGURED', 409);
   }
@@ -36,8 +66,12 @@ export async function configureCodex({ key, url, provider, model, home = homedir
     const line = `${field} = ${JSON.stringify(value)}`;
     top = pattern.test(top) ? top.replace(pattern, line) : `${line}\n${top}`;
   }
-  const section = `\n[model_providers.${name}]\nname = "Local Copilot (${provider})"\n`
-    + `base_url = ${JSON.stringify(`${url}/${provider}/v1`)}\n`
+  const displayName = account
+    ? `Local Copilot (${provider}/${account})`
+    : provider === 'unified' ? 'Local Copilot (unified)'
+      : `Local Copilot (${provider})`;
+  const section = `\n[model_providers.${name}]\nname = ${JSON.stringify(displayName)}\n`
+    + `base_url = ${JSON.stringify(scopedBase(url, provider, account))}\n`
     + 'wire_api = "responses"\nrequires_openai_auth = false\nsupports_websockets = false\n'
     + `http_headers = { Authorization = ${JSON.stringify(`Bearer ${key}`)} }\n`;
   const saved = await backup(path);
@@ -45,12 +79,20 @@ export async function configureCodex({ key, url, provider, model, home = homedir
   return { path, backup: saved };
 }
 
-export async function exportClaude({ directory, key, url, provider }) {
-  const path = join(directory, `claude-${provider}-gateway.json`);
+export async function exportClaude({
+  directory, key, url, provider, githubAccount, providerAccount,
+}) {
+  const account = selectedAccount(provider, providerAccount, githubAccount);
+  const suffix = account
+    ? `-${account.toLowerCase().replace(/[^a-z0-9_]/g, '_')}`
+    : '';
+  const path = join(directory, `claude-${provider}${suffix}-gateway.json`);
   const saved = await backup(path);
   await writePrivate(path, JSON.stringify({
     inferenceProvider: 'gateway',
-    inferenceGatewayBaseUrl: `${url}/${provider}/claude`,
+    inferenceGatewayBaseUrl: provider === 'unified'
+      ? url
+      : scopedBase(url, provider, account, '/claude'),
     inferenceGatewayApiKey: key,
     inferenceGatewayAuthScheme: 'bearer',
     modelDiscoveryEnabled: true,
@@ -64,8 +106,14 @@ export function configureClaudePath(home, platform = process.platform, env = pro
     : join(home, 'Library', 'Application Support', 'Claude-3p', 'configLibrary');
 }
 
-export async function configureClaude({ directory, key, url, provider, home = homedir(), platform = process.platform, env = process.env }) {
-  const exported = await exportClaude({ directory, key, url, provider });
+export async function configureClaude({
+  directory, key, url, provider, home = homedir(), platform = process.platform, env = process.env,
+  githubAccount, providerAccount,
+}) {
+  const account = selectedAccount(provider, providerAccount, githubAccount);
+  const exported = await exportClaude({
+    directory, key, url, provider, githubAccount, providerAccount,
+  });
   const library = configureClaudePath(home, platform, env);
   await mkdir(library, { recursive: true, mode: 0o700 });
   const metaPath = join(library, '_meta.json');
@@ -82,7 +130,14 @@ export async function configureClaude({ directory, key, url, provider, home = ho
   const saved = await backup(metaPath);
   await writePrivate(path, await readFile(exported.path, 'utf8'));
   await writePrivate(metaPath, JSON.stringify({
-    ...meta, appliedId: id, entries: [...meta.entries, { id, name: `Local Copilot (${provider})` }],
+    ...meta,
+    appliedId: id,
+    entries: [...meta.entries, {
+      id,
+      name: account
+        ? `Local Copilot (${provider}/${account})`
+        : `Local Copilot (${provider})`,
+    }],
   }, null, 2));
   return { path, metaPath, backup: saved, previousAppliedId: meta.appliedId };
 }

@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import { mkdtemp, readFile, writeFile, stat, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -10,6 +11,7 @@ import {
 } from '../auth.mjs';
 import { configureCodex, configureClaude, configureClaudePath, exportClaude, installService } from '../clients.mjs';
 import { createProviders, limitedJson } from '../providers.mjs';
+import { createGithubAccountManager, parseGithubAccounts } from '../githubAccounts.mjs';
 
 async function directory(t) {
   const path = await mkdtemp(join(tmpdir(), 'copilot-proxy-state-'));
@@ -43,6 +45,89 @@ test('injected GitHub credentials are removed without changing process environme
   assert.equal(before.PATH, process.env.PATH);
 });
 
+test('GitHub account manager enumerates keyring accounts and persists only the default login', async t => {
+  const path = await directory(t);
+  const status = { stdout: JSON.stringify({
+    hosts: { 'github.com': [
+      { login: 'personal', active: true, state: 'success', tokenSource: 'keyring',
+        scopes: 'repo, read:org', gitProtocol: 'https' },
+      { login: 'work_account', active: false, state: 'success', tokenSource: 'keyring',
+        scopes: 'repo, gist', gitProtocol: 'https' },
+    ] },
+  }) };
+  const manager = createGithubAccountManager(path, {
+    tokenProvider: async (_signal, account) => `token-for-${account}`,
+    run: async () => status,
+  });
+  const initial = await manager.accounts();
+  assert.equal(initial.activeAccount, 'personal');
+  assert.equal(initial.defaultAccount, 'personal');
+  assert.equal(initial.accounts.length, 2);
+  assert.equal(await manager.token(undefined, 'work_account'), 'token-for-work_account');
+  assert.equal(await manager.setDefault('work_account'), 'work_account');
+
+  const restored = createGithubAccountManager(path, {
+    tokenProvider: async (_signal, account) => account,
+    run: async () => status,
+  });
+  assert.equal(await restored.resolve(), 'work_account');
+  assert.equal(await restored.token(), 'work_account');
+  const settings = await readFile(join(path, 'github-account.json'), 'utf8');
+  assert.deepEqual(JSON.parse(settings), { defaultAccount: 'work_account' });
+  assert(!settings.includes('token-for'));
+});
+
+test('GitHub account parsing rejects malformed login and account status documents', () => {
+  assert.throws(() => parseGithubAccounts({ hosts: {} }), { code: 'GITHUB_LOGIN_REQUIRED' });
+  assert.throws(() => parseGithubAccounts({
+    hosts: { 'github.com': [{ login: 'bad/login', state: 'success' }] },
+  }), { code: 'INVALID_GITHUB_ACCOUNT' });
+});
+
+test('GitHub device login exposes only the one-time code and refreshes keyring accounts', async t => {
+  const path = await directory(t);
+  let loggedIn = false;
+  const child = new EventEmitter();
+  child.stdout = new EventEmitter();
+  child.stderr = new EventEmitter();
+  child.stdin = { write: value => child.written = String(value) };
+  child.kill = () => {};
+  let spawnOptions;
+  const manager = createGithubAccountManager(path, {
+    tokenProvider: async () => 'PRIVATE_TOKEN',
+    run: async () => ({ stdout: JSON.stringify({
+      hosts: { 'github.com': [
+        { login: 'personal', active: true, state: 'success' },
+        ...(loggedIn ? [{ login: 'second-account', active: false, state: 'success' }] : []),
+      ] },
+    }) }),
+    spawn: (_command, _args, options) => {
+      spawnOptions = options;
+      return child;
+    },
+  });
+  const flow = await manager.startLogin();
+  assert.equal(flow.status, 'starting');
+  assert.equal(flow.verificationUrl, 'https://github.com/login/device');
+  assert.equal(spawnOptions.env.GH_BROWSER, 'true');
+  assert.equal(spawnOptions.env.GH_PROMPT_DISABLED, '1');
+  child.stderr.emit('data', '! One-time code (ABCD-EFGH) copied to clipboard\n');
+  assert.equal(manager.loginStatus().code, 'ABCD-EFGH');
+  child.stderr.emit(
+    'data',
+    'Open this URL to continue in your web browser: https://github.com/login/device\n',
+  );
+  assert.equal(manager.loginStatus().verificationUrl, 'https://github.com/login/device');
+  loggedIn = true;
+  child.emit('close', 0);
+  await new Promise(resolve => setTimeout(resolve, 5));
+  const completed = manager.loginStatus();
+  assert.equal(completed.status, 'complete');
+  assert.deepEqual(completed.addedAccounts, ['second-account']);
+  assert(!JSON.stringify(completed).includes('PRIVATE_TOKEN'));
+  manager.close();
+});
+
 test('Microsoft sign-in persists only exact account metadata on Windows, then silently renews with single-flight acquisition', async t => {
   const path = await directory(t);
   assert.equal(M365_CLIENT_ID, '0ec893e0-5785-4de6-99da-4ed124e5296c');
@@ -65,7 +150,9 @@ test('Microsoft sign-in persists only exact account metadata on Windows, then si
   assert.deepEqual(await Promise.all([acquire(signal), acquire(signal)]), ['private-upstream-token', 'private-upstream-token']);
   await acquire(signal);
   assert.equal(calls, 1);
-  await writePrivate(join(path, 'm365-account.json'), JSON.stringify({ ...account, homeAccountId: 'replacement' }));
+  const multiAccount = JSON.parse(await readFile(join(path, 'm365-accounts.json'), 'utf8'));
+  multiAccount.accounts[0].homeAccountId = 'replacement';
+  await writePrivate(join(path, 'm365-accounts.json'), JSON.stringify(multiAccount));
   await assert.rejects(acquire(signal), { code: 'M365_CREDENTIAL_REJECTED' });
   await assert.rejects(loginMicrosoft(path, undefined, async () => ({ kind: 'credential', credential: null }), 'win32'),
     { code: 'M365_CREDENTIAL_REJECTED' });
@@ -152,6 +239,33 @@ test('provider contracts preserve private fixed origins and replace all downstre
   darwinProviders.close();
 });
 
+test('provider requests resolve and isolate an explicit GitHub account', async () => {
+  const calls = [];
+  const accounts = {
+    resolve: async requested => requested || 'default-account',
+    token: async (_signal, account) => `token-for-${account}`,
+    accounts: async () => ({ host: 'github.com', activeAccount: 'default-account', defaultAccount: 'default-account', accounts: [] }),
+    setDefault: async account => account,
+    close: () => {},
+  };
+  const providers = createProviders('/unused', {
+    githubAccounts: accounts,
+    fetch: async (url, init) => {
+      calls.push([url, init]);
+      return Response.json({ data: [] });
+    },
+  });
+  const signal = new AbortController().signal;
+  const metadata = {};
+  await providers.models('github', signal, 'team-account', metadata);
+  assert.equal(metadata.githubAccount, 'team-account');
+  assert.equal(calls[0][1].headers.Authorization, 'Bearer token-for-team-account');
+  await assert.rejects(providers.send('github', '/responses', {}, signal, {
+    'x-rockfox-github-account': 'bad/login',
+  }), { code: 'INVALID_GITHUB_ACCOUNT' });
+  providers.close();
+});
+
 test('bounded catalog parsing rejects invalid, empty, oversized and rejected upstreams', async () => {
   await assert.rejects(limitedJson(new Response('x'.repeat(100)), 10), { code: 'UPSTREAM_RESPONSE_TOO_LARGE' });
   await assert.rejects(limitedJson(new Response('invalid'), 100), { code: 'INVALID_UPSTREAM_JSON' });
@@ -163,13 +277,28 @@ test('bounded catalog parsing rejects invalid, empty, oversized and rejected ups
     });
     await assert.rejects(providers.models('github', new AbortController().signal), { code });
   }
+  const policyProviders = createProviders('/unused', {
+    tokens: { github: async () => 'private-token' },
+    fetch: async () => new Response(
+      'unauthorized: not authorized to use this Copilot feature\\n',
+      { status: 403 },
+    ),
+  });
+  await assert.rejects(
+    policyProviders.models('github', new AbortController().signal),
+    { code: 'COPILOT_FEATURE_NOT_AUTHORIZED', status: 403 },
+  );
+  policyProviders.close();
 });
 
 test('Codex configuration preserves existing provider, tools, preferences and a private restorable backup', async t => {
   const home = await directory(t);
   const first = await configureCodex({ home, key: 'local-key', url: 'http://127.0.0.1:1234',
-    provider: 'github', model: 'gpt-test' });
+    provider: 'github', model: 'gpt-test', githubAccount: 'work-account' });
   assert.equal(first.backup, undefined);
+  assert((await readFile(first.path, 'utf8')).includes(
+    'base_url = "http://127.0.0.1:1234/github/accounts/work-account/v1"',
+  ));
   const existing = 'model_provider = "floway"\nmodel = "old-model"\nmodel_reasoning_effort = "medium"\n'
     + '[model_providers.floway]\nbase_url = "http://127.0.0.1:18088"\n'
     + '[mcp_servers.example]\ncommand = "existing-tool"\n';
@@ -200,6 +329,62 @@ test('Claude export and LaunchAgent are private, independent and do not modify a
     assert(text.includes('COPILOT_PROXY_HOME'));
     assert(!text.includes('local-key'));
   }
+});
+
+test('account-scoped client exports keep distinct proxy endpoints and provider names', async t => {
+  const home = await directory(t);
+  const codex = await configureCodex({
+    home, key: 'local-key', url: 'http://127.0.0.1:1234',
+    provider: 'github', model: 'gpt-test', githubAccount: 'team-account',
+  });
+  const codexConfig = await readFile(codex.path, 'utf8');
+  assert(codexConfig.includes('[model_providers.copilot_local_github_team_account]'));
+  assert(codexConfig.includes('/github/accounts/team-account/v1'));
+  const second = await configureCodex({
+    home, key: 'local-key', url: 'http://127.0.0.1:1234',
+    provider: 'github', model: 'gpt-test', githubAccount: 'personal-account',
+  });
+  const combined = await readFile(second.path, 'utf8');
+  assert(combined.includes('[model_providers.copilot_local_github_team_account]'));
+  assert(combined.includes('[model_providers.copilot_local_github_personal_account]'));
+
+  const claude = await exportClaude({
+    directory: home, key: 'local-key', url: 'http://127.0.0.1:1234',
+    provider: 'github', githubAccount: 'team-account',
+  });
+  assert(claude.path.endsWith('claude-github-team_account-gateway.json'));
+  assert.equal(
+    JSON.parse(await readFile(claude.path, 'utf8')).inferenceGatewayBaseUrl,
+    'http://127.0.0.1:1234/github/accounts/team-account/claude',
+  );
+
+  const enterprise = await configureCodex({
+    home, key: 'local-key', url: 'http://127.0.0.1:1234',
+    provider: 'microsoft-ghe', providerAccount: 'same-login', model: 'gpt-test',
+  });
+  const enterpriseConfig = await readFile(enterprise.path, 'utf8');
+  assert(enterpriseConfig.includes('[model_providers.copilot_local_microsoft_ghe_same_login]'));
+  assert(enterpriseConfig.includes(
+    'base_url = "http://127.0.0.1:1234/providers/microsoft-ghe/accounts/same-login/v1"',
+  ));
+  const m365 = await exportClaude({
+    directory: home, key: 'local-key', url: 'http://127.0.0.1:1234',
+    provider: 'm365', providerAccount: 'm365-binding',
+  });
+  assert.equal(
+    JSON.parse(await readFile(m365.path, 'utf8')).inferenceGatewayBaseUrl,
+    'http://127.0.0.1:1234/providers/m365/accounts/m365-binding/claude',
+  );
+
+  const unifiedDirectory = await directory(t);
+  const unified = await configureCodex({
+    home: unifiedDirectory, key: 'local-key', url: 'http://127.0.0.1:1234',
+    provider: 'unified', model: 'github/team-account/gpt-test',
+  });
+  const unifiedConfig = await readFile(unified.path, 'utf8');
+  assert(unifiedConfig.includes('[model_providers.copilot_local_unified]'));
+  assert(unifiedConfig.includes('base_url = "http://127.0.0.1:1234/v1"'));
+  assert(unifiedConfig.includes('model = "github/team-account/gpt-test"'));
 });
 
 test('persisted audit serializes concurrent outcomes and rotates bounded logs', async t => {

@@ -9,7 +9,7 @@ const CODES = new Set([
 ]);
 const POLICY_CODES = new Set(['access_blocked', 'copilot_cli_entra_access_disabled']);
 const PARAMETERS = [
-  'max_tokens', 'temperature', 'top_p', 'top_k', 'thinking', 'budget_tokens',
+  'max_output_tokens', 'max_tokens', 'temperature', 'top_p', 'top_k', 'thinking', 'budget_tokens',
   'output_config', 'effort', 'context_management', 'cache_control', 'metadata',
   'user_id', 'tools', 'tool_choice', 'input_schema', 'system', 'messages',
   'anthropic-beta', 'betas', 'speed', 'service_tier', 'model', 'stream',

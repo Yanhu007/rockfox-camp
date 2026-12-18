@@ -9,4 +9,10 @@ for (const name of await readdir(root)) {
   }
 }
 await access(new URL('./broker-worker.mjs', root));
-console.log('Standalone gateway and repository-owned broker worker are ready.');
+await access(new URL('./admin/index.html', root));
+for (const name of ['styles', 'console', 'accounts', 'models', 'clients', 'usage']) {
+  await access(new URL(`./admin/${name}.css`, root));
+}
+await access(new URL('./admin/app.js', root));
+execFileSync(process.execPath, ['--check', fileURLToPath(new URL('./admin/app.js', root))]);
+console.log('Standalone gateway, local admin console and repository-owned broker worker are ready.');

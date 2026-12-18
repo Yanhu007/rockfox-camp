@@ -1,0 +1,479 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { request as httpRequest } from 'node:http';
+import { startGateway } from '../server.mjs';
+import { createAudit } from '../state.mjs';
+
+const key = 'admin-test-local-key';
+
+async function fixture(t) {
+  const root = await mkdtemp(join(tmpdir(), 'copilot-admin-test-'));
+  const directory = join(root, 'state');
+  const home = join(root, 'home');
+  await mkdir(directory, { recursive: true });
+  const persist = await createAudit(directory);
+  const records = [];
+  const calls = [];
+  const providers = {
+    isSupported: provider => provider === 'github',
+    githubAccount: async account => account || 'octocat',
+    githubToken: async (_signal, account) => `token-for-${account || 'octocat'}`,
+    githubAccountList: async (_signal, force = false) => ({
+      host: 'github.com',
+      activeAccount: 'octocat',
+      defaultAccount: 'octocat',
+      accounts: [
+        { login: 'octocat', active: true, state: 'success', tokenSource: 'keyring',
+          scopes: ['repo'], isDefault: true },
+        { login: 'work_account', active: false, state: 'success', tokenSource: 'keyring',
+          scopes: ['repo', 'read:org'], isDefault: false },
+      ],
+      refreshed: force,
+    }),
+    setGithubDefaultAccount: async account => account,
+    startGithubLogin: async () => ({
+      id: 'login-test', status: 'waiting', code: 'ABCD-EFGH',
+      verificationUrl: 'https://github.com/login/device', startedAt: '2026-12-18T07:00:00Z',
+      completedAt: null, addedAccounts: [], error: null,
+    }),
+    githubLoginStatus: () => null,
+    cancelGithubLogin: () => ({ id: 'login-test', status: 'cancelled' }),
+    models: async provider => [
+      {
+        id: 'gpt-admin-test',
+        display_name: 'GPT Admin Test',
+        supported_endpoints: ['/responses', '/chat/completions'],
+      },
+      { id: 'claude-admin-test', display_name: 'Claude Admin Test', supported_endpoints: ['/v1/messages'] },
+    ].map(model => ({ ...model, owned_by: provider })),
+    send: async (provider, endpoint, body) => {
+      calls.push({ provider, endpoint, body });
+      return Response.json({
+        output: [{ content: [{ type: 'output_text', text: 'OK' }] }],
+        content: [{ type: 'text', text: 'OK' }],
+        choices: [{ message: { content: 'OK' } }],
+        usage: { input_tokens: 11, output_tokens: 5, total_tokens: 16 },
+      });
+    },
+  };
+  const gateway = await startGateway({
+    key,
+    providers,
+    directory,
+    home,
+    platform: 'darwin',
+    port: 0,
+    audit: async record => {
+      records.push(record);
+      await persist(record);
+    },
+    accountUsage: {
+      quota: async () => ({
+        source: 'copilot-quota-snapshot',
+        plan: 'enterprise',
+        unlimited: false,
+        entitlement: 100,
+        remaining: 70,
+        usedPercent: 30,
+        percentRemaining: 70,
+        resetsAt: '2027-01-01T00:00:00Z',
+        fetchedAt: '2026-12-18T07:00:00Z',
+      }),
+      billingScopes: async () => ({
+        source: 'github-billing',
+        user: { login: 'octocat' },
+        organizations: ['sample-org'],
+        organizationsStatus: 'available',
+        fetchedAt: '2026-12-18T07:00:00Z',
+      }),
+      billing: async ({ scope, account, year, month }) => ({
+        source: 'github-billing',
+        scope,
+        account,
+        period: { year, month },
+        aiCredits: { status: 'available', httpStatus: 200, itemCount: 0,
+          totals: { netQuantity: 4, netAmount: 0.04 }, byModel: [] },
+        premiumRequests: { status: 'available', httpStatus: 200, itemCount: 0,
+          totals: { netQuantity: 12, netAmount: 0 }, byModel: [] },
+        fetchedAt: '2026-12-18T07:00:00Z',
+      }),
+    },
+  });
+  t.after(async () => {
+    await gateway.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  const landing = await fetch(`${gateway.url}/admin`);
+  const cookieHeader = landing.headers.get('set-cookie');
+  assert(cookieHeader);
+  const cookie = cookieHeader.split(';', 1)[0];
+  const admin = (path, options = {}) => fetch(`${gateway.url}${path}`, {
+    ...options,
+    headers: { Cookie: cookie, ...options.headers },
+  });
+  return { gateway, admin, landing, cookie, records, calls, directory, home };
+}
+
+test('admin console is same-origin, cookie-gated and never exposes the gateway key', async t => {
+  const f = await fixture(t);
+  assert.equal(f.landing.status, 200);
+  assert.match(f.landing.headers.get('set-cookie'), /HttpOnly/);
+  assert.match(f.landing.headers.get('set-cookie'), /SameSite=Strict/);
+  assert.match(f.landing.headers.get('content-security-policy'), /script-src 'self'/);
+  assert.match(f.landing.headers.get('content-security-policy'), /frame-ancestors 'none'/);
+  const html = await f.landing.text();
+  assert.match(html, /管理控制台/);
+  assert(!html.includes(key));
+
+  const stateWithoutSession = await fetch(`${f.gateway.url}/admin/api/state`);
+  assert.equal(stateWithoutSession.status, 401);
+  assert.equal((await stateWithoutSession.json()).error.code, 'ADMIN_SESSION_REQUIRED');
+  const state = await (await f.admin('/admin/api/state')).json();
+  assert.equal(state.gateway.status, 'running');
+  assert.equal(state.providers.find(provider => provider.id === 'm365').status, 'unsupported');
+  assert(!JSON.stringify(state).includes(key));
+  await fetch(`${f.gateway.url}/internal-noise`, {
+    headers: { Authorization: `Bearer ${key}` },
+  });
+  const stateAfterNoise = await (await f.admin('/admin/api/state')).json();
+  assert(stateAfterNoise.recent.every(record => record.action !== 'unknown'));
+  assert.equal(f.records.at(-1).source, undefined);
+  assert.equal(f.records.at(-1).requestSource, 'client');
+
+  for (const path of ['/admin/app.js', '/admin/styles.css']) {
+    const asset = await fetch(`${f.gateway.url}${path}`);
+    assert.equal(asset.status, 200);
+    assert(!((await asset.text()).includes(key)));
+  }
+  const hostileOrigin = await f.admin('/admin/api/smoke', {
+    method: 'POST',
+    headers: { Origin: 'https://untrusted.example', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ provider: 'github', model: 'gpt-admin-test', wire: 'responses', confirm: true }),
+  });
+  assert.equal(hostileOrigin.status, 403);
+
+  await writeFile(join(f.directory, 'm365-account.json'), 'PRIVATE_UNSUPPORTED_ACCOUNT', { mode: 0o600 });
+  const platformState = await (await f.admin('/admin/api/state')).json();
+  const m365 = platformState.providers.find(provider => provider.id === 'm365');
+  assert.equal(m365.status, 'unsupported');
+  assert.equal(m365.error, null);
+  assert(!JSON.stringify(platformState).includes('PRIVATE_UNSUPPORTED_ACCOUNT'));
+
+  const hostileHost = await new Promise((resolve, reject) => {
+    const request = httpRequest(`${f.gateway.url}/admin`, { headers: { Host: 'evil.example' } }, response => {
+      response.resume();
+      resolve(response.statusCode);
+    });
+    request.on('error', reject);
+    request.end();
+  });
+  assert.equal(hostileHost, 403);
+});
+
+test('admin model discovery, smoke test, metrics and logs use the existing gateway path', async t => {
+  const f = await fixture(t);
+  const catalog = await (await f.admin('/admin/api/models?provider=github')).json();
+  assert.equal(catalog.provider, 'github');
+  assert.deepEqual(catalog.data.map(model => model.id), ['gpt-admin-test', 'claude-admin-test']);
+  const unified = await (await f.admin('/admin/api/models?provider=unified')).json();
+  assert(unified.data.some(model => model.id === 'github/octocat/gpt-admin-test'));
+  assert(unified.data.some(model => model.id === 'github/work_account/gpt-admin-test'));
+  assert(unified.data.some(model => model.id === 'github/gpt-admin-test' && model.isDefaultAlias));
+  assert.equal((await (await f.admin('/admin/api/models?provider=m365')).json()).error.code,
+    'M365_PROVIDER_DISABLED');
+
+  const missingOrigin = await f.admin('/admin/api/smoke', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ provider: 'github', model: 'gpt-admin-test', wire: 'responses', confirm: true }),
+  });
+  assert.equal(missingOrigin.status, 403);
+  assert.equal((await missingOrigin.json()).error.code, 'ADMIN_CSRF_ORIGIN_REQUIRED');
+
+  const mismatchedWire = await f.admin('/admin/api/smoke', {
+    method: 'POST',
+    headers: { Origin: f.gateway.url, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      provider: 'github', model: 'claude-admin-test', wire: 'responses', confirm: true,
+    }),
+  });
+  assert.equal(mismatchedWire.status, 409);
+  assert.equal((await mismatchedWire.json()).error.code, 'MODEL_WIRE_NOT_SUPPORTED');
+
+  const response = await f.admin('/admin/api/smoke', {
+    method: 'POST',
+    headers: { Origin: f.gateway.url, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      provider: 'github', model: 'gpt-admin-test', wire: 'responses', confirm: true,
+      githubAccount: 'work_account',
+    }),
+  });
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).outcome, 'success');
+  assert.equal(f.calls.at(-1).endpoint, '/responses');
+  assert(!f.calls.at(-1).body.input.includes('PRIVATE'));
+  assert.equal(f.calls.at(-1).body.max_output_tokens, 32);
+  assert(f.records.some(record => record.action === 'responses' && record.requestSource === 'admin'));
+  assert(f.records.some(record => record.githubAccount === 'work_account'));
+
+  const state = await (await f.admin('/admin/api/state')).json();
+  assert.equal(state.providers.find(provider => provider.id === 'github').status, 'connected');
+  assert.equal(state.metrics.totalRequests, 0);
+  assert.equal(state.metrics.checkCount, 1);
+  assert.equal(state.metrics.successfulChecks, 1);
+  const accounts = state.providers.find(provider => provider.id === 'github').accounts;
+  const work = accounts.find(account => account.login === 'work_account');
+  assert.equal(work.catalog.modelCount, 2);
+  assert.equal(work.inference.outcome, 'success');
+  assert.equal(accounts.find(account => account.login === 'octocat').inference, undefined);
+  assert.equal(state.metrics.successRate, null);
+
+  const logs = await (await f.admin('/admin/api/logs?limit=20')).json();
+  assert(logs.data.some(record => record.action === 'models' && record.outcome === 'success'));
+  assert(logs.data.some(record =>
+    record.action === 'responses'
+    && record.outcome === 'success'
+    && record.source === 'copilot-proxy'
+    && record.requestSource === 'admin'));
+  assert(!JSON.stringify(logs).includes(key));
+  assert(f.records.every(record => !JSON.stringify(record).includes('Reply with exactly OK.')));
+
+  const usage = await (await f.admin('/admin/api/usage?range=24h')).json();
+  assert.equal(usage.totalRequests, 1);
+  assert.equal(usage.measuredRequests, 1);
+  assert.equal(usage.byModel[0].model, 'gpt-admin-test');
+  assert.equal(usage.byModel[0].totalTokens, 16);
+  assert.equal(usage.coveragePercent, 100);
+  const accountUsage = await (await f.admin(
+    '/admin/api/usage?range=24h&account=work_account',
+  )).json();
+  assert.equal(accountUsage.totalRequests, 1);
+  assert.equal(accountUsage.byModel[0].model, 'gpt-admin-test');
+  assert.equal(accountUsage.byModel[0].githubAccount, 'work_account');
+  const unifiedSmoke = await f.admin('/admin/api/smoke', {
+    method: 'POST',
+    headers: { Origin: f.gateway.url, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      provider: 'unified',
+      model: 'github/work_account/gpt-admin-test',
+      wire: 'responses',
+      confirm: true,
+    }),
+  });
+  assert.equal(unifiedSmoke.status, 200);
+  assert.equal((await unifiedSmoke.json()).outcome, 'success');
+  assert.equal(f.records.at(-1).githubAccount, 'work_account');
+  const invalidRange = await f.admin('/admin/api/usage?range=year');
+  assert.equal(invalidRange.status, 400);
+  assert.equal((await invalidRange.json()).error.code, 'INVALID_USAGE_RANGE');
+});
+
+test('admin client inspection distinguishes missing, inactive and different gateway configurations', async t => {
+  const f = await fixture(t);
+  const clients = async () => (await (await f.admin('/admin/api/state')).json()).clients;
+  assert((await clients()).every(client => client.status === 'not_configured' && client.endpoint === null));
+  const library = join(f.home, 'Library', 'Application Support', 'Claude-3p', 'configLibrary');
+  const codex = join(f.home, '.codex');
+  await mkdir(library, { recursive: true });
+  await mkdir(codex, { recursive: true });
+  const writeProfiles = async active => {
+    await writeFile(join(library, '_meta.json'), JSON.stringify({
+      appliedId: active ? 'local' : 'other',
+      entries: [{ id: 'local', name: 'Local Copilot (unified)' }, { id: 'other', name: 'Other' }],
+    }));
+    await writeFile(join(codex, 'config.toml'), [
+      `model_provider = "${active ? 'copilot_local_unified' : 'other'}"`,
+      '[model_providers.copilot_local_unified]',
+      `base_url = "http://127.0.0.1:1/v1?token=${key}"`,
+    ].join('\n'));
+  };
+  await writeProfiles(false);
+  for (const client of (await clients()).filter(item => item.id !== 'vscode')) {
+    assert.equal(client.status, 'inactive');
+    assert.equal(client.endpoint, null);
+  }
+  await writeProfiles(true);
+  await writeFile(join(library, 'local.json'), JSON.stringify({
+    inferenceGatewayBaseUrl: f.gateway.url, inferenceGatewayApiKey: key,
+  }));
+  const inspected = await clients();
+  assert(!JSON.stringify(inspected).includes(key));
+  const selected = inspected.find(client => client.id === 'codex');
+  assert.equal(selected.status, 'different_url');
+  assert.equal(selected.endpoint, 'http://127.0.0.1:1/v1');
+  const claude = inspected.find(client => client.id === 'claude');
+  assert.equal(claude.status, 'configured');
+  assert.equal(claude.provider, 'unified');
+  assert.equal(claude.endpoint, f.gateway.url);
+});
+
+test('admin client inspection matches VS Code custom model URLs rather than unrelated text', async t => {
+  const f = await fixture(t);
+  const dir = join(f.home, 'Library', 'Application Support', 'Code', 'User');
+  await mkdir(dir, { recursive: true });
+  const inspect = async urls => {
+    await writeFile(join(dir, 'chatLanguageModels.json'), JSON.stringify([
+      { vendor: 'customendpoint', apiKey: key, name: f.gateway.url, models: urls.map(url => ({ url })) },
+    ]));
+    const state = await (await f.admin('/admin/api/state')).json();
+    assert(!JSON.stringify(state.clients).includes(key));
+    return state.clients.find(client => client.id === 'vscode');
+  };
+  const other = 'http://127.0.0.1:1/v1/responses';
+  assert.equal((await inspect([`${f.gateway.url}/other`])).status, 'not_configured');
+  assert.equal((await inspect([other])).status, 'different_url');
+  const endpoint = `${f.gateway.url}/m365/claude/v1/messages`;
+  const current = await inspect([other, endpoint]);
+  assert.equal(current.status, 'configured');
+  assert.equal(current.endpoint, endpoint);
+});
+
+test('admin client configuration validates live models and never echoes credentials', async t => {
+  const f = await fixture(t);
+  const response = await f.admin('/admin/api/configure', {
+    method: 'POST',
+    headers: { Origin: f.gateway.url, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      client: 'codex',
+      provider: 'github',
+      model: 'gpt-admin-test',
+      confirm: true,
+      githubAccount: 'work_account',
+    }),
+  });
+  assert.equal(response.status, 200);
+  const result = await response.json();
+  assert.equal(result.outcome, 'success');
+  assert(!JSON.stringify(result).includes(key));
+  const config = await readFile(join(f.home, '.codex', 'config.toml'), 'utf8');
+  assert(config.includes('[model_providers.copilot_local_github_work_account]'));
+  assert(config.includes('model = "gpt-admin-test"'));
+  assert(config.includes(key));
+  const state = await (await f.admin('/admin/api/state')).json();
+  const codex = state.clients.find(client => client.id === 'codex');
+  assert.equal(codex.status, 'configured');
+  assert.equal(codex.provider, 'github');
+  assert.equal(codex.githubAccount, 'work_account');
+  assert.equal(codex.endpoint, `${f.gateway.url}/github/accounts/work_account/v1`);
+  assert(!JSON.stringify(state).includes(key));
+
+  const vscode = await f.admin('/admin/api/configure', {
+    method: 'POST',
+    headers: { Origin: f.gateway.url, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ client: 'vscode', provider: 'github', confirm: true }),
+  });
+  assert.equal(vscode.status, 409);
+  assert.equal((await vscode.json()).error.code, 'VSCODE_MANUAL_SECRET_REQUIRED');
+});
+
+test('admin account usage endpoints isolate quota, billing scopes and official billing', async t => {
+  const f = await fixture(t);
+  const quota = await (await f.admin('/admin/api/quota')).json();
+  assert.equal(quota.plan, 'enterprise');
+  assert.equal(quota.usedPercent, 30);
+  const scopes = await (await f.admin('/admin/api/billing/scopes')).json();
+  assert.equal(scopes.user.login, 'octocat');
+  assert.deepEqual(scopes.organizations, ['sample-org']);
+  const billing = await (await f.admin(
+    '/admin/api/billing?scope=user&account=octocat&year=2026&month=12',
+  )).json();
+  assert.equal(billing.aiCredits.totals.netQuantity, 4);
+  assert.equal(billing.premiumRequests.totals.netQuantity, 12);
+  const invalid = await f.admin('/admin/api/billing?scope=user&account=bad/name&year=2026&month=12');
+  assert.equal(invalid.status, 400);
+});
+
+test('admin GitHub account endpoints list, select, and launch a device login without tokens', async t => {
+  const f = await fixture(t);
+  const list = await (await f.admin('/admin/api/github/accounts?refresh=true')).json();
+  assert.equal(list.defaultAccount, 'octocat');
+  assert.equal(list.accounts.length, 2);
+  assert(!JSON.stringify(list).includes('token-for'));
+  const selected = await f.admin('/admin/api/github/accounts/default', {
+    method: 'POST',
+    headers: { Origin: f.gateway.url, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ account: 'work_account', confirm: true }),
+  });
+  assert.equal(selected.status, 200);
+  assert.equal((await selected.json()).defaultAccount, 'work_account');
+
+  const login = await f.admin('/admin/api/github/accounts/login', {
+    method: 'POST',
+    headers: { Origin: f.gateway.url, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ confirm: true }),
+  });
+  assert.equal(login.status, 202);
+  const flow = await login.json();
+  assert.equal(flow.status, 'waiting');
+  assert.equal(flow.code, 'ABCD-EFGH');
+  assert(!JSON.stringify(flow).includes('PRIVATE_TOKEN'));
+
+  const cancelled = await f.admin('/admin/api/github/accounts/login', {
+    method: 'DELETE',
+    headers: { Origin: f.gateway.url },
+  });
+  assert.equal(cancelled.status, 200);
+  assert.equal((await cancelled.json()).status, 'cancelled');
+});
+
+test('admin restores recent persisted terminal outcomes after a process restart', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'copilot-admin-history-'));
+  const directory = join(root, 'state');
+  const home = join(root, 'home');
+  await mkdir(directory, { recursive: true });
+  const audit = await createAudit(directory);
+  await audit({
+    id: 'persisted-models-id',
+    requestSource: 'admin',
+    action: 'models',
+    provider: 'github',
+    outcome: 'success',
+    phase: 'complete',
+    status: 200,
+    durationMs: 180,
+    bytes: 0,
+    modelCount: 2,
+  });
+  await audit({
+    id: 'persisted-response-id',
+    requestSource: 'client',
+    action: 'responses',
+    provider: 'github',
+    outcome: 'success',
+    phase: 'complete',
+    status: 200,
+    durationMs: 250,
+    bytes: 0,
+  });
+  const gateway = await startGateway({
+    key,
+    directory,
+    home,
+    port: 0,
+    audit,
+    providers: {
+      isSupported: provider => provider === 'github',
+      models: async () => [],
+      send: async () => Response.json({ output: [] }),
+    },
+  });
+  t.after(async () => {
+    await gateway.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  const landing = await fetch(`${gateway.url}/admin`);
+  const cookie = landing.headers.get('set-cookie')?.split(';', 1)[0];
+  assert(cookie);
+  const state = await (await fetch(`${gateway.url}/admin/api/state`, {
+    headers: { Cookie: cookie },
+  })).json();
+  assert.equal(state.metrics.totalRequests, 1);
+  assert.equal(state.metrics.successfulRequests, 1);
+  assert(state.recent.some(record => record.id === 'persisted-response-id'));
+  const github = state.providers.find(provider => provider.id === 'github');
+  assert.equal(github.status, 'connected');
+  assert.equal(github.modelCount, 2);
+});

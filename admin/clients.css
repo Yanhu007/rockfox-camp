@@ -1,0 +1,79 @@
+.client-api {
+  margin-bottom: 18px;
+  padding: 20px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  overflow-wrap: anywhere;
+}
+
+.client-api h2 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.client-api p,
+.client-api details,
+.client-quick-row .client-config-title p {
+  margin: 6px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.65;
+}
+
+.client-api strong,
+.client-api code {
+  color: var(--ink);
+}
+
+.client-api summary,
+.client-api a {
+  color: var(--accent-dark);
+  cursor: pointer;
+}
+
+.client-api-base {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin: 14px 0;
+  padding: 10px 12px;
+  background: var(--surface-soft);
+  border-radius: var(--radius-sm);
+  font-size: 13px;
+}
+
+.client-api-base code {
+  flex: 1 1 200px;
+}
+
+.client-quick-row {
+  display: grid;
+  grid-template-columns: auto 1fr auto auto;
+  align-items: center;
+  gap: 14px;
+  padding: 16px 20px;
+  border-top: 1px solid var(--line);
+}
+
+.client-quick-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.client-state {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.client-state[data-state="configured"] { color: var(--success); }
+.client-state[data-state="different_url"],
+.client-state[data-state="inactive"] { color: var(--amber); }
+.client-state[data-state="error"] { color: var(--red); }
+
+@media (max-width: 940px) {
+  .client-quick-row { grid-template-columns: auto 1fr; gap: 8px 12px; }
+  .client-state,
+  .client-quick-actions { grid-column: 2; }
+}

@@ -5,6 +5,14 @@ import { ProxyError } from './state.mjs';
 import { limitedJson } from './providers.mjs';
 import { upstreamRejection } from './upstreamErrors.mjs';
 import { adaptDesktopCache } from './claudeCompatibility.mjs';
+import { createAdminConsole, isAdminRequest } from './admin.mjs';
+import { createStreamUsageCapture, normalizeInferenceUsage } from './usage.mjs';
+import { validateGithubAccount } from './githubAccounts.mjs';
+import {
+  isProviderId,
+  providerDefinition,
+  validateProviderAccount,
+} from './providerRegistry.mjs';
 
 const ROUTES = {
   '/v1/chat/completions': '/chat/completions',
@@ -53,15 +61,43 @@ async function requestJson(req, maximum, signal) {
   try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); }
   catch { throw new ProxyError('INVALID_JSON', 400); }
   if (!body || typeof body !== 'object' || Array.isArray(body)
-    || typeof body.model !== 'string' || !body.model) throw new ProxyError('MODEL_REQUIRED', 400);
+    || typeof body.model !== 'string' || !body.model
+    || body.model.length > 200) throw new ProxyError('MODEL_REQUIRED', 400);
   return body;
 }
 
 export async function startGateway({
   key, providers, audit, port = 18189, maximum = 32 * 1024 * 1024,
-  timeoutMs = 10 * 60_000, maximumConcurrent = 8,
+  timeoutMs = 10 * 60_000, maximumConcurrent = 8, directory,
+  home, platform, env, accountUsage,
 }) {
+  const knownProviders = typeof providers.providerIds === 'function'
+    ? providers.providerIds()
+    : ['github', 'm365'];
+  const knownDefinitions = typeof providers.providerDefinitions === 'function'
+    ? new Map(providers.providerDefinitions().map(item => [item.id, item]))
+    : new Map([
+      ['github', { id: 'github', kind: 'github', name: 'GitHub Copilot', shortName: 'GitHub Copilot' }],
+      ['m365', { id: 'm365', kind: 'm365', name: 'Microsoft 365 Copilot', shortName: 'Microsoft 365' }],
+    ]);
+  const providerKind = provider => knownDefinitions.get(provider)?.kind
+    || (isProviderId(provider) ? providerDefinition(provider).kind : provider === 'github' ? 'github' : null);
   const providerSupported = owner => providers.isSupported ? providers.isSupported(owner) : true;
+  const canonicalOwner = async (owner, account, signal) => owner === 'github'
+    && typeof providers.legacyGithubProvider === 'function'
+    ? providers.legacyGithubProvider(account, signal)
+    : owner;
+  const catalogPartialError = error => error instanceof ProxyError && [
+    'COPILOT_FEATURE_NOT_AUTHORIZED',
+    'GITHUB_LOGIN_REQUIRED',
+    'GITHUB_ACCOUNT_UNAVAILABLE',
+    'GITHUB_ACCOUNT_NOT_FOUND',
+    'M365_LOGIN_REQUIRED',
+    'M365_ACCOUNT_NOT_FOUND',
+    'M365_PROVIDER_DISABLED',
+    'CATALOG_HTTP_401',
+    'CATALOG_HTTP_403',
+  ].includes(error.code);
   const assertProviderSupported = owner => {
     if (!providerSupported(owner)) {
       throw new ProxyError('M365_PROVIDER_DISABLED', 503,
@@ -74,6 +110,10 @@ export async function startGateway({
   let closing = false;
   let closePromise;
   let authority;
+  const admin = createAdminConsole({
+    key, providers, directory, home, platform, env,
+    maximum, timeoutMs, maximumConcurrent, accountUsage,
+  });
   const handle = async (req, res) => {
     const id = randomUUID();
     const started = Date.now();
@@ -82,11 +122,19 @@ export async function startGateway({
     let code;
     let status;
     let provider;
+    let providerAccount;
+    let model;
+    let githubAccount;
     let action = 'unknown';
+    let stream = false;
+    const requestSource = req.headers['x-rockfox-source'] === 'admin' ? 'admin' : 'client';
     let admitted = false;
     let bytes = 0;
+    let modelCount;
     let rejection;
     let cacheTtlAdaptations = 0;
+    let usage;
+    let firstTokenAt;
     const controller = new AbortController();
     controllers.add(controller);
     let timedOut = false;
@@ -109,14 +157,103 @@ export async function startGateway({
       if (!req.url.startsWith('/')) throw new ProxyError('ROUTE_NOT_FOUND', 404);
       const requestUrl = new URL(req.url, `http://${authority}`);
       let path = requestUrl.pathname;
-      const match = /^\/(github|m365)(\/claude)?(?=\/)/.exec(path);
-      if (match) { provider = match[1]; path = path.slice(match[0].length); }
+      let claudeRoute;
+      let accountRoute = null;
+      let providerPrefix = null;
+      const decodeSegment = (segment, code) => {
+        try { return decodeURIComponent(segment); }
+        catch { throw new ProxyError(code, 400); }
+      };
+      const scopedAccountMatch =
+        /^\/providers\/([^/]+)\/accounts\/([^/]+)(\/claude)?(?=\/)/.exec(path);
+      if (scopedAccountMatch) {
+        provider = decodeSegment(scopedAccountMatch[1], 'INVALID_PROVIDER');
+        if (!isProviderId(provider)) {
+          throw new ProxyError('INVALID_PROVIDER', 400);
+        }
+        accountRoute = validateProviderAccount(
+          provider,
+          decodeSegment(scopedAccountMatch[2], 'INVALID_PROVIDER_ACCOUNT'),
+        );
+        claudeRoute = scopedAccountMatch[3];
+        providerPrefix = scopedAccountMatch[0];
+      } else {
+        const scopedProviderMatch = /^\/providers\/([^/]+)(\/claude)?(?=\/)/.exec(path);
+        if (scopedProviderMatch) {
+          provider = decodeSegment(scopedProviderMatch[1], 'INVALID_PROVIDER');
+          if (!isProviderId(provider)) {
+            throw new ProxyError('INVALID_PROVIDER', 400);
+          }
+          claudeRoute = scopedProviderMatch[2];
+          providerPrefix = scopedProviderMatch[0];
+        } else {
+          const legacyAccountMatch = /^\/github\/accounts\/([^/]+)(\/claude)?(?=\/)/.exec(path);
+          if (legacyAccountMatch) {
+            accountRoute = validateGithubAccount(
+              decodeSegment(legacyAccountMatch[1], 'INVALID_GITHUB_ACCOUNT'),
+            );
+            provider = 'github';
+            claudeRoute = legacyAccountMatch[2];
+            providerPrefix = legacyAccountMatch[0];
+          } else {
+            const legacyProviderMatch = /^\/(github|m365)(\/claude)?(?=\/)/.exec(path);
+            if (legacyProviderMatch) {
+              provider = legacyProviderMatch[1];
+              claudeRoute = legacyProviderMatch[2];
+              providerPrefix = legacyProviderMatch[0];
+            }
+          }
+        }
+      }
+      if (providerPrefix) path = path.slice(providerPrefix.length);
       const query = requestUrl.searchParams;
+      const genericAccountHeader = req.headers['x-rockfox-provider-account'];
+      const githubAccountHeader = req.headers['x-rockfox-github-account'];
+      if (Array.isArray(genericAccountHeader) || Array.isArray(githubAccountHeader)) {
+        throw new ProxyError('INVALID_PROVIDER_ACCOUNT', 400);
+      }
+      if (genericAccountHeader !== undefined && githubAccountHeader !== undefined
+        && genericAccountHeader !== githubAccountHeader) {
+        throw new ProxyError(
+          provider === 'github' ? 'AMBIGUOUS_GITHUB_ACCOUNT' : 'AMBIGUOUS_PROVIDER_ACCOUNT',
+          400,
+        );
+      }
+      const accountHeader = genericAccountHeader ?? githubAccountHeader;
+      let requestedAccount = accountRoute || accountHeader;
+      if (accountRoute && accountHeader && accountRoute.toLowerCase() !== accountHeader.toLowerCase()) {
+        throw new ProxyError(
+          provider === 'github' ? 'AMBIGUOUS_GITHUB_ACCOUNT' : 'AMBIGUOUS_PROVIDER_ACCOUNT',
+          400,
+        );
+      }
+      if (requestedAccount && provider) {
+        if (provider === 'github' || providerKind(provider) === 'github') {
+          validateGithubAccount(requestedAccount);
+        } else {
+          validateProviderAccount(provider, requestedAccount);
+        }
+      }
+      if (provider && requestedAccount) {
+        providerAccount = requestedAccount;
+        if (providerKind(provider) === 'github' || provider === 'github') {
+          githubAccount = requestedAccount;
+        }
+      }
+      const forwardedHeaders = requestedAccount
+        ? {
+          ...req.headers,
+          'x-rockfox-provider-account': requestedAccount,
+          ...(providerKind(provider) === 'github' || provider === 'github'
+            ? { 'x-rockfox-github-account': requestedAccount }
+            : {}),
+        }
+        : req.headers;
       const beta = query.get('beta');
       if (query.getAll('beta').length > 1 || (beta !== null && beta !== 'true')) {
         throw new ProxyError('INVALID_BETA_QUERY', 400);
       }
-      const modelLookup = /^\/v1\/models\/([A-Za-z0-9._-]{1,200})$/.exec(path);
+      const modelLookup = /^\/v1\/models\/([^/]{1,200})$/.exec(path);
       const isCatalog = path === '/v1/models';
       if ([...query.keys()].some(name => name !== 'beta'
         && (!isCatalog || !['limit', 'after_id', 'before_id'].includes(name)))) {
@@ -127,7 +264,7 @@ export async function startGateway({
       }
       if (path === '/health' && req.method === 'GET') {
         action = 'health';
-        reply(res, 200, { status: 'ok', providers: ['github', 'm365'].filter(providerSupported) });
+        reply(res, 200, { status: 'ok', providers: knownProviders.filter(providerSupported) });
       } else if ((isCatalog || modelLookup) && req.method === 'GET') {
         action = modelLookup ? 'model' : 'models';
         phase = 'catalog';
@@ -138,19 +275,138 @@ export async function startGateway({
           || (query.has('after_id') && query.has('before_id'))) {
           throw new ProxyError('INVALID_MODEL_PAGINATION', 400);
         }
+        if (provider === 'github') {
+          provider = await canonicalOwner(provider, requestedAccount, controller.signal);
+        }
         if (provider) assertProviderSupported(provider);
-        // Mixed discovery queries supported providers and remains all-or-error among them.
-        const owners = provider ? [provider] : ['github', 'm365'].filter(providerSupported);
-        const groups = await Promise.all(owners.map(async owner => {
-          const models = await providers.models(owner, controller.signal);
-          return models.filter(model => !match?.[2] || /^claude-/i.test(model.id))
-            .map(model => provider ? model : { ...model, id: `${owner}/${model.id}` });
-        }));
-        let all = groups.flat();
+        const owners = provider ? [provider] : knownProviders.filter(providerSupported);
+        let all = [];
+        const discoveryErrors = [];
+        for (const owner of owners) {
+          if (!provider && (typeof providers.providerAccountList === 'function'
+            || (owner === 'github' && typeof providers.githubAccountList === 'function'))) {
+            let accountState;
+            try {
+              accountState = typeof providers.providerAccountList === 'function'
+                ? await providers.providerAccountList(owner, controller.signal)
+                : await providers.githubAccountList(controller.signal);
+            } catch (error) {
+              if (!provider && catalogPartialError(error)) {
+                discoveryErrors.push({
+                  provider: owner,
+                  providerAccount: null,
+                  code: error.code,
+                  status: error.status,
+                });
+                continue;
+              }
+              throw error;
+            }
+            const usableAccounts = accountState.accounts.filter(account =>
+              account.state === undefined || account.state === 'success');
+            if (usableAccounts.length) {
+              const accountGroups = await Promise.all(usableAccounts.map(async account => {
+                const metadata = {};
+                const accountName = account.login || account.id;
+                let models;
+                try {
+                  models = await providers.models(
+                    owner, controller.signal, accountName, metadata,
+                  );
+                } catch (error) {
+                  if (!provider && catalogPartialError(error)) {
+                    discoveryErrors.push({
+                      provider: owner,
+                      providerAccount: accountName,
+                      code: error.code,
+                      status: error.status,
+                    });
+                    return [];
+                  }
+                  throw error;
+                }
+                const group = `${owner}/${accountName}`;
+                const groupLabel = `${accountState.shortName
+                  || accountState.name
+                  || knownDefinitions.get(owner)?.shortName
+                  || owner} · ${account.label || accountName}`;
+                const grouped = models.filter(model => !claudeRoute || /^claude-/i.test(model.id))
+                  .map(model => ({
+                    ...model,
+                    id: `${group}/${model.id}`,
+                    catalogModelId: model.id,
+                    provider: owner,
+                    providerAccount: accountName,
+                    ...(providerKind(owner) === 'github' ? { githubAccount: accountName } : {}),
+                    group,
+                    groupLabel,
+                    isDefaultAlias: false,
+                  }));
+                const aliases = [];
+                if (accountName === accountState.defaultAccount) {
+                  aliases.push(...models.filter(model => !claudeRoute || /^claude-/i.test(model.id))
+                    .map(model => ({
+                      ...model,
+                      id: `${owner}/${model.id}`,
+                      catalogModelId: model.id,
+                      provider: owner,
+                      providerAccount: accountName,
+                      ...(providerKind(owner) === 'github' ? { githubAccount: accountName } : {}),
+                      group,
+                      groupLabel,
+                      isDefaultAlias: true,
+                    })));
+                }
+                return [...grouped, ...aliases];
+              }));
+              all.push(...accountGroups.flat());
+              continue;
+            }
+            continue;
+          }
+          const metadata = {};
+          let models;
+          try {
+            models = await providers.models(
+              owner,
+              controller.signal,
+              requestedAccount,
+              metadata,
+            );
+          } catch (error) {
+            if (!provider && catalogPartialError(error)) {
+              discoveryErrors.push({
+                provider: owner,
+                providerAccount: metadata.providerAccount || requestedAccount || null,
+                code: error.code,
+                status: error.status,
+              });
+              continue;
+            }
+            throw error;
+          }
+          if (metadata.providerAccount) {
+            providerAccount = metadata.providerAccount;
+            if (providerKind(owner) === 'github') githubAccount = metadata.providerAccount;
+          } else if (metadata.githubAccount) {
+            githubAccount = metadata.githubAccount;
+          }
+          all.push(...models.filter(model => !claudeRoute || /^claude-/i.test(model.id))
+            .map(model => provider ? model : {
+              ...model,
+              id: `${owner}/${model.id}`,
+              catalogModelId: model.id,
+              provider: owner,
+              group: owner,
+              groupLabel: knownDefinitions.get(owner)?.name || owner,
+              isDefaultAlias: true,
+            }));
+        }
         if (modelLookup) {
           if (!provider) throw new ProxyError('SCOPED_MODEL_LOOKUP_REQUIRED', 400);
           const model = all.find(item => item.id === modelLookup[1]);
           if (!model) throw new ProxyError('MODEL_NOT_FOUND', 404);
+          modelCount = 1;
           reply(res, 200, model);
           outcome = 'success';
           phase = 'complete';
@@ -162,40 +418,133 @@ export async function startGateway({
           if (index < 0) throw new ProxyError('INVALID_MODEL_CURSOR', 400);
           all = query.has('after_id') ? all.slice(index + 1) : all.slice(0, index);
         }
+        modelCount = all.length;
         const data = all.slice(0, limit);
-        reply(res, 200, { object: 'list', data, has_more: all.length > limit,
-          first_id: data[0]?.id ?? null, last_id: data.at(-1)?.id ?? null });
+        reply(res, 200, {
+          object: 'list',
+          data,
+          has_more: all.length > limit,
+          first_id: data[0]?.id ?? null,
+          last_id: data.at(-1)?.id ?? null,
+          ...(discoveryErrors.length ? {
+            partial: true,
+            errors: discoveryErrors,
+          } : { partial: false }),
+        });
       } else if (ROUTES[path] && req.method === 'POST') {
-        action = path.includes('messages') ? 'messages' : path.includes('chat') ? 'chat' : 'responses';
+        action = path.includes('count_tokens') ? 'tokens'
+          : path.includes('messages') ? 'messages'
+            : path.includes('chat') ? 'chat' : 'responses';
         phase = 'body';
         if (!req.headers['content-type']?.startsWith('application/json')) {
           throw new ProxyError('JSON_CONTENT_TYPE_REQUIRED', 415);
         }
         let body = await requestJson(req, maximum, controller.signal);
         if (!provider) {
-          const qualified = /^(github|m365)\/(.+)$/.exec(body.model);
+          const prefixes = [...new Set([...knownProviders, 'github', 'm365'])]
+            .sort((left, right) => right.length - left.length);
+          const prefix = prefixes.find(candidate => body.model.startsWith(`${candidate}/`));
+          const qualified = prefix
+            ? [body.model, prefix, body.model.slice(prefix.length + 1)]
+            : null;
           if (!qualified) throw new ProxyError('PROVIDER_QUALIFIED_MODEL_REQUIRED', 400);
           provider = qualified[1];
           body.model = qualified[2];
-        } else if (/^(github|m365)\//.test(body.model)) {
-          throw new ProxyError('SCOPED_ROUTE_REQUIRES_RAW_MODEL', 400);
+          const slash = body.model.indexOf('/');
+          let qualifiedAccount = null;
+          if (slash > 0) {
+            const candidateAccount = body.model.slice(0, slash);
+            let accountState = null;
+            if (typeof providers.providerAccountList === 'function' && isProviderId(provider)) {
+              accountState = await providers.providerAccountList(provider, controller.signal);
+            } else if (provider === 'github' && typeof providers.githubAccountList === 'function') {
+              accountState = await providers.githubAccountList(controller.signal);
+            }
+            if (accountState) {
+              const match = accountState.accounts.find(account =>
+                (account.login || account.id)?.toLowerCase() === candidateAccount.toLowerCase());
+              if (match) qualifiedAccount = candidateAccount;
+            } else if (provider === 'github') {
+              qualifiedAccount = validateGithubAccount(candidateAccount);
+            }
+            if (!qualifiedAccount && provider === 'github'
+              && typeof providers.providerForGithubAccount === 'function') {
+              try {
+                provider = await providers.providerForGithubAccount(
+                  candidateAccount,
+                  controller.signal,
+                );
+                qualifiedAccount = candidateAccount;
+              } catch (error) {
+                if (!(error instanceof ProxyError) || error.code !== 'GITHUB_ACCOUNT_NOT_FOUND') throw error;
+              }
+            }
+            if (!qualifiedAccount) {
+              throw new ProxyError(
+                providerKind(provider) === 'github'
+                  ? 'GITHUB_ACCOUNT_NOT_FOUND'
+                  : 'PROVIDER_ACCOUNT_NOT_FOUND',
+                404,
+              );
+            }
+          }
+          if (qualifiedAccount) {
+            if (!body.model.slice(slash + 1)) throw new ProxyError('MODEL_REQUIRED', 400);
+            if (requestedAccount && requestedAccount.toLowerCase() !== qualifiedAccount.toLowerCase()) {
+              throw new ProxyError('AMBIGUOUS_PROVIDER_ACCOUNT', 400);
+            }
+            requestedAccount = qualifiedAccount;
+            body.model = body.model.slice(slash + 1);
+          }
+          provider = await canonicalOwner(provider, requestedAccount, controller.signal);
+          if (provider === 'github' && requestedAccount
+            && typeof providers.providerForGithubAccount === 'function') {
+            provider = await providers.providerForGithubAccount(requestedAccount, controller.signal);
+          }
+          if (requestedAccount) {
+            providerAccount = requestedAccount;
+            if (providerKind(provider) === 'github') githubAccount = requestedAccount;
+          }
+        } else {
+          const scopedPrefixes = [...new Set([...knownProviders, 'github', 'm365'])];
+          if (scopedPrefixes.some(candidate => body.model.startsWith(`${candidate}/`))) {
+            throw new ProxyError('SCOPED_ROUTE_REQUIRES_RAW_MODEL', 400);
+          }
         }
+        model = body.model;
+        stream = body.stream === true;
         assertProviderSupported(provider);
-        if (match?.[2] && !/^claude-/i.test(body.model)) throw new ProxyError('CLAUDE_MODEL_REQUIRED', 400);
-        if (provider === 'm365' && match?.[2] && path.startsWith('/v1/messages')) {
+        if (requestedAccount) {
+          providerAccount = requestedAccount;
+          if (providerKind(provider) === 'github') githubAccount = requestedAccount;
+        }
+        if (claudeRoute && !/^claude-/i.test(body.model)) throw new ProxyError('CLAUDE_MODEL_REQUIRED', 400);
+        if (provider === 'm365' && claudeRoute && path.startsWith('/v1/messages')) {
           const adapted = adaptDesktopCache(body);
           body = adapted.body;
           cacheTtlAdaptations = adapted.count;
         }
         phase = 'upstream';
+        const metadata = {};
+        const headers = requestedAccount
+          ? {
+            ...forwardedHeaders,
+            'x-rockfox-provider-account': requestedAccount,
+            ...(providerKind(provider) === 'github'
+              ? { 'x-rockfox-github-account': requestedAccount }
+              : {}),
+          }
+          : forwardedHeaders;
         const upstream = await providers.send(provider, `${ROUTES[path]}${beta ? '?beta=true' : ''}`,
-          body, controller.signal, req.headers);
+          body, controller.signal, headers, metadata);
+        if (metadata.providerAccount) providerAccount = metadata.providerAccount;
+        if (metadata.githubAccount) githubAccount = metadata.githubAccount;
         status = upstream.status;
         if (!upstream.ok) {
           rejection = await upstreamRejection(upstream);
           throw new ProxyError('UPSTREAM_REJECTED', status);
         }
-        const isStream = body.stream === true;
+        const isStream = stream;
         const contentType = upstream.headers.get('content-type') || '';
         if (isStream && (!upstream.body || !contentType.includes('text/event-stream'))) {
           await upstream.body?.cancel();
@@ -206,6 +555,7 @@ export async function startGateway({
           if (value?.error || value?.type === 'error' || ['failed', 'incomplete', 'cancelled'].includes(value?.status)) {
             throw new ProxyError('UPSTREAM_DOMAIN_FAILURE');
           }
+          usage = normalizeInferenceUsage(value, action);
           reply(res, status, value);
         } else {
           phase = 'stream';
@@ -214,6 +564,7 @@ export async function startGateway({
           let buffer = '';
           let complete = false;
           let domainError = false;
+          const usageCapture = createStreamUsageCapture(action);
           const reader = upstream.body.getReader();
           const decoder = new TextDecoder();
           try {
@@ -247,6 +598,7 @@ export async function startGateway({
                             || ['error', 'response.failed', 'response.incomplete'].includes(data.type)) {
                             domainError = true;
                           }
+                          usageCapture.observe(data, Date.now());
                           if (['message_stop', 'response.completed'].includes(data.type)) complete = true;
                         }
                       } catch { /* Forward unknown SSE data verbatim; it is not completion evidence. */ }
@@ -262,6 +614,9 @@ export async function startGateway({
           }
           if (domainError) throw new ProxyError('UPSTREAM_DOMAIN_FAILURE');
           if (!complete) throw new ProxyError('INCOMPLETE_UPSTREAM_STREAM');
+          const captured = usageCapture.snapshot();
+          usage = captured.usage;
+          firstTokenAt = captured.firstTokenAt;
           res.end();
         }
       } else {
@@ -286,9 +641,19 @@ export async function startGateway({
       controllers.delete(controller);
       if (admitted) active--;
       try {
-        await audit({ id, action, provider, outcome, phase, code, status: status ?? res.statusCode,
+        const terminal = { id, requestSource, action, provider, outcome, phase, code, status: status ?? res.statusCode,
           durationMs: Date.now() - started, bytes, ...rejection,
-          ...(cacheTtlAdaptations ? { cacheTtlAdaptations } : {}) });
+          ...(model ? { model, wire: action, stream } : {}),
+          ...(providerAccount ? { providerAccount } : {}),
+          ...(githubAccount ? { githubAccount } : {}),
+          ...(usage ? { usage } : {}),
+          ...(Number.isFinite(firstTokenAt)
+            ? { firstTokenMs: Math.max(0, firstTokenAt - started) }
+            : {}),
+          ...(Number.isFinite(modelCount) ? { modelCount } : {}),
+          ...(cacheTtlAdaptations ? { cacheTtlAdaptations } : {}) };
+        admin.record(terminal);
+        await audit(terminal);
       } catch {
         closing = true;
         process.stderr.write('AUDIT_WRITE_FAILED: gateway admission stopped.\n');
@@ -296,7 +661,9 @@ export async function startGateway({
     }
   };
   const server = createServer((req, res) => {
-    const operation = handle(req, res);
+    const operation = isAdminRequest(req.url)
+      ? admin.handle(req, res, { authority, active, closing, url: `http://${authority}` })
+      : handle(req, res);
     pending.add(operation);
     operation.finally(() => pending.delete(operation));
   });

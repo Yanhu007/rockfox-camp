@@ -2,9 +2,8 @@ import { execFile, fork } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createRequire } from 'node:module';
 import { randomUUID } from 'node:crypto';
-import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { readAccount, writePrivate, ProxyError } from './state.mjs';
+import { addM365Account, readAccount, ProxyError } from './state.mjs';
 
 const execute = promisify(execFile);
 export const M365_CLIENT_ID = '0ec893e0-5785-4de6-99da-4ed124e5296c';
@@ -29,9 +28,11 @@ export function githubEnvironment() {
   return env;
 }
 
-export async function githubToken(signal) {
+export async function githubToken(signal, account, hostname = 'github.com') {
   try {
-    const { stdout } = await execute('gh', ['auth', 'token', '--hostname', 'github.com'], {
+    const args = ['auth', 'token', '--hostname', hostname];
+    if (account) args.push('--user', account);
+    const { stdout } = await execute('gh', args, {
       env: githubEnvironment(), signal, timeout: 15_000, maxBuffer: 64 * 1024,
     });
     const token = stdout.trim();
@@ -115,33 +116,43 @@ function validCredential(reply, account) {
 export async function loginMicrosoft(directory, signal, run = brokerRequest, platform = process.platform) {
   assertM365Supported(platform);
   const credential = validCredential(await run('interactive', undefined, signal));
-  await writePrivate(join(directory, 'm365-account.json'), JSON.stringify({
+  return addM365Account(directory, {
     nativeAccountId: credential.account.nativeAccountId,
     homeAccountId: credential.account.homeAccountId,
-  }));
+  });
 }
 
 export function microsoftTokenProvider(directory, run = brokerRequest, lifetimeSignal, platform = process.platform) {
-  let cached;
-  let pending;
-  return async signal => {
+  const cached = new Map();
+  const pending = new Map();
+  return async (signal, requestedAccount) => {
     assertM365Supported(platform);
     signal?.throwIfAborted();
-    if (!pending) {
-      pending = (async () => {
-        const account = await readAccount(directory);
-        if (cached?.expiresAt > Date.now() + 5 * 60_000
-          && cached.account.homeAccountId === account.homeAccountId
-          && cached.account.nativeAccountId === account.nativeAccountId) return cached.accessToken;
-        cached = validCredential(await run('silent', account.nativeAccountId, lifetimeSignal), account);
-        return cached.accessToken;
-      })().finally(() => { pending = undefined; });
+    const account = await readAccount(directory, requestedAccount);
+    const key = account.id;
+    if (!pending.has(key)) {
+      const acquire = (async () => {
+        const existing = cached.get(key);
+        if (existing?.expiresAt > Date.now() + 5 * 60_000
+          && existing.account.homeAccountId === account.homeAccountId
+          && existing.account.nativeAccountId === account.nativeAccountId) {
+          return existing.accessToken;
+        }
+        const credential = validCredential(
+          await run('silent', account.nativeAccountId, lifetimeSignal),
+          account,
+        );
+        cached.set(key, credential);
+        return credential.accessToken;
+      })().finally(() => { pending.delete(key); });
+      pending.set(key, acquire);
     }
     // A disconnected request must not cancel another request's shared silent acquisition.
     const token = await new Promise((resolve, reject) => {
       const onAbort = () => reject(signal.reason);
       signal?.addEventListener('abort', onAbort, { once: true });
-      pending.then(resolve, reject).finally(() => signal?.removeEventListener('abort', onAbort));
+      pending.get(key).then(resolve, reject).finally(() =>
+        signal?.removeEventListener('abort', onAbort));
       if (signal?.aborted) onAbort();
     });
     signal?.throwIfAborted();

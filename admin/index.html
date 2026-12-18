@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#171a17">
+  <meta name="color-scheme" content="light">
+  <title>Rockfox Gateway · 管理控制台</title>
+  <link rel="stylesheet" href="/admin/styles.css">
+  <link rel="stylesheet" href="/admin/console.css">
+  <link rel="stylesheet" href="/admin/accounts.css">
+  <link rel="stylesheet" href="/admin/models.css">
+  <link rel="stylesheet" href="/admin/clients.css">
+  <link rel="stylesheet" href="/admin/usage.css">
+  <script src="/admin/app.js" defer></script>
+</head>
+<body>
+  <svg class="icon-sprite" aria-hidden="true">
+    <symbol id="icon-grid" viewBox="0 0 24 24"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"/></symbol>
+    <symbol id="icon-link" viewBox="0 0 24 24"><path d="M10.5 13.5a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1.7 1.7M13.5 10.5a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1.7-1.7"/></symbol>
+    <symbol id="icon-box" viewBox="0 0 24 24"><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9zM4.3 7.7 12 12l7.7-4.3M12 12v9"/></symbol>
+    <symbol id="icon-terminal" viewBox="0 0 24 24"><path d="m5 7 4 4-4 4M11 17h8M3 3h18v18H3z"/></symbol>
+    <symbol id="icon-activity" viewBox="0 0 24 24"><path d="M3 12h4l2.2-6 4.2 12 2.4-6H21"/></symbol>
+    <symbol id="icon-sliders" viewBox="0 0 24 24"><path d="M4 7h8M16 7h4M4 17h4M12 17h8M12 4v6M8 14v6"/></symbol>
+    <symbol id="icon-refresh" viewBox="0 0 24 24"><path d="M20 7v5h-5M4 17v-5h5M18.5 9A7 7 0 0 0 6.2 6.2L4 9M5.5 15A7 7 0 0 0 17.8 17.8L20 15"/></symbol>
+    <symbol id="icon-shield" viewBox="0 0 24 24"><path d="m12 3 8 3v5c0 5-3.4 8.2-8 10-4.6-1.8-8-5-8-10V6zM9 12l2 2 4-4"/></symbol>
+    <symbol id="icon-bolt" viewBox="0 0 24 24"><path d="m13 2-8 12h6l-1 8 9-13h-6z"/></symbol>
+    <symbol id="icon-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+    <symbol id="icon-gauge" viewBox="0 0 24 24"><path d="M4.2 18a9 9 0 1 1 15.6 0M12 12l4-4M7 18h10"/></symbol>
+    <symbol id="icon-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
+    <symbol id="icon-x" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+    <symbol id="icon-chevron" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+    <symbol id="icon-arrow" viewBox="0 0 24 24"><path d="M5 12h14M14 7l5 5-5 5"/></symbol>
+    <symbol id="icon-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></symbol>
+    <symbol id="icon-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></symbol>
+    <symbol id="icon-alert" viewBox="0 0 24 24"><path d="M12 3 2.5 20h19zM12 9v4M12 17h.01"/></symbol>
+    <symbol id="icon-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7h.01"/></symbol>
+    <symbol id="icon-server" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 7h.01M7 17h.01M11 7h6M11 17h6"/></symbol>
+    <symbol id="icon-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
+    <symbol id="icon-external" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M19 13v6H5V5h6"/></symbol>
+    <symbol id="icon-file" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6zM14 3v5h5M9 13h6M9 17h4"/></symbol>
+    <symbol id="icon-code" viewBox="0 0 24 24"><path d="m8 6-6 6 6 6M16 6l6 6-6 6M14 3l-4 18"/></symbol>
+  </svg>
+
+  <div class="app-shell">
+    <aside class="sidebar" id="sidebar" aria-label="主导航">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true"><span>R</span></div>
+        <div><strong>Rockfox</strong><small>Local Gateway</small></div>
+        <span class="environment-tag">0.1</span>
+      </div>
+
+      <nav class="primary-nav">
+        <p class="nav-label">工作台</p>
+        <button class="nav-item" data-view="overview">
+          <svg><use href="#icon-grid"></use></svg><span>总览</span>
+        </button>
+        <button class="nav-item" data-view="connections">
+          <svg><use href="#icon-link"></use></svg><span>供应商连接</span><span class="nav-dot" id="connectionNavDot"></span>
+        </button>
+        <button class="nav-item" data-view="models">
+          <svg><use href="#icon-box"></use></svg><span>模型目录</span><span class="nav-count" id="modelNavCount">—</span>
+        </button>
+        <button class="nav-item" data-view="clients">
+          <svg><use href="#icon-terminal"></use></svg><span>客户端接入</span>
+        </button>
+        <p class="nav-label">运行</p>
+        <button class="nav-item" data-view="usage">
+          <svg><use href="#icon-gauge"></use></svg><span>用量与配额</span>
+        </button>
+        <button class="nav-item" data-view="diagnostics">
+          <svg><use href="#icon-activity"></use></svg><span>请求诊断</span>
+        </button>
+        <button class="nav-item" data-view="settings">
+          <svg><use href="#icon-sliders"></use></svg><span>系统信息</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-bottom">
+        <div class="loopback-card">
+          <div class="loopback-head">
+            <span class="pulse-dot"></span>
+            <span>Loopback</span>
+            <svg><use href="#icon-shield"></use></svg>
+          </div>
+          <strong id="sidebarUrl">127.0.0.1</strong>
+          <small>仅本机可访问 · 密钥接口受保护</small>
+        </div>
+        <div class="sidebar-foot">
+          <div class="avatar">RF</div>
+          <div><strong>Local Console</strong><small>无云端数据同步</small></div>
+          <button class="icon-button subtle" id="sidebarSettings" aria-label="打开系统信息">
+            <svg><use href="#icon-sliders"></use></svg>
+          </button>
+        </div>
+      </div>
+    </aside>
+    <button class="sidebar-overlay" id="sidebarOverlay" aria-label="关闭导航"></button>
+
+    <div class="app-column">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button class="icon-button mobile-menu" id="mobileMenu" aria-label="打开导航">
+            <svg><use href="#icon-menu"></use></svg>
+          </button>
+          <strong class="console-host">Rockfox</strong>
+        </div>
+        <div class="topbar-actions">
+          <span class="privacy-chip"><svg><use href="#icon-shield"></use></svg>本机数据</span>
+          <span class="last-updated" id="lastUpdated">连接中</span>
+          <button class="button icon-only secondary" id="refreshButton" aria-label="刷新数据" title="刷新数据">
+            <svg><use href="#icon-refresh"></use></svg>
+          </button>
+        </div>
+      </header>
+
+      <main class="page" id="pageContent" tabindex="-1">
+        <div class="loading-shell">
+          <div class="skeleton skeleton-title"></div>
+          <div class="skeleton skeleton-subtitle"></div>
+          <div class="metric-grid">
+            <div class="skeleton skeleton-card"></div>
+            <div class="skeleton skeleton-card"></div>
+            <div class="skeleton skeleton-card"></div>
+            <div class="skeleton skeleton-card"></div>
+          </div>
+          <div class="skeleton skeleton-panel"></div>
+        </div>
+      </main>
+    </div>
+  </div>
+
+  <div class="drawer-layer" id="drawerLayer" hidden>
+    <button class="drawer-backdrop" id="drawerBackdrop" aria-label="关闭抽屉"></button>
+    <aside class="drawer" role="dialog" aria-modal="true" aria-labelledby="drawerTitle">
+      <header class="drawer-header">
+        <div>
+          <p class="eyebrow" id="drawerEyebrow">详情</p>
+          <h2 id="drawerTitle">操作</h2>
+        </div>
+        <button class="icon-button" id="drawerClose" aria-label="关闭">
+          <svg><use href="#icon-x"></use></svg>
+        </button>
+      </header>
+      <div class="drawer-body" id="drawerBody"></div>
+      <footer class="drawer-footer" id="drawerFooter"></footer>
+    </aside>
+  </div>
+
+  <div class="toast-region" id="toastRegion" aria-live="polite" aria-atomic="true"></div>
+</body>
+</html>
