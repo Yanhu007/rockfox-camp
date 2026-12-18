@@ -512,3 +512,47 @@ test('unsupported M365 platform omits M365 from health/mixed discovery and rejec
   assert.equal(m365Touched, false);
   assert(f.records.some(r => r.code === 'M365_PROVIDER_DISABLED' && r.status === 503));
 });
+
+test('models classify into Chat/Embedding/Image/Decision/Others and expose separate endpoints', async t => {
+  const f = await fixture(t, { providers: {
+    isSupported: provider => provider === 'github',
+    models: async () => [
+      { id: 'gpt-6.1-sol', capabilities: { type: 'chat' }, supported_endpoints: ['/responses'] },
+      { id: 'text-embedding-3-small', capabilities: { type: 'embeddings' }, supported_endpoints: [] },
+      { id: 'gpt-image-2.5-flare', capabilities: { type: 'image' }, supported_endpoints: ['/v1/images/generations', '/v1/images/edits'] },
+      { id: 'gpt-6-luna-decisions', capabilities: { type: 'decisions' }, supported_endpoints: ['/v1/decisions'] },
+      { id: 'microsoft-decision-1', capabilities: { type: 'decisions' }, supported_endpoints: ['/v1/systemone'] },
+      { id: 'gpt-3.5-turbo', capabilities: { type: 'chat' }, supported_endpoints: [] },
+    ],
+  } });
+
+  const external = await (await f.request('/github/v1/models')).json();
+  assert.deepEqual(
+    external.data.map(m => [m.id, m.category]),
+    [
+      ['gpt-6.1-sol', 'chat'],
+      ['text-embedding-3-small', 'embedding'],
+      ['gpt-image-2.5-flare', 'image'],
+      ['gpt-6-luna-decisions', 'decision'],
+      ['microsoft-decision-1', 'decision'],
+    ],
+  );
+
+  const withOthers = await (await f.request('/github/v1/models?include_others=true')).json();
+  assert(withOthers.data.some(m => m.id === 'gpt-3.5-turbo' && m.category === 'others'));
+
+  const onlyDecision = await (await f.request('/github/v1/models?category=decision')).json();
+  assert.deepEqual(onlyDecision.data.map(m => m.id), ['gpt-6-luna-decisions', 'microsoft-decision-1']);
+
+  for (const [route, upstream, model] of [
+    ['/v1/embeddings', '/embeddings', 'github/text-embedding-3-small'],
+    ['/v1/images/generations', '/v1/images/generations', 'github/gpt-image-2.5-flare'],
+    ['/v1/images/edits', '/v1/images/edits', 'github/gpt-image-2.5-flare'],
+    ['/v1/decisions', '/v1/decisions', 'github/gpt-6-luna-decisions'],
+    ['/v1/systemone', '/v1/systemone', 'github/microsoft-decision-1'],
+  ]) {
+    const res = await f.request(route, { model, input: ['hello'] });
+    assert.equal(res.status, 200, route);
+    assert.equal(f.calls.at(-1)[1], upstream);
+  }
+});

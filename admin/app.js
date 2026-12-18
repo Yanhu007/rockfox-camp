@@ -54,6 +54,7 @@ const store = {
   logs: null,
   selectedProvider: 'unified',
   modelSearch: '',
+  modelCategories: new Set(['chat', 'embedding', 'image', 'decision']),
   wireFilter: 'all',
   modelLayout: 'table',
   diagnosticSearch: '',
@@ -273,6 +274,10 @@ function actionLabel(action) {
     responses: 'Responses',
     tokens: 'Token 计数',
     chat: 'Chat Completions',
+    embeddings: 'Embedding',
+    images: 'Image Gen',
+    decisions: 'Decision',
+    'client-sync': '客户端同步',
     'login-m365': 'M365 登录',
   }[action] || (action === 'unknown' ? '内部请求' : action || '未知操作');
 }
@@ -932,12 +937,28 @@ function renderModels() {
         <option value="responses" ${store.wireFilter === 'responses' ? 'selected' : ''}>Responses</option>
         <option value="messages" ${store.wireFilter === 'messages' ? 'selected' : ''}>Messages</option>
         <option value="chat" ${store.wireFilter === 'chat' ? 'selected' : ''}>Chat</option>
+        <option value="embeddings" ${store.wireFilter === 'embeddings' ? 'selected' : ''}>Embeddings</option>
+        <option value="images" ${store.wireFilter === 'images' ? 'selected' : ''}>Images</option>
+        <option value="decisions" ${store.wireFilter === 'decisions' ? 'selected' : ''}>Decisions</option>
+        <option value="systemone" ${store.wireFilter === 'systemone' ? 'selected' : ''}>SystemOne</option>
       </select>
       <div class="segmented" role="group" aria-label="显示方式">
         ${[['table', '表格'], ['compact', '紧凑']].map(([layout, label]) =>
           `<button class="segment ${store.modelLayout === layout ? 'active' : ''}" data-action="model-layout"
             data-layout="${layout}" aria-pressed="${store.modelLayout === layout}">${label}</button>`).join('')}
       </div>
+    </div>
+    <div class="category-filter-bar" role="group" aria-label="按模型类别筛选">
+      ${[
+        ['chat', 'Chat'],
+        ['embedding', 'Embedding'],
+        ['image', 'Image Gen'],
+        ['decision', 'Decision'],
+        ['others', 'Others（暂不对外提供）'],
+      ].map(([key, label]) => `<label class="category-pill ${store.modelCategories.has(key) ? 'active' : ''} ${key === 'others' ? 'others' : ''}">
+        <input type="checkbox" data-category-filter="${key}" ${store.modelCategories.has(key) ? 'checked' : ''}>
+        <span>${label}</span>
+      </label>`).join('')}
     </div>
     <div id="modelTableRegion">${renderModelTable()}</div>
   </section>`;
@@ -981,31 +1002,84 @@ function preferredModel(models) {
     || models[0];
 }
 
+function modelCategoryOf(model) {
+  if (model?.category) return model.category;
+  const endpoints = Array.isArray(model?.supported_endpoints) ? model.supported_endpoints : [];
+  const type = typeof model?.capabilities?.type === 'string' ? model.capabilities.type.toLowerCase() : '';
+  if (endpoints.some(ep => ['/responses', '/v1/messages', '/chat/completions'].includes(ep))) return 'chat';
+  if (type === 'embeddings' || endpoints.some(ep => ep === '/embeddings' || ep === '/v1/embeddings')) return 'embedding';
+  if (type === 'image' || endpoints.some(ep => ep.startsWith('/v1/images/'))) return 'image';
+  if (type === 'decisions' || endpoints.some(ep => ep === '/v1/decisions' || ep === '/v1/systemone')) return 'decision';
+  return 'others';
+}
+
+function modelCategoryLabel(category) {
+  return {
+    chat: 'Chat',
+    embedding: 'Embedding',
+    image: 'Image Gen',
+    decision: 'Decision',
+    others: 'Others',
+  }[category] || 'Others';
+}
+
+function modelWires(model) {
+  const endpoints = Array.isArray(model?.supported_endpoints) ? model.supported_endpoints : [];
+  const category = modelCategoryOf(model);
+  const wires = [];
+  if (endpoints.includes('/responses')) wires.push('responses');
+  if (endpoints.includes('/v1/messages')) wires.push('messages');
+  if (endpoints.includes('/chat/completions')) wires.push('chat');
+  if (category === 'embedding') wires.push('embeddings');
+  if (endpoints.includes('/v1/images/generations') || category === 'image') wires.push('images');
+  if (endpoints.includes('/v1/decisions')) wires.push('decisions');
+  if (endpoints.includes('/v1/systemone')) wires.push('systemone');
+  return [...new Set(wires)];
+}
+
+function modelProtocolSummary(model, category, protocols) {
+  if (category === 'chat') return protocols.join(' · ');
+  if (category === 'embedding') return '/v1/embeddings';
+  if (category === 'image') {
+    const endpoints = (model.supported_endpoints || []).filter(ep => ep.startsWith('/v1/images/'));
+    return endpoints.length ? endpoints.join(' · ') : '/v1/images/generations';
+  }
+  if (category === 'decision') {
+    const endpoints = (model.supported_endpoints || []).filter(ep => ep === '/v1/decisions' || ep === '/v1/systemone');
+    return endpoints.length ? endpoints.join(' · ') : '/v1/decisions';
+  }
+  return '暂不对外提供';
+}
+
 function filteredModels(models) {
   const query = store.modelSearch.trim().toLowerCase();
   return models.filter(model => {
-    const text = [model.id, model.display_name, model.name, model.groupLabel].join(' ').toLowerCase();
+    const category = modelCategoryOf(model);
+    if (!store.modelCategories.has(category)) return false;
+    const text = [model.id, model.display_name, model.name, model.groupLabel, modelCategoryLabel(category)].join(' ').toLowerCase();
     return text.includes(query) && (store.wireFilter === 'all'
-      || Array.isArray(model.supported_endpoints)
-        && model.supported_endpoints.some(endpoint => wireForEndpoint(endpoint) === store.wireFilter));
+      || modelWires(model).includes(store.wireFilter));
   });
 }
 
 function renderCatalogRow(model) {
   const endpoints = Array.isArray(model.supported_endpoints) ? model.supported_endpoints : [];
   const protocols = endpoints.filter(wireForEndpoint).map(endpointLabel);
+  const category = modelCategoryOf(model);
+  const wires = modelWires(model);
+  const protocolText = modelProtocolSummary(model, category, protocols);
   const id = esc(model.id);
   const name = model.display_name || model.name || model.catalogModelId;
   const target = `data-provider="${esc(store.selectedProvider)}" data-model="${id}"`;
   return `<tr>
-    <td><button class="catalog-name" data-action="open-model" ${target}>
-      ${name && name !== model.id ? `<strong>${esc(name)}</strong>` : ''}
-      <code>${id}</code>
+    <td><button class="catalog-name" data-action="open-model" ${target} title="${id}">
+      <strong>${esc(name || model.id)}</strong>
     </button></td>
-    <td class="catalog-protocol">${protocols.length ? protocols.join(' · ') : '仅目录'}</td>
+    <td class="catalog-category"><span class="category-badge ${esc(category)}">${esc(modelCategoryLabel(category))}</span></td>
+    <td class="catalog-protocol">${esc(protocolText)}</td>
     <td><div class="catalog-actions">
-      <button class="model-test-button" data-action="copy-text" data-text="${id}" title="复制模型 ID" aria-label="复制模型 ID ${id}">${icon('copy')}</button>
-      <button class="model-test-button" data-action="test-model" ${target} ${protocols.length ? '' : 'disabled title="没有可检查的协议"'}>${icon('bolt')}检查</button>
+      <button class="model-test-button" data-action="copy-text" data-text="${id}" title="复制模型 ID: ${id}" aria-label="复制模型 ID ${id}">${icon('copy')}</button>
+      <button class="model-test-button" data-action="test-model" ${target} ${wires.length ? '' : 'disabled title="Others 类别暂不对外提供"'}>${icon('bolt')}检查</button>
     </div></td>
   </tr>`;
 }
@@ -1038,7 +1112,7 @@ function renderModelTable() {
     const first = rows[0];
     const label = first.groupLabel || first.group || providerName(first.provider || store.selectedProvider);
     const table = `<table aria-label="${esc(label)}">
-      <thead><tr><th>模型 / ID</th><th>协议</th><th>操作</th></tr></thead>
+      <thead><tr><th>模型</th><th>类别</th><th>协议 / 端点</th><th>操作</th></tr></thead>
       <tbody>${rows.map(renderCatalogRow).join('')}</tbody>
     </table>`;
     return unified ? `<details class="catalog-group" open>
@@ -1197,7 +1271,7 @@ function renderModelDrawer(model, provider, usage) {
   `;
   elements.drawerFooter.innerHTML = `
     <button class="button secondary" data-action="copy-text" data-text="${esc(model.id)}">${icon('copy')}复制模型 ID</button>
-    <button class="button" data-action="test-model" data-provider="${esc(provider)}" data-model="${esc(model.id)}" ${endpoints.some(endpoint => Boolean(wireForEndpoint(endpoint))) ? '' : 'disabled'}>${icon('bolt')}运行检查</button>`;
+    <button class="button" data-action="test-model" data-provider="${esc(provider)}" data-model="${esc(model.id)}" ${modelWires(model).length ? '' : 'disabled'}>${icon('bolt')}运行检查</button>`;
 }
 
 function modelLimit(label, value, suffix = '') {
@@ -1837,17 +1911,25 @@ async function openSmokeDrawer(options = {}) {
 
 function renderSmokeForm(provider, selectedModel, providerRows = smokeProviders(), account = selectedProviderAccount(provider)) {
   const models = (store.models[modelCacheKey(provider, account)] || []).filter(item =>
-    Array.isArray(item.supported_endpoints)
-      && item.supported_endpoints.some(endpoint => Boolean(wireForEndpoint(endpoint))));
+    (!item.isDefaultAlias || provider !== 'unified') && modelWires(item).length > 0);
   if (!models.length) {
     elements.drawerBody.innerHTML = emptyState('没有可测试的模型', '当前实时目录未声明 Gateway 已实现的推理协议。', '', true);
     elements.drawerFooter.innerHTML = '<button class="button" data-action="close-drawer">关闭</button>';
     return;
   }
   const model = models.find(item => item.id === selectedModel) || preferredModel(models);
-  const endpoints = model.supported_endpoints;
-  const preferredWire = endpoints.includes('/responses') ? 'responses' : endpoints.includes('/v1/messages') ? 'messages' : 'chat';
-  elements.drawerBody.innerHTML = `<div class="callout">${icon('info')}<span>测试会读取一次实时目录，再发送原生协议请求，并只确认是否收到完成结果与文本。</span></div>
+  const wires = modelWires(model);
+  const preferredWire = wires[0];
+  const wireLabels = [
+    ['responses', 'OpenAI Responses (/v1/responses)'],
+    ['messages', 'Anthropic Messages (/v1/messages)'],
+    ['chat', 'Chat Completions (/v1/chat/completions)'],
+    ['embeddings', 'Embedding (/v1/embeddings)'],
+    ['images', 'Image Gen (/v1/images/generations)'],
+    ['decisions', 'Decision (/v1/decisions)'],
+    ['systemone', 'Decision · SystemOne (/v1/systemone)'],
+  ];
+  elements.drawerBody.innerHTML = `<div class="callout">${icon('info')}<span>测试会发送最小合成请求（Chat / Embedding / Image Gen / Decision），并仅确认上游是否返回有效结果。</span></div>
     <section class="drawer-section" style="margin-top:20px">
       <p class="drawer-section-title">测试目标</p>
       <label class="field"><span class="field-label">接入范围</span>
@@ -1862,9 +1944,8 @@ function renderSmokeForm(provider, selectedModel, providerRows = smokeProviders(
       </label>
       <label class="field"><span class="field-label">请求协议</span>
         <select id="smokeWire">
-          <option value="responses" ${preferredWire === 'responses' ? 'selected' : ''} ${endpoints.includes('/responses') ? '' : 'disabled'}>OpenAI Responses</option>
-          <option value="messages" ${preferredWire === 'messages' ? 'selected' : ''} ${endpoints.includes('/v1/messages') ? '' : 'disabled'}>Anthropic Messages</option>
-          <option value="chat" ${preferredWire === 'chat' ? 'selected' : ''} ${endpoints.includes('/chat/completions') ? '' : 'disabled'}>Chat Completions</option>
+          ${wireLabels.map(([id, text]) =>
+            `<option value="${id}" ${preferredWire === id ? 'selected' : ''} ${wires.includes(id) ? '' : 'disabled'}>${text}</option>`).join('')}
         </select>
       </label>
     </section>`;
@@ -2400,6 +2481,13 @@ function bindEvents() {
         store.billingMonth = month;
         loadBilling();
       }
+    }
+    if (event.target.dataset?.categoryFilter) {
+      const cat = event.target.dataset.categoryFilter;
+      if (event.target.checked) store.modelCategories.add(cat);
+      else store.modelCategories.delete(cat);
+      event.target.closest('.category-pill')?.classList.toggle('active', event.target.checked);
+      document.querySelector('#modelTableRegion').innerHTML = renderModelTable();
     }
     if (event.target.id === 'wireFilter') {
       store.wireFilter = event.target.value;

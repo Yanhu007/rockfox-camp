@@ -729,7 +729,7 @@ export function createAdminConsole({
           account: providerAccount || undefined,
         });
       }
-      const path = `${scopedGatewayBase(provider, providerAccount)}/v1/models`;
+      const path = `${scopedGatewayBase(provider, providerAccount)}/v1/models?include_others=true`;
       const catalog = await fetchGateway(runtime, path, undefined,
         AbortSignal.timeout(120_000), providerAccount, provider);
       if (!Array.isArray(catalog?.data)) throwAdmin('INVALID_MODEL_CATALOG', 502);
@@ -772,36 +772,74 @@ export function createAdminConsole({
     const providerAccount = body.providerAccount || githubAccount || null;
     if (!validProvider(provider)) throwAdmin('INVALID_PROVIDER');
     if (typeof model !== 'string' || !model || model.length > 200) throwAdmin('INVALID_MODEL');
-    if (!['responses', 'messages', 'chat'].includes(wire)) throwAdmin('INVALID_WIRE');
+    const supportedWires = ['responses', 'messages', 'chat', 'embeddings', 'images', 'decisions', 'systemone'];
+    if (!supportedWires.includes(wire)) throwAdmin('INVALID_WIRE');
     if (body.confirm !== true) throwAdmin('SMOKE_CONFIRMATION_REQUIRED', 409);
     const started = Date.now();
     const catalog = await queryModels(runtime, provider, providerAccount);
     const selected = catalog.data.find(item => item.id === model);
     if (!selected) throwAdmin('MODEL_NOT_FOUND', 404);
-    const endpoint = wire === 'responses' ? '/responses'
-      : wire === 'messages' ? '/v1/messages' : '/chat/completions';
-    if (!Array.isArray(selected.supported_endpoints)
-      || !selected.supported_endpoints.includes(endpoint)) {
-      throwAdmin('MODEL_WIRE_NOT_SUPPORTED', 409);
-    }
-    const request = wire === 'responses'
-      ? { model, input: 'Reply with exactly OK.', max_output_tokens: 32, stream: false }
-      : { model, messages: [{ role: 'user', content: 'Reply with exactly OK.' }],
-        max_tokens: 8, stream: false };
-    const route = wire === 'responses' ? 'responses' : wire === 'messages' ? 'messages' : 'chat/completions';
-    const path = `${scopedGatewayBase(provider, providerAccount)}/v1/${route}`;
-    const result = await fetchGateway(runtime, path, request,
+    const endpoints = Array.isArray(selected.supported_endpoints) ? selected.supported_endpoints : [];
+    const wireSupported = {
+      responses: endpoints.includes('/responses'),
+      messages: endpoints.includes('/v1/messages'),
+      chat: endpoints.includes('/chat/completions'),
+      embeddings: selected.category === 'embedding'
+        || selected.capabilities?.type === 'embeddings'
+        || endpoints.includes('/embeddings')
+        || endpoints.includes('/v1/embeddings'),
+      images: endpoints.includes('/v1/images/generations')
+        || selected.category === 'image'
+        || selected.capabilities?.type === 'image',
+      decisions: endpoints.includes('/v1/decisions'),
+      systemone: endpoints.includes('/v1/systemone'),
+    }[wire];
+    if (!wireSupported) throwAdmin('MODEL_WIRE_NOT_SUPPORTED', 409);
+    const requests = {
+      responses: { route: 'responses', body: { model, input: 'Reply with exactly OK.', max_output_tokens: 32, stream: false } },
+      messages: { route: 'messages', body: { model, messages: [{ role: 'user', content: 'Reply with exactly OK.' }], max_tokens: 8, stream: false } },
+      chat: { route: 'chat/completions', body: { model, messages: [{ role: 'user', content: 'Reply with exactly OK.' }], max_tokens: 8, stream: false } },
+      embeddings: { route: 'embeddings', body: { model, input: ['OK'] } },
+      images: { route: 'images/generations', body: { model, prompt: 'A minimal solid white square.', size: '1024x1024', n: 1 } },
+      decisions: {
+        route: 'decisions',
+        body: {
+          model,
+          input: '2 + 2 equals 4.',
+          questions: [{ type: 'predicate', name: 'is_true', instructions: 'Is the statement true?' }],
+        },
+      },
+      systemone: {
+        route: 'systemone',
+        body: {
+          model,
+          input: '2 + 2 equals 4.',
+          questions: [{ type: 'predicate', name: 'is_true', instructions: 'Is the statement true?' }],
+        },
+      },
+    };
+    const spec = requests[wire];
+    const path = `${scopedGatewayBase(provider, providerAccount)}/v1/${spec.route}`;
+    const result = await fetchGateway(runtime, path, spec.body,
       AbortSignal.timeout(120_000), providerAccount, provider);
-    let hasText = false;
+    let ok = false;
     if (wire === 'responses') {
-      hasText = result.output?.some(item =>
-        item.content?.some(content => content.type === 'output_text' && String(content.text).trim()));
+      ok = Boolean(result.output?.some(item =>
+        item.content?.some(content => content.type === 'output_text' && String(content.text).trim())));
     } else if (wire === 'messages') {
-      hasText = result.content?.some(item => item.type === 'text' && String(item.text).trim());
-    } else {
-      hasText = Boolean(String(result.choices?.[0]?.message?.content || '').trim());
+      ok = Boolean(result.content?.some(item => item.type === 'text' && String(item.text).trim()));
+    } else if (wire === 'chat') {
+      ok = Boolean(String(result.choices?.[0]?.message?.content || '').trim());
+    } else if (wire === 'embeddings') {
+      ok = Array.isArray(result.data) && Array.isArray(result.data[0]?.embedding) && result.data[0].embedding.length > 0;
+    } else if (wire === 'images') {
+      ok = Array.isArray(result.data) && result.data.length > 0 && Boolean(result.data[0]?.b64_json || result.data[0]?.url);
+    } else if (wire === 'decisions') {
+      ok = Array.isArray(result.answers) && result.answers.length > 0;
+    } else if (wire === 'systemone') {
+      ok = Boolean(result && typeof result === 'object' && !result.error);
     }
-    if (!hasText) throwAdmin('SMOKE_NO_TEXT', 502);
+    if (!ok) throwAdmin('SMOKE_NO_TEXT', 502);
     return { outcome: 'success', provider, model, wire, durationMs: Date.now() - started };
   };
 

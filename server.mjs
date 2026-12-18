@@ -20,7 +20,34 @@ const ROUTES = {
   '/v1/responses/compact': '/responses/compact',
   '/v1/messages': '/v1/messages',
   '/v1/messages/count_tokens': '/v1/messages/count_tokens',
+  '/v1/embeddings': '/embeddings',
+  '/v1/images/generations': '/v1/images/generations',
+  '/v1/images/edits': '/v1/images/edits',
+  '/v1/decisions': '/v1/decisions',
+  '/v1/systemone': '/v1/systemone',
 };
+
+const MODEL_CATEGORIES = new Set(['chat', 'embedding', 'image', 'decision', 'others']);
+
+export function classifyModelCategory(model) {
+  const endpoints = Array.isArray(model?.supported_endpoints) ? model.supported_endpoints : [];
+  const type = typeof model?.capabilities?.type === 'string'
+    ? model.capabilities.type.toLowerCase()
+    : '';
+  if (endpoints.some(ep => ['/responses', '/v1/messages', '/chat/completions'].includes(ep))) {
+    return 'chat';
+  }
+  if (type === 'embeddings' || endpoints.some(ep => ep === '/embeddings' || ep === '/v1/embeddings')) {
+    return 'embedding';
+  }
+  if (type === 'image' || endpoints.some(ep => ep.startsWith('/v1/images/'))) {
+    return 'image';
+  }
+  if (type === 'decisions' || endpoints.some(ep => ep === '/v1/decisions' || ep === '/v1/systemone')) {
+    return 'decision';
+  }
+  return 'others';
+}
 
 function authorized(req, key) {
   const value = req.headers.authorization === undefined
@@ -256,7 +283,7 @@ export async function startGateway({
       const modelLookup = /^\/v1\/models\/([^/]{1,200})$/.exec(path);
       const isCatalog = path === '/v1/models';
       if ([...query.keys()].some(name => name !== 'beta'
-        && (!isCatalog || !['limit', 'after_id', 'before_id'].includes(name)))) {
+        && (!isCatalog || !['limit', 'after_id', 'before_id', 'category', 'include_others'].includes(name)))) {
         throw new ProxyError('ROUTE_NOT_FOUND', 404);
       }
       if (beta && !isCatalog && !modelLookup && !path.startsWith('/v1/messages')) {
@@ -269,10 +296,15 @@ export async function startGateway({
         action = modelLookup ? 'model' : 'models';
         phase = 'catalog';
         const limit = Number(query.get('limit') ?? 1000);
-        if ([...query.keys()].some(name => !['limit', 'after_id', 'before_id', 'beta'].includes(name)
+        const category = query.get('category');
+        const includeOthers = query.get('include_others');
+        if ([...query.keys()].some(name =>
+          !['limit', 'after_id', 'before_id', 'beta', 'category', 'include_others'].includes(name)
           || query.getAll(name).length !== 1)
           || !Number.isInteger(limit) || limit < 1 || limit > 1000
-          || (query.has('after_id') && query.has('before_id'))) {
+          || (query.has('after_id') && query.has('before_id'))
+          || (category !== null && !MODEL_CATEGORIES.has(category))
+          || (includeOthers !== null && !['true', 'false'].includes(includeOthers))) {
           throw new ProxyError('INVALID_MODEL_PAGINATION', 400);
         }
         if (provider === 'github') {
@@ -398,7 +430,20 @@ export async function startGateway({
               isDefaultAlias: true,
             });
         }));
-        let all = ownerLists.flat();
+        let all = ownerLists.flat().map(model => ({
+          ...model,
+          category: model.category || classifyModelCategory(model),
+        }));
+        if (isCatalog) {
+          const allowOthers = includeOthers === 'true' || category === 'others';
+          if (!allowOthers) {
+            all = all.filter(model => model.category !== 'others'
+              || (!Array.isArray(model.supported_endpoints) && !model.capabilities));
+          }
+          if (category) {
+            all = all.filter(model => model.category === category);
+          }
+        }
         if (modelLookup) {
           if (!provider) throw new ProxyError('SCOPED_MODEL_LOOKUP_REQUIRED', 400);
           const model = all.find(item => item.id === modelLookup[1]);
@@ -431,7 +476,10 @@ export async function startGateway({
       } else if (ROUTES[path] && req.method === 'POST') {
         action = path.includes('count_tokens') ? 'tokens'
           : path.includes('messages') ? 'messages'
-            : path.includes('chat') ? 'chat' : 'responses';
+            : path.includes('embeddings') ? 'embeddings'
+              : path.includes('/images/') ? 'images'
+                : path.includes('/decisions') || path.includes('/systemone') ? 'decisions'
+                  : path.includes('chat') ? 'chat' : 'responses';
         phase = 'body';
         if (!req.headers['content-type']?.startsWith('application/json')) {
           throw new ProxyError('JSON_CONTENT_TYPE_REQUIRED', 415);
