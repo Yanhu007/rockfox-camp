@@ -1007,7 +1007,9 @@ export function createAdminConsole({
       if (provider) all = all.filter(record => record.provider === provider);
       if (account) all = all.filter(record =>
         (record.providerAccount || record.githubAccount) === account);
-      reply(res, 200, summarizeInferenceUsage(all, range));
+      const trendModel = requestUrl.searchParams.get('trendModel') || '';
+      if (trendModel.length > 200) throwAdmin('INVALID_MODEL');
+      reply(res, 200, summarizeInferenceUsage(all, range, Date.now(), trendModel));
       return;
     }
     if (req.method === 'GET' && path === '/admin/api/quota') {

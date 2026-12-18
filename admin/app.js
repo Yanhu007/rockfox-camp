@@ -61,6 +61,7 @@ const store = {
   diagnosticAction: 'all',
   logsError: null,
   usageTab: 'gateway',
+  trendModel: '',
   usageRange: '24h',
   usageRequest: null,
   usageByRange: {},
@@ -436,21 +437,27 @@ async function loadGatewayUsage(range = store.usageRange, force = false, overvie
   const account = provider ? selectedProviderAccount(provider) : null;
   const cache = store.usageByRange;
   const cacheKey = `${provider || 'all'}:${account || 'default'}:${range}`;
-  if (store.usageLoading && store.usageRequest?.cache === cache && store.usageRequest.key === cacheKey) return;
-  const request = { cache, key: cacheKey };
+  const trendModel = overview ? store.trendModel : '';
+  if (store.usageLoading && store.usageRequest?.cache === cache && store.usageRequest.key === cacheKey
+    && store.usageRequest.trendModel === trendModel) return;
+  const request = { cache, key: cacheKey, trendModel };
   store.usageRequest = request;
-  if (force) delete cache[cacheKey];
+  if (force && !overview) delete cache[cacheKey];
   store.usageLoading = true;
   store.usageError = null;
   if (store.view === 'usage' || store.view === 'overview') renderCurrent();
   try {
     const query = new URLSearchParams({
       range,
+      ...(trendModel ? { trendModel } : {}),
       ...(provider ? { provider } : {}),
       ...(account ? { account } : {}),
     });
     const result = await api(`/admin/api/usage?${query}`);
-    if (store.usageRequest === request) cache[cacheKey] = result;
+    if (store.usageRequest === request) {
+      cache[cacheKey] = result;
+      if (trendModel && !result.byModel.some(item => item.model === trendModel)) store.trendModel = '';
+    }
     return result;
   } catch (error) {
     if (store.usageRequest === request && cache === store.usageByRange) store.usageError = error;
@@ -742,11 +749,7 @@ function renderOverview() {
       ${icon('alert')}<div>${counts.issues.map(item => `<div>${esc(item.label)} · ${esc(item.status)}</div>`).join('')}</div>
       <button class="panel-link" data-view-target="connections">管理账户 ${icon('arrow')}</button>
     </section>` : ''}
-    <section class="panel home-section">
-      <header class="panel-header"><h2>近 24 小时 Token 趋势</h2>
-        <button class="panel-link" data-view-target="usage">用量与配额 ${icon('arrow')}</button></header>
-      <div class="panel-body">${usage ? renderUsageTimeline(usage) : store.usageError ? '用量读取失败' : '正在读取用量…'}</div>
-    </section>
+    ${renderOverviewTrend(usage)}
     <section class="panel home-section">
       <header class="panel-header"><h2>最近请求</h2>
         <button class="panel-link" data-view-target="diagnostics">请求诊断 ${icon('arrow')}</button></header>
@@ -1379,7 +1382,26 @@ function renderBillingPanel() {
   </div>`;
 }
 
-function renderUsageTimeline(summary) {
+function renderOverviewTrend(usage) {
+  const models = [...new Set(usage?.byModel.map(item => item.model))].sort();
+  const trend = store.trendModel ? usage?.modelTrend : usage;
+  const pending = !trend || (store.trendModel && trend.model !== store.trendModel);
+  return `<section class="panel home-section overview-trend">
+    <header class="panel-header"><h2>近 24 小时 Token 趋势</h2>
+      <select id="trendModel" aria-label="按模型筛选趋势">
+        <option value="">全部模型</option>
+        ${models.map(id => `<option value="${esc(id)}" ${id === store.trendModel ? 'selected' : ''}>${esc(id)}</option>`).join('')}
+      </select>
+    </header>
+    <div class="panel-body" aria-live="polite">${store.usageError ? '用量读取失败，请刷新重试。' : pending ? '正在读取用量…' : `
+      <div class="trend-rate" title="按已上报缓存读取量的请求加权计算">缓存命中率 <strong>${formatPercent(trend.cacheHitRate, 1)}</strong>
+        ${trend.cacheHitRate == null ? '<small>暂无缓存样本</small>' : ''}
+        <button class="panel-link" data-view-target="usage">用量与配额 ${icon('arrow')}</button>
+      </div>${renderUsageTimeline(trend, true)}`}</div>
+  </section>`;
+}
+
+function renderUsageTimeline(summary, showCache = false) {
   if (!summary || !summary.timeline?.some(bucket => bucket.totalTokens > 0)) {
     return emptyState('这段时间还没有可统计的 usage',
       '请求成功并返回 token usage 后，会在这里显示输入、输出与缓存趋势。', '', true);
@@ -1391,7 +1413,10 @@ function renderUsageTimeline(summary) {
     const label = summary.range === '7d' || summary.range === '30d'
       ? new Intl.DateTimeFormat('zh-CN', { month: '2-digit', day: '2-digit' }).format(new Date(bucket.timestamp))
       : new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit' }).format(new Date(bucket.timestamp));
-    return `<div class="usage-time-bucket" title="${esc(label)} · ${formatTokens(bucket.totalTokens)} tokens">
+    const tooltip = `${label} · 输入 ${formatTokens(bucket.inputTokens)} · 输出 ${formatTokens(bucket.outputTokens)}`
+      + (showCache ? ` · 缓存命中率 ${formatPercent(bucket.cacheHitRate, 1)}` : '');
+    return `<div class="usage-time-bucket" title="${esc(tooltip)}" aria-label="${esc(tooltip)}" role="img">
+      ${showCache && Number.isFinite(bucket.cacheHitRate) ? `<i class="cache-point" style="bottom:${bucket.cacheHitRate}%"></i>` : ''}
       <div class="usage-time-bars">
         <span class="usage-input" style="height:${Math.max(bucket.inputTokens ? 4 : 0, input)}%"></span>
         <span class="usage-output" style="height:${Math.max(bucket.outputTokens ? 4 : 0, output)}%"></span>
@@ -1400,7 +1425,8 @@ function renderUsageTimeline(summary) {
         || index === Math.floor(summary.timeline.length / 2) ? esc(label) : ''}</span>
     </div>`;
   }).join('')}</div>
-  <div class="usage-legend"><span><i class="usage-input"></i>Input tokens</span><span><i class="usage-output"></i>Output tokens</span></div>`;
+  <div class="usage-legend"><span><i class="usage-input"></i>输入</span><span><i class="usage-output"></i>输出</span>
+    ${showCache ? '<span><i class="cache-point"></i>缓存命中率（0–100%）</span>' : ''}</div>`;
 }
 
 function renderUsageModels(summary) {
@@ -1410,7 +1436,7 @@ function renderUsageModels(summary) {
   return `<div class="table-wrap"><table class="data-table">
     <thead><tr><th>模型</th><th>请求</th><th>Total tokens</th><th>Input / Output</th><th>缓存命中</th><th>P95 / tok/s</th></tr></thead>
     <tbody>${summary.byModel.map(item => {
-      const hitRate = item.inputTokens ? item.cachedTokens / item.inputTokens * 100 : null;
+      const hitRate = item.cacheHitRate;
       return `<tr>
         <td><div class="table-primary mono">${esc(item.model)}</div><div class="table-secondary">${esc(providerName(item.provider))}${item.providerAccount || item.githubAccount ? ` · ${esc(item.providerAccount || item.githubAccount)}` : ''} · ${item.measuredRequests}/${item.requests} 报告 usage</div></td>
         <td>${item.requests}</td>
@@ -2310,6 +2336,11 @@ function bindEvents() {
     }
   });
   elements.page.addEventListener('change', event => {
+    if (event.target.id === 'trendModel') {
+      store.trendModel = event.target.value;
+      ensureOverviewUsage();
+      return;
+    }
     if (event.target.id === 'addAccountProvider') {
       const provider = event.target.value;
       event.target.selectedIndex = 0;

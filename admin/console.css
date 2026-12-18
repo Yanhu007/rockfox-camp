@@ -68,6 +68,35 @@
 .gateway-stats .overview-metric > strong { display: block; font-size: 27px; margin: 6px 0; }
 .home-section { margin-bottom: 16px; }
 .home-section .panel-header { display: flex; justify-content: space-between; align-items: center; }
+.overview-trend .panel-header { flex-wrap: wrap; gap: 10px; }
+#trendModel {
+  max-width: min(100%, 240px);
+  padding: 7px 10px;
+  border: 1px solid #bdbbb3;
+  border-radius: 5px;
+  background: var(--console-paper);
+  font-size: 13px;
+}
+.trend-rate, .overview-trend .usage-legend {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  color: var(--console-muted);
+  font-size: 12px;
+}
+.trend-rate strong { color: #146c63; font-size: 20px; }
+.trend-rate button { margin-left: auto; }
+.overview-trend .usage-timeline { grid-auto-columns: minmax(0, 1fr); gap: 2px; }
+.overview-trend .usage-time-bucket > span { font-size: 11px; }
+.overview-trend .cache-point { background: #146c63; border-radius: 50%; }
+.usage-time-bucket .cache-point {
+  position: absolute;
+  width: 8px;
+  height: 8px;
+  transform: translateY(50%);
+  box-shadow: 0 0 0 1px white;
+}
 .log-filters { display: flex; flex-wrap: wrap; gap: 8px; padding: 14px; }
 .log-filters :is(select,input) {
   min-width: 0;

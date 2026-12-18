@@ -195,7 +195,10 @@ While `serve` is running, open the URL printed by the CLI:
 Admin console: http://127.0.0.1:18189/admin
 ```
 
-The overview always reports the last 24 hours across all accounts. Model
+The overview reports the last 24 hours across all accounts. The trend chart
+filters by exact model ID across accounts without changing the overview totals.
+Cache hit rate is the share of input tokens served from cache, weighted by
+input volume. Missing cache data is excluded and shown as `—`. Model
 discovery starts in the unified catalog. Diagnostics can filter by provider,
 account, operation and outcome; the system information page is read-only.
 The packaged console provides the live gateway overview, provider connection

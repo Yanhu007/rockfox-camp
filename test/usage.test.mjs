@@ -112,7 +112,7 @@ test('usage summary keeps coverage, cache hits, latency and protocol/model group
   assert.equal(summary.totalTokens, 175);
   assert.equal(summary.inputTokens, 150);
   assert.equal(summary.cachedTokens, 50);
-  assert.equal(summary.cacheHitRate, 33.3);
+  assert.equal(summary.cacheHitRate, 31.3);
   assert.equal(summary.p95LatencyMs, 3000);
   assert.equal(summary.firstTokenP95Ms, 300);
   assert.equal(summary.averageOutputTokensPerSecond, 15.5);
@@ -123,4 +123,22 @@ test('usage summary keeps coverage, cache hits, latency and protocol/model group
   assert.equal(summary.byModel[0].averageOutputTokensPerSecond, 28.6);
   assert.equal(summary.byProtocol.length, 2);
   assert.equal(summary.timeline.length, 6);
+});
+
+test('model trends preserve overall totals and separate unknown cache usage from zero hits', () => {
+  const now = Date.parse('2026-12-18T07:00:00Z');
+  const row = (model, hours, inputTokens, cachedTokens) => ({
+    model, action: 'responses', outcome: 'success', timestamp: new Date(now - hours * 3600000).toISOString(),
+    usage: { inputTokens, cachedTokens, outputTokens: 1 },
+  });
+  const result = summarizeInferenceUsage([
+    row('a', 0, 100, 80), row('a', 0.5, 300, 0), row('a', 1.5, 100), row('b', 0, 100, 100),
+  ], '24h', now, 'a');
+  assert.equal(result.cacheHitRate, 36);
+  assert.equal(result.timeline.at(-1).inputTokens, 500);
+  assert.equal(result.modelTrend.cacheHitRate, 20);
+  assert.equal(result.byModel.find(item => item.model === 'a').cacheHitRate, 20);
+  assert.equal(result.modelTrend.timeline.at(-1).inputTokens, 400);
+  assert.equal(result.modelTrend.timeline.at(-1).cacheHitRate, 20);
+  assert.equal(result.modelTrend.timeline.at(-2).cacheHitRate, null);
 });
