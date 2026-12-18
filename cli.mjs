@@ -216,6 +216,12 @@ GitHub authentication: existing gh keychain login; injected tokens are ignored.`
     console.log(JSON.stringify({ ...codexResult, restarted: Boolean(restart.restarted) }));
   } else if (command === 'export-claude') {
     if (provider === 'm365') assertM365Supported();
+    const catalog = await client(`${base}/v1/models`);
+    const hasClaude = catalog.data.some(item =>
+      (!item.isDefaultAlias || provider !== 'unified')
+      && /^claude-/i.test(item.catalogModelId || item.id)
+      && item.supported_endpoints?.includes('/v1/messages'));
+    if (!hasClaude) throw new ProxyError('LIVE_CLAUDE_MESSAGES_MODEL_REQUIRED', 400);
     console.log(JSON.stringify(await exportClaude({
       ...state, url, provider,
       githubAccount: provider === 'github' ? values.account : undefined,
@@ -223,6 +229,12 @@ GitHub authentication: existing gh keychain login; injected tokens are ignored.`
     })));
   } else if (command === 'configure-claude') {
     if (provider === 'm365') assertM365Supported();
+    const catalog = await client(`${base}/v1/models`);
+    const hasClaude = catalog.data.some(item =>
+      (!item.isDefaultAlias || provider !== 'unified')
+      && /^claude-/i.test(item.catalogModelId || item.id)
+      && item.supported_endpoints?.includes('/v1/messages'));
+    if (!hasClaude) throw new ProxyError('LIVE_CLAUDE_MESSAGES_MODEL_REQUIRED', 400);
     const claudeResult = await configureClaude({
       ...state, url, provider,
       githubAccount: provider === 'github' ? values.account : undefined,

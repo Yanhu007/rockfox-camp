@@ -24,6 +24,7 @@ const ERROR_LABELS = {
   MODEL_NOT_FOUND: '所选模型不在实时目录中。',
   MODEL_WIRE_NOT_SUPPORTED: '所选模型不支持这个协议。',
   LIVE_RESPONSES_MODEL_REQUIRED: 'Codex 需要支持 Responses 的实时模型。',
+  LIVE_CLAUDE_MESSAGES_MODEL_REQUIRED: '当前供应商没有支持 Anthropic Messages（/v1/messages）的可用 Claude 模型，无法配置 Claude Desktop / Claude Code。',
   CODEX_PROVIDER_ALREADY_CONFIGURED: 'Codex 已存在本地 Gateway 配置，可先检查当前选择。',
   CLAUDE_BOOTSTRAP_CONFIGURATION_PRESENT: 'Claude 存在 Bootstrap 配置，请先在客户端中处理。',
   VSCODE_MANUAL_SECRET_REQUIRED: 'VS Code 必须使用原生 Secret Storage，不能在网页写入密钥。',
@@ -1227,12 +1228,12 @@ function clientDescription(client) {
 
 function clientStatus(client) {
   return {
-    configured: '匹配当前地址',
-    different_url: '指向其他地址',
-    inactive: '已有配置，未选用',
-    not_configured: '未检测到配置',
-    error: '配置读取异常',
-  }[client.status] || '未知';
+    configured: '已接入',
+    different_url: '未接入',
+    inactive: '未接入',
+    not_configured: '未接入',
+    error: '配置异常',
+  }[client.status] || '未接入';
 }
 
 function renderClients() {
@@ -1944,6 +1945,7 @@ async function openClientDrawer(clientId, configure = false) {
     await ensureModels('unified');
     renderCodexConfiguration(client, 'unified');
   } else {
+    await ensureModels('unified');
     renderClaudeConfiguration(client, 'unified');
   }
 }
@@ -1984,6 +1986,11 @@ function renderCodexConfiguration(client, provider) {
 
 function renderClaudeConfiguration(client, provider) {
   const account = selectedProviderAccount(provider);
+  const claudeModels = (store.models[modelCacheKey(provider)] || []).filter(model =>
+    (!model.isDefaultAlias || provider !== 'unified')
+    && /^claude-/i.test(model.catalogModelId || model.id)
+    && Array.isArray(model.supported_endpoints)
+    && model.supported_endpoints.includes('/v1/messages'));
   elements.drawerBody.innerHTML = `<div class="callout">${icon('file')}<span>将在 Claude-3p 独立配置库中新建 Local Copilot profile，并保存当前元数据备份。</span></div>
     <section class="drawer-section" style="margin-top:20px">
       <p class="drawer-section-title">选择 Gateway 供应商</p>
@@ -2000,13 +2007,15 @@ function renderClaudeConfiguration(client, provider) {
       <div class="client-endpoint">${provider === 'unified'
         ? esc(store.snapshot.gateway.url)
         : esc(providerEndpoint(provider, account, '/claude'))}</div>
-      <p class="field-note">Claude Desktop 会在基础地址后追加 /v1/models 与 /v1/messages。</p>
+      ${claudeModels.length
+        ? `<p class="field-note">已检测到 ${claudeModels.length} 个支持 <code>/v1/messages</code> 的可用 Claude 模型；Claude Desktop 会在基础地址后追加 <code>/v1/models</code> 与 <code>/v1/messages</code>。</p>`
+        : `<div class="callout error" style="margin-top:12px">${icon('alert')}<span>当前供应商没有支持 Anthropic Messages（<code>/v1/messages</code>）的可用 Claude 模型，无法配置 Claude Desktop / Claude Code。请切换至已授权 Claude 模型的供应商。</span></div>`}
     </section>
-    <div class="callout warning">${icon('alert')}<span>配置完成后请重启客户端，并完成一次真实原生对话验证。</span></div>
+    ${claudeModels.length ? `<div class="callout warning">${icon('alert')}<span>配置完成后将自动重启客户端，请在客户端完成一次真实原生对话验证。</span></div>` : ''}
     <label class="field" style="margin-top:18px">
       <span class="field-label">确认变更</span>
       <span style="display:flex;gap:8px;align-items:flex-start;color:var(--muted);font-size:10px">
-        <input id="configConfirmed" type="checkbox" style="width:16px;height:16px">我已确认创建独立 profile 并备份当前元数据。</span>
+        <input id="configConfirmed" type="checkbox" ${claudeModels.length ? '' : 'disabled'} style="width:16px;height:16px">我已确认创建独立 profile 并备份当前元数据。</span>
     </label>`;
   elements.drawerFooter.innerHTML = `<button class="button secondary" data-action="close-drawer">取消</button>
     <button class="button" data-action="submit-client-config" data-client="${client.id}" disabled>应用配置</button>`;
@@ -2425,14 +2434,14 @@ function bindEvents() {
     }
     if (event.target.id === 'configProvider') {
       const client = elements.drawerFooter.querySelector('[data-action="submit-client-config"]')?.dataset.client;
-      if (client === 'codex') {
-        const provider = event.target.value;
+      const provider = event.target.value;
+      if (client === 'codex' || client === 'claude') {
         elements.drawerBody.innerHTML = '<div class="loading-shell"><div class="skeleton skeleton-card"></div></div>';
         elements.drawerFooter.innerHTML = '';
         await ensureModels(provider);
-        renderCodexConfiguration(store.snapshot.clients.find(item => item.id === client), provider);
-      } else if (client === 'claude') {
-        renderClaudeConfiguration(store.snapshot.clients.find(item => item.id === client), event.target.value);
+        const target = store.snapshot.clients.find(item => item.id === client);
+        if (client === 'codex') renderCodexConfiguration(target, provider);
+        else renderClaudeConfiguration(target, provider);
       }
     }
     if (event.target.id === 'configProviderAccount' || event.target.id === 'configGithubAccount') {
@@ -2440,12 +2449,10 @@ function bindEvents() {
       const client = elements.drawerFooter.querySelector('[data-action="submit-client-config"]')?.dataset.client;
       const provider = document.querySelector('#configProvider')?.value || 'github';
       await selectProviderAccount(provider, account);
-      if (client === 'codex') {
-        await ensureModels(provider, true);
-        renderCodexConfiguration(store.snapshot.clients.find(item => item.id === client), provider);
-      } else if (client === 'claude') {
-        renderClaudeConfiguration(store.snapshot.clients.find(item => item.id === client), provider);
-      }
+      await ensureModels(provider, false, account);
+      const target = store.snapshot.clients.find(item => item.id === client);
+      if (client === 'codex') renderCodexConfiguration(target, provider);
+      else if (client === 'claude') renderClaudeConfiguration(target, provider);
     }
   });
   window.addEventListener('hashchange', () => {

@@ -367,6 +367,41 @@ test('admin client configuration validates live models and never echoes credenti
   });
   assert.equal(vscode.status, 409);
   assert.equal((await vscode.json()).error.code, 'VSCODE_MANUAL_SECRET_REQUIRED');
+
+  const claudeAllowed = await f.admin('/admin/api/configure', {
+    method: 'POST',
+    headers: { Origin: f.gateway.url, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ client: 'claude', provider: 'github', confirm: true }),
+  });
+  assert.equal(claudeAllowed.status, 200);
+});
+
+test('admin rejects Claude configuration when no live Claude Messages model is available', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'copilot-admin-nocloud-'));
+  const directory = join(root, 'state');
+  const home = join(root, 'home');
+  await mkdir(directory, { recursive: true });
+  const gateway = await startGateway({
+    key, directory, home, platform: 'darwin', port: 0,
+    audit: await createAudit(directory),
+    providers: {
+      isSupported: provider => provider === 'github',
+      models: async provider => [{
+        id: 'gpt-only-model', display_name: 'GPT Only',
+        supported_endpoints: ['/responses'], owned_by: provider,
+      }],
+      send: async () => Response.json({ output: [] }),
+    },
+  });
+  t.after(async () => { await gateway.close(); await rm(root, { recursive: true, force: true }); });
+  const cookie = (await fetch(`${gateway.url}/admin`)).headers.get('set-cookie')?.split(';', 1)[0];
+  const rejected = await fetch(`${gateway.url}/admin/api/configure`, {
+    method: 'POST',
+    headers: { Cookie: cookie, Origin: gateway.url, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ client: 'claude', provider: 'github', confirm: true }),
+  });
+  assert.equal(rejected.status, 409);
+  assert.equal((await rejected.json()).error.code, 'LIVE_CLAUDE_MESSAGES_MODEL_REQUIRED');
 });
 
 test('admin account usage endpoints isolate quota, billing scopes and official billing', async t => {

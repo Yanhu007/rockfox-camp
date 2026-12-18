@@ -836,6 +836,13 @@ export function createAdminConsole({
     if (client === 'claude') {
       if (provider === 'm365' && !supported(provider)) throwAdmin('M365_PROVIDER_DISABLED', 503);
       if (!directory) throwAdmin('ADMIN_STATE_DIRECTORY_REQUIRED', 503);
+      const catalog = await queryModels(runtime, provider, providerAccount);
+      const hasClaudeMessages = catalog.data.some(item =>
+        (!item.isDefaultAlias || provider !== 'unified')
+        && /^claude-/i.test(item.catalogModelId || item.id)
+        && Array.isArray(item.supported_endpoints)
+        && item.supported_endpoints.includes('/v1/messages'));
+      if (!hasClaudeMessages) throwAdmin('LIVE_CLAUDE_MESSAGES_MODEL_REQUIRED', 409);
       const result = await configureClaude({
         directory, key, url: runtime.url, provider, home, platform, env,
         githubAccount: provider === 'github' ? githubAccount : undefined,
