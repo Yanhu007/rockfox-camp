@@ -1069,11 +1069,13 @@ async function ensureModels(provider, force = false, account = selectedProviderA
     const query = new URLSearchParams({
       provider,
       ...(account ? { account } : {}),
+      ...(force ? { refresh: 'true' } : {}),
     });
     const result = await api(`/admin/api/models?${query}`);
     store.models[cacheKey] = result.data || [];
     store.modelCatalogs[cacheKey] = result;
-    await loadState({ silent: true });
+    if (force) await loadState({ silent: true });
+    else void loadState({ silent: true });
     return store.models[cacheKey];
   } catch (error) {
     delete store.models[cacheKey];
@@ -1948,9 +1950,10 @@ async function openClientDrawer(clientId, configure = false) {
 
 function renderCodexConfiguration(client, provider) {
   const models = (store.models[modelCacheKey(provider)] || []).filter(model =>
-    Array.isArray(model.supported_endpoints) && model.supported_endpoints.includes('/responses'));
+    (!model.isDefaultAlias || provider !== 'unified')
+    && Array.isArray(model.supported_endpoints) && model.supported_endpoints.includes('/responses'));
   const preferred = models.length && preferredModel(models);
-  elements.drawerBody.innerHTML = `<div class="callout">${icon('file')}<span>将备份已有配置，追加供应商并切换默认模型。若已添加相同配置，请在 Codex 中选用或修改原配置。</span></div>
+  elements.drawerBody.innerHTML = `<div class="callout">${icon('file')}<span>将备份已有配置，写入或更新该供应商与模型目录（<code>model_catalog_json</code>），并切换默认模型。</span></div>
     <section class="drawer-section" style="margin-top:20px">
       <p class="drawer-section-title">选择实时模型</p>
       <label class="field"><span class="field-label">供应商</span>
@@ -2025,8 +2028,11 @@ async function submitClientConfiguration(clientId) {
       ...(providerAccount ? { [provider === 'github' ? 'githubAccount' : 'providerAccount']: providerAccount } : {}),
     });
     await loadState({ silent: true });
+    const clientName = clientId === 'codex' ? 'ChatGPT / Codex' : 'Claude Desktop';
     elements.drawerBody.innerHTML = `<div class="result-card"><span class="result-icon">${icon('check')}</span>
-      <h3>客户端配置已应用</h3><p>${result.backupCreated ? '已保留私有备份。' : ''}请重启客户端并完成一次原生对话验证。</p></div>`;
+      <h3>客户端配置已应用</h3><p>${result.backupCreated ? '已保留私有备份。' : ''}${result.restarted
+        ? `已自动重启 ${clientName}，新建会话即可使用。`
+        : '请重启客户端并完成一次原生对话验证。'}</p></div>`;
     elements.drawerFooter.innerHTML = '<button class="button" data-action="close-drawer">完成</button>';
     showToast('客户端配置完成', clientId === 'codex' ? 'ChatGPT / Codex' : 'Claude Desktop');
   } catch (error) {

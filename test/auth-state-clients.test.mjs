@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdtemp, readFile, writeFile, stat, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, writeFile, stat, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { initialize, readAccount, writePrivate, createAudit, stateDirectory } from '../state.mjs';
@@ -9,7 +9,14 @@ import {
   assertM365Supported, brokerRequest, githubEnvironment, isM365Supported,
   loginMicrosoft, M365_CLIENT_ID, microsoftTokenProvider,
 } from '../auth.mjs';
-import { configureCodex, configureClaude, configureClaudePath, exportClaude, installService } from '../clients.mjs';
+import {
+  configureCodex,
+  configureClaude,
+  configureClaudePath,
+  exportClaude,
+  installService,
+  syncClientModelCatalogs,
+} from '../clients.mjs';
 import { createProviders, limitedJson } from '../providers.mjs';
 import { createGithubAccountManager, parseGithubAccounts } from '../githubAccounts.mjs';
 
@@ -313,7 +320,16 @@ test('Codex configuration preserves existing provider, tools, preferences and a 
   assert(updated.includes('supports_websockets = false'));
   assert.equal(await readFile(result.backup, 'utf8'), existing);
   assert.equal((await stat(result.path)).mode & 0o777, 0o600);
-  await assert.rejects(configureCodex({ home, provider: 'm365' }), { code: 'CODEX_PROVIDER_ALREADY_CONFIGURED' });
+  const refreshed = await configureCodex({
+    home, key: 'new-key', url: 'http://127.0.0.1:4321',
+    provider: 'm365', model: 'gpt-next',
+  });
+  const refreshedText = await readFile(refreshed.path, 'utf8');
+  assert.equal(refreshedText.match(/\[model_providers\.copilot_local_m365\]/g).length, 1);
+  assert(refreshedText.includes('base_url = "http://127.0.0.1:4321/m365/v1"'));
+  assert(refreshedText.includes('model = "gpt-next"'));
+  assert(refreshedText.includes('[model_providers.floway]'));
+  assert(refreshedText.includes('command = "existing-tool"'));
 });
 
 test('Claude export and LaunchAgent are private, independent and do not modify an existing app configuration', async t => {
@@ -379,12 +395,41 @@ test('account-scoped client exports keep distinct proxy endpoints and provider n
   const unifiedDirectory = await directory(t);
   const unified = await configureCodex({
     home: unifiedDirectory, key: 'local-key', url: 'http://127.0.0.1:1234',
-    provider: 'unified', model: 'github/team-account/gpt-test',
+    provider: 'unified', model: 'github-personal/team-account/gpt-test',
+    catalog: [
+      {
+        id: 'github-personal/team-account/gpt-test',
+        catalogModelId: 'gpt-test',
+        display_name: 'GPT Test',
+        groupLabel: 'GitHub Personal · team-account',
+        isDefaultAlias: false,
+        supported_endpoints: ['/responses'],
+        capabilities: {
+          limits: { max_context_window_tokens: 200000 },
+          supports: { parallel_tool_calls: true, reasoning_effort: ['low', 'high'], vision: true },
+        },
+      },
+      {
+        id: 'github-personal/gpt-test',
+        catalogModelId: 'gpt-test',
+        display_name: 'GPT Test',
+        isDefaultAlias: true,
+        supported_endpoints: ['/responses'],
+      },
+    ],
   });
   const unifiedConfig = await readFile(unified.path, 'utf8');
   assert(unifiedConfig.includes('[model_providers.copilot_local_unified]'));
   assert(unifiedConfig.includes('base_url = "http://127.0.0.1:1234/v1"'));
-  assert(unifiedConfig.includes('model = "github/team-account/gpt-test"'));
+  assert(unifiedConfig.includes('model = "github-personal/team-account/gpt-test"'));
+  assert(unified.catalogPath?.endsWith('rockfox-copilot_local_unified-models.json'));
+  assert(unifiedConfig.includes(`model_catalog_json = ${JSON.stringify(unified.catalogPath)}`));
+  const catalogJson = JSON.parse(await readFile(unified.catalogPath, 'utf8'));
+  assert.equal(catalogJson.models.length, 1);
+  assert.equal(catalogJson.models[0].slug, 'github-personal/team-account/gpt-test');
+  assert.equal(catalogJson.models[0].display_name, 'GPT Test (GitHub Personal · team-account)');
+  assert.equal(catalogJson.models[0].context_window, 200000);
+  assert.deepEqual(catalogJson.models[0].input_modalities, ['text', 'image']);
 });
 
 test('persisted audit serializes concurrent outcomes and rotates bounded logs', async t => {
@@ -415,4 +460,69 @@ test('Claude local configuration activation preserves previous entries and refus
   await assert.rejects(configureClaude(options), { code: 'CLAUDE_BOOTSTRAP_CONFIGURATION_PRESENT' });
   await writePrivate(second.metaPath, '{}');
   await assert.rejects(configureClaude(options), { code: 'INVALID_CLAUDE_CONFIG_LIBRARY' });
+});
+
+test('syncClientModelCatalogs updates only affected Codex/VS Code configs and preserves secrets', async t => {
+  const home = await directory(t);
+  const url = 'http://127.0.0.1:18190';
+  const codex = await configureCodex({
+    home, key: 'local-key', url,
+    provider: 'github-personal', providerAccount: 'Yanhu007', model: 'gpt-v1',
+    catalog: [{ id: 'gpt-v1', display_name: 'GPT V1', supported_endpoints: ['/responses'] }],
+  });
+  await configureClaude({ home, directory: home, key: 'local-key', url, provider: 'github-personal', providerAccount: 'Yanhu007' });
+  const vscodeDir = join(home, 'Library', 'Application Support', 'Code', 'User');
+  await mkdir(vscodeDir, { recursive: true });
+  const vscodePath = join(vscodeDir, 'chatLanguageModels.json');
+  await writePrivate(vscodePath, JSON.stringify([
+    {
+      name: 'Rockfox Personal',
+      vendor: 'customendpoint',
+      apiType: 'responses',
+      apiKey: '${input:chat.lm.secret.preserved}',
+      models: [{
+        id: 'gpt-v1',
+        name: 'GPT V1',
+        url: `${url}/providers/github-personal/accounts/Yanhu007/v1/responses`,
+        toolCalling: true,
+        vision: false,
+        contextWindow: 128000,
+        maxOutputTokens: 8192,
+      }],
+    },
+    {
+      name: 'Other Provider',
+      vendor: 'customendpoint',
+      models: [{ id: 'external', name: 'External', url: 'https://other.example/v1/responses' }],
+    },
+  ], null, 2));
+
+  // Unrelated provider change must not touch Codex or VS Code.
+  let fetchCalled = false;
+  const skipped = await syncClientModelCatalogs({
+    url, home, platform: 'darwin', env: {},
+    changedKeys: new Set(['msft-ghe:yanhu']),
+    getCatalog: async () => { fetchCalled = true; return []; },
+  });
+  assert.equal(fetchCalled, false);
+  assert.deepEqual(skipped.updatedClients, []);
+  assert.equal(skipped.results.find(item => item.client === 'claude').dynamic, true);
+
+  // Matching provider/account change updates both Codex catalog and VS Code group while preserving secrets.
+  const synced = await syncClientModelCatalogs({
+    url, home, platform: 'darwin', env: {},
+    changedKeys: new Set(['github-personal:yanhu007']),
+    getCatalog: async () => [
+      { id: 'gpt-v1', display_name: 'GPT V1', supported_endpoints: ['/responses'] },
+      { id: 'gpt-v2', display_name: 'GPT V2', supported_endpoints: ['/responses'] },
+    ],
+  });
+  assert.deepEqual(synced.updatedClients.sort(), ['codex', 'vscode']);
+  assert.equal(synced.restartRequired, true);
+  const codexModels = JSON.parse(await readFile(codex.catalogPath, 'utf8')).models;
+  assert.deepEqual(codexModels.map(item => item.slug), ['gpt-v1', 'gpt-v2']);
+  const vscodeGroups = JSON.parse(await readFile(vscodePath, 'utf8'));
+  assert.equal(vscodeGroups[0].apiKey, '${input:chat.lm.secret.preserved}');
+  assert.deepEqual(vscodeGroups[0].models.map(item => item.id), ['gpt-v1', 'gpt-v2']);
+  assert.equal(vscodeGroups[1].name, 'Other Provider');
 });

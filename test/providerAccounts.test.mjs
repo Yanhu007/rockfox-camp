@@ -429,3 +429,52 @@ test('unified catalog and inference route canonical provider/account/model IDs w
   const log = await readFile(join(path, 'gateway.log'), 'utf8');
   assert(log.includes('"providerAccount":"shared"'));
 });
+
+test('provider manager caches per-account model catalogs locally and refreshes on demand', async t => {
+  const path = await directory(t);
+  const hosts = { 'github.com': [{ login: 'alice' }] };
+  let fetchCount = 0;
+  const makeProviders = () => createProviders(path, {
+    platform: 'darwin',
+    run: async (_cmd, args) => {
+      const hostname = args[args.indexOf('--hostname') + 1];
+      return githubStatus({ [hostname]: hosts[hostname] || [] });
+    },
+    classifyGithubAccount: async () => 'github-personal',
+    githubTokenProvider: async () => 'secret-token',
+    fetch: async () => {
+      fetchCount++;
+      return Response.json({ data: [{ id: `gpt-v${fetchCount}`, supported_endpoints: ['/responses'] }] });
+    },
+  });
+  const first = makeProviders();
+  t.after(() => first.close());
+  const models1 = await first.models('github-personal', new AbortController().signal, 'alice');
+  assert.equal(models1[0].id, 'gpt-v1');
+  assert.equal(fetchCount, 1);
+
+  // Second read hits in-memory cache without another upstream fetch.
+  const models2 = await first.models('github-personal', new AbortController().signal, 'alice');
+  assert.equal(models2[0].id, 'gpt-v1');
+  assert.equal(fetchCount, 1);
+
+  // Persisted cache survives restart without hitting upstream or storing tokens.
+  await new Promise(resolve => setTimeout(resolve, 20));
+  const rawCache = await readFile(join(path, 'model-catalog-cache.json'), 'utf8');
+  assert(!rawCache.includes('secret-token'));
+  const second = makeProviders();
+  t.after(() => second.close());
+  const models3 = await second.models('github-personal', new AbortController().signal, 'alice');
+  assert.equal(models3[0].id, 'gpt-v1');
+  assert.equal(fetchCount, 1);
+
+  // Explicit refresh bypasses cache and updates the snapshot.
+  await second.refreshCatalog(new AbortController().signal, {
+    provider: 'github-personal',
+    account: 'alice',
+  });
+  assert.equal(fetchCount, 2);
+  const models4 = await second.models('github-personal', new AbortController().signal, 'alice');
+  assert.equal(models4[0].id, 'gpt-v2');
+  assert.equal(second.catalogSnapshot()['github-personal:alice'].modelCount, 1);
+});

@@ -3,6 +3,7 @@ import { access, readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { configureClaude, configureCodex } from './clients.mjs';
+import { restartClientApp } from './clientApps.mjs';
 import { createAccountUsage } from './accountUsage.mjs';
 import { ProxyError } from './state.mjs';
 import { summarizeInferenceUsage } from './usage.mjs';
@@ -633,17 +634,23 @@ export function createAdminConsole({
       defaultAccount: accounts?.defaultAccount || null,
       accounts: providerAccounts.map(account => {
         const name = account.login || account.id;
+        const snapshot = providers.catalogSnapshot?.()?.[`${id}:${String(name || '').toLowerCase()}`];
         const matches = record => record.provider === id
           && (record.providerAccount || record.githubAccount) === name;
-        const catalog = records.findLast(record => matches(record) && record.action === 'models');
+        const auditCatalog = records.findLast(record => matches(record) && record.action === 'models');
+        const useSnapshot = snapshot && (!auditCatalog
+          || Date.parse(snapshot.checkedAt) >= Date.parse(auditCatalog.timestamp));
+        const catalog = useSnapshot
+          ? { checkedAt: snapshot.checkedAt, modelCount: snapshot.modelCount, error: snapshot.error }
+          : auditCatalog && {
+            checkedAt: auditCatalog.timestamp, modelCount: auditCatalog.modelCount,
+            error: auditCatalog.outcome === 'success' ? null : auditCatalog.code || 'PROVIDER_CHECK_FAILED',
+          };
         const inference = records.findLast(record => matches(record)
           && ['messages', 'responses', 'chat'].includes(record.action));
         return {
           ...account,
-          catalog: catalog && {
-            checkedAt: catalog.timestamp, modelCount: catalog.modelCount,
-            error: catalog.outcome === 'success' ? null : catalog.code || 'PROVIDER_CHECK_FAILED',
-          },
+          catalog,
           inference: inference && {
             checkedAt: inference.timestamp, outcome: inference.outcome, error: inference.code,
           },
@@ -712,10 +719,16 @@ export function createAdminConsole({
     return `/providers/${provider}${suffix}`;
   };
 
-  const queryModels = async (runtime, provider, providerAccount) => {
+  const queryModels = async (runtime, provider, providerAccount, force = false) => {
     if (!validProvider(provider)) throwAdmin('INVALID_PROVIDER');
     if (provider === 'm365' && !supported(provider)) throwAdmin('M365_PROVIDER_DISABLED', 503);
     try {
+      if (force && typeof providers.refreshCatalog === 'function') {
+        await providers.refreshCatalog(AbortSignal.timeout(120_000), {
+          provider: provider === 'unified' ? undefined : provider,
+          account: providerAccount || undefined,
+        });
+      }
       const path = `${scopedGatewayBase(provider, providerAccount)}/v1/models`;
       const catalog = await fetchGateway(runtime, path, undefined,
         AbortSignal.timeout(120_000), providerAccount, provider);
@@ -806,10 +819,19 @@ export function createAdminConsole({
       }
       const result = await configureCodex({
         key, url: runtime.url, provider, model, home,
+        catalog: catalog.data,
         githubAccount: provider === 'github' ? githubAccount : undefined,
         providerAccount: provider !== 'github' ? providerAccount : undefined,
       });
-      return { outcome: 'success', client, provider, model, backupCreated: Boolean(result.backup) };
+      const restart = home === homedir()
+        ? await restartClientApp('codex', { platform })
+        : { restarted: false, client: 'codex', reason: 'isolated_home' };
+      return {
+        outcome: 'success', client, provider, model,
+        backupCreated: Boolean(result.backup),
+        catalogWritten: Boolean(result.catalogPath),
+        restarted: Boolean(restart.restarted),
+      };
     }
     if (client === 'claude') {
       if (provider === 'm365' && !supported(provider)) throwAdmin('M365_PROVIDER_DISABLED', 503);
@@ -819,7 +841,14 @@ export function createAdminConsole({
         githubAccount: provider === 'github' ? githubAccount : undefined,
         providerAccount: provider !== 'github' ? providerAccount : undefined,
       });
-      return { outcome: 'success', client, provider, backupCreated: Boolean(result.backup) };
+      const restart = home === homedir()
+        ? await restartClientApp('claude', { platform })
+        : { restarted: false, client: 'claude', reason: 'isolated_home' };
+      return {
+        outcome: 'success', client, provider,
+        backupCreated: Boolean(result.backup),
+        restarted: Boolean(restart.restarted),
+      };
     }
     if (client === 'vscode') throwAdmin('VSCODE_MANUAL_SECRET_REQUIRED', 409);
     throwAdmin('INVALID_CLIENT');
@@ -981,7 +1010,8 @@ export function createAdminConsole({
     if (req.method === 'GET' && path === '/admin/api/models') {
       const provider = requestUrl.searchParams.get('provider');
       const providerAccount = requestUrl.searchParams.get('account') || undefined;
-      reply(res, 200, await queryModels(runtime, provider, providerAccount));
+      const force = requestUrl.searchParams.get('refresh') === 'true';
+      reply(res, 200, await queryModels(runtime, provider, providerAccount, force));
       return;
     }
     if (req.method === 'GET' && path === '/admin/api/logs') {

@@ -40,8 +40,60 @@ function scopedBase(url, provider, account, suffix = '/v1') {
     : `${url}/${provider}${suffix}`;
 }
 
+export function buildCodexModelCatalog(models, provider) {
+  const entries = (Array.isArray(models) ? models : []).filter(model =>
+    typeof model?.id === 'string'
+    && (!model.isDefaultAlias || provider !== 'unified')
+    && Array.isArray(model.supported_endpoints)
+    && model.supported_endpoints.includes('/responses'));
+  return {
+    models: entries.map((model, index) => {
+      const baseName = model.display_name || model.name || model.catalogModelId || model.id;
+      const displayName = provider === 'unified' && model.groupLabel
+        ? `${baseName} (${model.groupLabel})`
+        : baseName;
+      const efforts = Array.isArray(model.capabilities?.supports?.reasoning_effort)
+        ? model.capabilities.supports.reasoning_effort
+          .filter(value => typeof value === 'string' && value)
+          .map(effort => ({ effort, description: effort }))
+        : [];
+      const contextWindow = model.capabilities?.limits?.max_context_window_tokens;
+      return {
+        slug: model.id,
+        display_name: displayName,
+        description: model.id,
+        supported_reasoning_levels: efforts,
+        shell_type: 'unified_exec',
+        visibility: 'list',
+        supported_in_api: true,
+        priority: index + 1,
+        base_instructions: '',
+        support_verbosity: false,
+        truncation_policy: { mode: 'tokens', limit: 10000 },
+        supports_parallel_tool_calls: Boolean(model.capabilities?.supports?.parallel_tool_calls),
+        experimental_supported_tools: [],
+        ...(Number.isFinite(contextWindow) ? { context_window: contextWindow } : {}),
+        input_modalities: model.capabilities?.supports?.vision ? ['text', 'image'] : ['text'],
+      };
+    }),
+  };
+}
+
+function upsertTomlSection(rest, header, section) {
+  const escaped = header.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const pattern = new RegExp(`(^|\\r?\\n)${escaped}(?=\\r?\\n|$)`);
+  const match = pattern.exec(rest);
+  const block = section.trim();
+  if (!match) return rest.trim() ? `${rest.trimEnd()}\n\n${block}\n` : `${block}\n`;
+  const start = match.index + match[1].length;
+  const next = rest.indexOf('\n[', start + header.length);
+  const before = rest.slice(0, start).trimEnd();
+  const after = next < 0 ? '' : rest.slice(next + 1).trimStart();
+  return [before, block, after].filter(Boolean).join('\n\n') + '\n';
+}
+
 export async function configureCodex({
-  key, url, provider, model, home = homedir(), githubAccount, providerAccount,
+  key, url, provider, model, home = homedir(), githubAccount, providerAccount, catalog,
 }) {
   const account = selectedAccount(provider, providerAccount, githubAccount);
   const directory = join(home, '.codex');
@@ -55,13 +107,20 @@ export async function configureCodex({
     : '';
   const providerName = provider.toLowerCase().replace(/[^a-z0-9_]/g, '_');
   const name = `copilot_local_${providerName}${accountSuffix}`;
-  if (text.includes(`[model_providers.${name}]`)) {
-    throw new ProxyError('CODEX_PROVIDER_ALREADY_CONFIGURED', 409);
+  let catalogPath;
+  if (Array.isArray(catalog)) {
+    const built = buildCodexModelCatalog(catalog, provider);
+    if (built.models.length) {
+      catalogPath = join(directory, `rockfox-${name}-models.json`);
+      await writePrivate(catalogPath, `${JSON.stringify(built, null, 2)}\n`);
+    }
   }
   const boundary = text.search(/^\s*\[/m);
   let top = boundary < 0 ? text : text.slice(0, boundary);
   const rest = boundary < 0 ? '' : text.slice(boundary);
-  for (const [field, value] of [['model_provider', name], ['model', model]]) {
+  const fields = [['model_provider', name], ['model', model]];
+  if (catalogPath) fields.push(['model_catalog_json', catalogPath]);
+  for (const [field, value] of fields) {
     const pattern = new RegExp(`^${field}\\s*=.*$`, 'm');
     const line = `${field} = ${JSON.stringify(value)}`;
     top = pattern.test(top) ? top.replace(pattern, line) : `${line}\n${top}`;
@@ -70,13 +129,15 @@ export async function configureCodex({
     ? `Local Copilot (${provider}/${account})`
     : provider === 'unified' ? 'Local Copilot (unified)'
       : `Local Copilot (${provider})`;
-  const section = `\n[model_providers.${name}]\nname = ${JSON.stringify(displayName)}\n`
+  const header = `[model_providers.${name}]`;
+  const section = `${header}\nname = ${JSON.stringify(displayName)}\n`
     + `base_url = ${JSON.stringify(scopedBase(url, provider, account))}\n`
     + 'wire_api = "responses"\nrequires_openai_auth = false\nsupports_websockets = false\n'
     + `http_headers = { Authorization = ${JSON.stringify(`Bearer ${key}`)} }\n`;
+  const updatedRest = upsertTomlSection(rest, header, section);
   const saved = await backup(path);
-  await writePrivate(path, `${top.trimEnd()}\n\n${rest.trimEnd()}\n${section}`);
-  return { path, backup: saved };
+  await writePrivate(path, `${top.trimEnd()}\n\n${updatedRest}`);
+  return { path, backup: saved, ...(catalogPath ? { catalogPath } : {}) };
 }
 
 export async function exportClaude({
@@ -173,4 +234,248 @@ export async function installService({ directory, port, home = homedir() }) {
   }
   await writePrivate(path, content);
   return { path, backup: saved };
+}
+
+export function parseGatewayTarget(endpointUrl, gatewayUrl) {
+  let target;
+  let gateway;
+  try {
+    target = new URL(endpointUrl);
+    gateway = new URL(gatewayUrl);
+  } catch {
+    return null;
+  }
+  if (target.origin !== gateway.origin) return null;
+  const pathname = target.pathname.replace(/\/+$/, '');
+  const wireMatch = /\/v1(\/responses|\/messages|\/chat\/completions)?$/.exec(pathname);
+  const endpoint = wireMatch?.[1] === '/messages'
+    ? '/v1/messages'
+    : wireMatch?.[1] || '/responses';
+  const basePath = wireMatch ? pathname.slice(0, wireMatch.index) : pathname;
+  const claudeOnly = basePath.endsWith('/claude');
+  const route = claudeOnly ? basePath.slice(0, -'/claude'.length) : basePath;
+  if (!route) return { provider: 'unified', account: null, endpoint, claudeOnly };
+  const scopedAccount = /^\/providers\/([^/]+)\/accounts\/([^/]+)$/.exec(route);
+  if (scopedAccount) {
+    return {
+      provider: decodeURIComponent(scopedAccount[1]),
+      account: decodeURIComponent(scopedAccount[2]),
+      endpoint,
+      claudeOnly,
+    };
+  }
+  const scopedProvider = /^\/providers\/([^/]+)$/.exec(route);
+  if (scopedProvider) {
+    return {
+      provider: decodeURIComponent(scopedProvider[1]),
+      account: null,
+      endpoint,
+      claudeOnly,
+    };
+  }
+  const legacyAccount = /^\/github\/accounts\/([^/]+)$/.exec(route);
+  if (legacyAccount) {
+    return { provider: 'github', account: decodeURIComponent(legacyAccount[1]), endpoint, claudeOnly };
+  }
+  const legacyProvider = /^\/(github|m365)$/.exec(route);
+  if (legacyProvider) {
+    return { provider: legacyProvider[1], account: null, endpoint, claudeOnly };
+  }
+  return null;
+}
+
+function targetAffected(target, changedKeys) {
+  if (!changedKeys || changedKeys.size === 0) return true;
+  if (target.provider === 'unified') return true;
+  for (const key of changedKeys) {
+    const [changedProvider, ...rest] = key.split(':');
+    const changedAccount = rest.join(':');
+    if (target.provider === 'github') {
+      if (!target.account || changedAccount === target.account.toLowerCase()) return true;
+      continue;
+    }
+    if (changedProvider !== target.provider) continue;
+    if (!target.account || changedAccount === target.account.toLowerCase()) return true;
+  }
+  return false;
+}
+
+function buildVSCodeModelEntries(models, templateUrl, target, existingModels) {
+  const existingById = new Map(existingModels
+    .filter(item => typeof item?.id === 'string')
+    .map(item => [item.id, item]));
+  const fallbackOutput = existingModels.find(item => Number.isFinite(item?.maxOutputTokens))?.maxOutputTokens
+    ?? 8192;
+  const fallbackVision = existingModels.some(item => item?.vision === true);
+  return models
+    .filter(model => typeof model?.id === 'string'
+      && (!model.isDefaultAlias || target.provider !== 'unified')
+      && (!target.claudeOnly || /^claude-/i.test(model.catalogModelId || model.id))
+      && Array.isArray(model.supported_endpoints)
+      && model.supported_endpoints.includes(target.endpoint))
+    .map(model => {
+      const prior = existingById.get(model.id);
+      const contextWindow = model.capabilities?.limits?.max_context_window_tokens
+        ?? prior?.contextWindow
+        ?? 128000;
+      const baseName = model.display_name || model.name || model.catalogModelId || model.id;
+      const displayName = target.provider === 'unified' && model.groupLabel
+        ? `${baseName} (${model.groupLabel})`
+        : prior?.name || baseName;
+      return {
+        ...(prior || {}),
+        id: model.id,
+        name: displayName,
+        url: templateUrl,
+        toolCalling: prior?.toolCalling ?? (model.capabilities?.supports?.tool_calls !== false),
+        vision: prior?.vision ?? (fallbackVision && Boolean(model.capabilities?.supports?.vision)),
+        contextWindow,
+        maxOutputTokens: prior?.maxOutputTokens ?? fallbackOutput,
+      };
+    });
+}
+
+async function syncCodexCatalog({ url, home, changedKeys, getCatalog }) {
+  const codexDir = join(home, '.codex');
+  const configPath = join(codexDir, 'config.toml');
+  let text;
+  try { text = await readFile(configPath, 'utf8'); }
+  catch { return { client: 'codex', updated: false, reason: 'not_configured' }; }
+  const providerName = /^model_provider\s*=\s*"([^"]+)"/m.exec(text)?.[1];
+  const catalogPath = /^model_catalog_json\s*=\s*"([^"]+)"/m.exec(text)?.[1];
+  if (!providerName?.startsWith('copilot_local_') || !catalogPath) {
+    return { client: 'codex', updated: false, reason: 'not_managed' };
+  }
+  const expectedPrefix = join(codexDir, 'rockfox-');
+  if (!catalogPath.startsWith(expectedPrefix) || !catalogPath.endsWith('.json')) {
+    return { client: 'codex', updated: false, reason: 'custom_catalog_path' };
+  }
+  const marker = `[model_providers.${providerName}]`;
+  const start = text.indexOf(marker);
+  if (start < 0) return { client: 'codex', updated: false, reason: 'provider_missing' };
+  const next = text.indexOf('\n[', start + marker.length);
+  const section = next < 0 ? text.slice(start) : text.slice(start, next);
+  const baseUrl = /^base_url\s*=\s*"([^"]+)"/m.exec(section)?.[1];
+  const target = baseUrl ? parseGatewayTarget(baseUrl, url) : null;
+  if (!target) return { client: 'codex', updated: false, reason: 'different_gateway' };
+  if (!targetAffected(target, changedKeys)) {
+    return { client: 'codex', updated: false, reason: 'unaffected' };
+  }
+  const models = await getCatalog(target.provider, target.account);
+  if (!Array.isArray(models) || !models.length) {
+    return { client: 'codex', updated: false, reason: 'empty_catalog' };
+  }
+  const built = buildCodexModelCatalog(models, target.provider);
+  if (!built.models.length) return { client: 'codex', updated: false, reason: 'no_responses_models' };
+  const serialized = `${JSON.stringify(built, null, 2)}\n`;
+  let current = '';
+  try { current = await readFile(catalogPath, 'utf8'); } catch {}
+  if (current === serialized) {
+    return { client: 'codex', updated: false, reason: 'unchanged', modelCount: built.models.length };
+  }
+  await writePrivate(catalogPath, serialized);
+  return {
+    client: 'codex',
+    updated: true,
+    restartRequired: true,
+    target: target.account ? `${target.provider}/${target.account}` : target.provider,
+    modelCount: built.models.length,
+  };
+}
+
+async function syncVSCodeCatalog({ url, home, platform, env, changedKeys, getCatalog }) {
+  const vscodePath = platform === 'win32'
+    ? join(env.APPDATA || join(home, 'AppData', 'Roaming'), 'Code', 'User', 'chatLanguageModels.json')
+    : join(home, 'Library', 'Application Support', 'Code', 'User', 'chatLanguageModels.json');
+  let raw;
+  try { raw = await readFile(vscodePath, 'utf8'); }
+  catch { return { client: 'vscode', updated: false, reason: 'not_configured' }; }
+  let groups;
+  try { groups = JSON.parse(raw); }
+  catch { return { client: 'vscode', updated: false, reason: 'invalid_json' }; }
+  if (!Array.isArray(groups)) return { client: 'vscode', updated: false, reason: 'invalid_json' };
+  let groupsUpdated = 0;
+  let totalModels = 0;
+  const nextGroups = [];
+  for (const group of groups) {
+    if (group?.vendor !== 'customendpoint' || !Array.isArray(group.models) || !group.models.length) {
+      nextGroups.push(group);
+      continue;
+    }
+    const urls = [...new Set(group.models.map(item => item?.url).filter(Boolean))];
+    if (urls.length !== 1) {
+      nextGroups.push(group);
+      continue;
+    }
+    const target = parseGatewayTarget(urls[0], url);
+    if (!target || !targetAffected(target, changedKeys)) {
+      nextGroups.push(group);
+      continue;
+    }
+    const models = await getCatalog(target.provider, target.account);
+    if (!Array.isArray(models) || !models.length) {
+      nextGroups.push(group);
+      continue;
+    }
+    const updatedModels = buildVSCodeModelEntries(models, urls[0], target, group.models);
+    if (!updatedModels.length) {
+      nextGroups.push(group);
+      continue;
+    }
+    if (JSON.stringify(group.models) !== JSON.stringify(updatedModels)) {
+      groupsUpdated++;
+      totalModels += updatedModels.length;
+      nextGroups.push({ ...group, models: updatedModels });
+    } else {
+      nextGroups.push(group);
+    }
+  }
+  if (!groupsUpdated) return { client: 'vscode', updated: false, reason: 'unchanged' };
+  const saved = await backup(vscodePath);
+  await writePrivate(vscodePath, `${JSON.stringify(nextGroups, null, 2)}\n`);
+  return {
+    client: 'vscode',
+    updated: true,
+    restartRequired: false,
+    groupsUpdated,
+    modelCount: totalModels,
+    backupCreated: Boolean(saved),
+  };
+}
+
+async function inspectClaudeSync({ url, home, platform, env }) {
+  const library = configureClaudePath(home, platform, env);
+  try {
+    const meta = JSON.parse(await readFile(join(library, '_meta.json'), 'utf8'));
+    if (!meta?.appliedId) return { client: 'claude', updated: false, reason: 'not_configured' };
+    const profile = JSON.parse(await readFile(join(library, `${meta.appliedId}.json`), 'utf8'));
+    const target = parseGatewayTarget(profile?.inferenceGatewayBaseUrl, url);
+    return target
+      ? { client: 'claude', updated: false, dynamic: true, reason: 'dynamic_discovery' }
+      : { client: 'claude', updated: false, reason: 'different_gateway' };
+  } catch {
+    return { client: 'claude', updated: false, reason: 'not_configured' };
+  }
+}
+
+export async function syncClientModelCatalogs({
+  url,
+  home = homedir(),
+  platform = process.platform,
+  env = process.env,
+  changedKeys = null,
+  getCatalog,
+}) {
+  const [codex, vscode, claude] = await Promise.all([
+    syncCodexCatalog({ url, home, changedKeys, getCatalog }),
+    syncVSCodeCatalog({ url, home, platform, env, changedKeys, getCatalog }),
+    inspectClaudeSync({ url, home, platform, env }),
+  ]);
+  const results = [codex, vscode, claude];
+  return {
+    syncedAt: new Date().toISOString(),
+    updatedClients: results.filter(item => item.updated).map(item => item.client),
+    restartRequired: results.some(item => item.updated && item.restartRequired),
+    results,
+  };
 }

@@ -21,7 +21,9 @@ import {
   publicM365Accounts,
   readAccount,
   readM365Accounts,
+  readModelCatalogCache,
   setM365DefaultAccount,
+  writeModelCatalogCache,
   ProxyError,
 } from './state.mjs';
 
@@ -66,7 +68,72 @@ export function createProviders(directory, options = {}) {
   );
   const injectedTokens = options.tokens || null;
   const request = options.fetch || globalThis.fetch;
+  const cacheEnabled = options.catalogCache ?? (!injectedTokens && !legacyGithub);
+  const catalogTtlMs = options.catalogTtlMs ?? 10 * 60_000;
+  const catalogRefreshMs = options.catalogRefreshMs ?? 10 * 60_000;
+  const catalogEntries = new Map();
+  const inFlightCatalogs = new Map();
+  let catalogLoaded = false;
+  let catalogLoadPromise = null;
+  let catalogWrite = Promise.resolve();
+  let catalogTimer = null;
+  let catalogChangeListener = options.onCatalogChange || null;
   let m365LoginFlow;
+
+  const catalogDigest = models => JSON.stringify(
+    (Array.isArray(models) ? models : []).map(model => [
+      model.id,
+      model.display_name || model.name || model.id,
+      model.supported_endpoints || [],
+      model.capabilities?.limits?.max_context_window_tokens ?? null,
+      model.capabilities?.supports?.reasoning_effort || [],
+    ]),
+  );
+
+  const notifyCatalogChange = changedKeys => {
+    if (!catalogChangeListener || !changedKeys.size) return;
+    void Promise.resolve(catalogChangeListener({ changedKeys: new Set(changedKeys) })).catch(() => {});
+  };
+
+  const catalogKey = (providerId, accountName) =>
+    `${providerId}:${String(accountName || 'default').toLowerCase()}`;
+
+  const ensureCatalogLoaded = async () => {
+    if (!cacheEnabled || catalogLoaded) return;
+    if (!catalogLoadPromise) {
+      catalogLoadPromise = readModelCatalogCache(directory).then(saved => {
+        for (const [key, entry] of Object.entries(saved.entries || {})) {
+          if (entry && typeof entry === 'object' && typeof entry.checkedAt === 'string'
+            && Array.isArray(entry.models) && !catalogEntries.has(key)) {
+            catalogEntries.set(key, entry);
+          }
+        }
+        catalogLoaded = true;
+      }).catch(() => { catalogLoaded = true; }).finally(() => { catalogLoadPromise = null; });
+    }
+    await catalogLoadPromise;
+  };
+
+  const persistCatalog = () => {
+    if (!cacheEnabled || !directory) return Promise.resolve();
+    const entries = Object.fromEntries(catalogEntries.entries());
+    const op = catalogWrite.then(() =>
+      writeModelCatalogCache(directory, { version: 1, entries }));
+    catalogWrite = op.catch(() => {});
+    return op.catch(() => {});
+  };
+
+  const catalogFresh = entry => entry
+    && Number.isFinite(Date.parse(entry.checkedAt))
+    && (Date.now() - Date.parse(entry.checkedAt)) < catalogTtlMs;
+
+  const throwCachedCatalogError = entry => {
+    throw new ProxyError(
+      entry.error || 'CATALOG_UNAVAILABLE',
+      Number.isInteger(entry.status) ? entry.status : 502,
+      entry.detail,
+    );
+  };
 
   const canonicalProvider = async (provider, account, signal) => {
     if (provider !== 'github') return provider;
@@ -339,9 +406,68 @@ export function createProviders(directory, options = {}) {
       return this.cancelProviderLogin('github-personal');
     },
     close() {
+      if (catalogTimer) {
+        clearInterval(catalogTimer);
+        catalogTimer = null;
+      }
       lifetime.abort();
       cancelM365Login();
       githubAccounts.close?.();
+    },
+    setCatalogChangeListener(listener) {
+      catalogChangeListener = typeof listener === 'function' ? listener : null;
+    },
+    catalogSnapshot() {
+      const snapshot = {};
+      for (const [key, entry] of catalogEntries.entries()) {
+        snapshot[key] = {
+          provider: entry.provider,
+          account: entry.account,
+          checkedAt: entry.checkedAt,
+          modelCount: entry.error ? null : entry.models.length,
+          error: entry.error || null,
+          status: entry.status ?? null,
+        };
+      }
+      return snapshot;
+    },
+    async refreshCatalog(signal, target = {}) {
+      await ensureCatalogLoaded();
+      const refreshSignal = signal || lifetime.signal;
+      if (target.provider && target.account) {
+        try {
+          await this.models(target.provider, refreshSignal, target.account, {}, { force: true });
+        } catch (error) {
+          if (refreshSignal?.aborted) throw refreshSignal.reason;
+        }
+        return this.catalogSnapshot();
+      }
+      const states = target.provider
+        ? [await accountState(target.provider, refreshSignal, false).catch(() => null)].filter(Boolean)
+        : (await allAccountStates(refreshSignal, false)).filter(item => item.supported);
+      const jobs = [];
+      for (const state of states) {
+        const providerId = state.providerId || state.id;
+        for (const account of state.accounts || []) {
+          if (account.state && account.state !== 'success') continue;
+          const accountName = account.login || account.id;
+          if (!accountName) continue;
+          jobs.push(this.models(providerId, refreshSignal, accountName, {}, { force: true })
+            .catch(() => {}));
+        }
+      }
+      await Promise.all(jobs);
+      return this.catalogSnapshot();
+    },
+    startCatalogRefresh() {
+      if (!cacheEnabled || catalogTimer) return;
+      void ensureCatalogLoaded().then(() => {
+        if (!lifetime.signal.aborted) return this.refreshCatalog(lifetime.signal);
+      }).catch(() => {});
+      catalogTimer = setInterval(() => {
+        if (!lifetime.signal.aborted) void this.refreshCatalog(lifetime.signal).catch(() => {});
+      }, catalogRefreshMs);
+      catalogTimer.unref?.();
     },
     async send(provider, endpoint, body, signal, clientHeaders = {}, metadata = {}) {
       const accountHeader = typeof clientHeaders['x-rockfox-provider-account'] === 'string'
@@ -396,8 +522,92 @@ export function createProviders(directory, options = {}) {
         body: body ? JSON.stringify(body) : undefined, signal,
       });
     },
-    async models(provider, signal, account, metadata = {}) {
-      const providerInfo = definition(await canonicalProvider(provider, account, signal));
+    async models(provider, signal, account, metadata = {}, { force = false } = {}) {
+      const candidate = await canonicalProvider(provider, account, signal);
+      const providerInfo = definition(candidate);
+      if (cacheEnabled) {
+        await ensureCatalogLoaded();
+        const resolved = await resolveAccount(candidate, account, signal);
+        metadata.providerId = resolved.provider;
+        metadata.providerAccount = resolved.account || null;
+        if (providerInfo.kind === 'github' || resolved.provider === 'github') {
+          metadata.githubAccount = resolved.account || null;
+        }
+        const key = catalogKey(resolved.provider, resolved.account);
+        if (!force) {
+          const cached = catalogEntries.get(key);
+          if (catalogFresh(cached)) {
+            if (cached.error) throwCachedCatalogError(cached);
+            return cached.models;
+          }
+        }
+        if (inFlightCatalogs.has(key)) return inFlightCatalogs.get(key);
+        const fetchCatalog = (async () => {
+          const headers = resolved.account
+            ? {
+              'x-rockfox-provider-account': resolved.account,
+              ...(providerInfo.kind === 'github' ? { 'x-rockfox-github-account': resolved.account } : {}),
+            }
+            : {};
+          try {
+            const response = await this.send(
+              resolved.provider, '/models', undefined, signal, headers, metadata,
+            );
+            if (!response.ok) {
+              if (response.status === 403) {
+                const text = await limitedText(response, 2 * 1024);
+                if (/not authorized to use this Copilot feature/i.test(text)) {
+                  throw new ProxyError(
+                    'COPILOT_FEATURE_NOT_AUTHORIZED',
+                    403,
+                    'The selected account is authenticated, but organization policy disabled this Copilot feature.',
+                  );
+                }
+              }
+              await response.body?.cancel();
+              throw new ProxyError(`CATALOG_HTTP_${response.status}`, response.status);
+            }
+            const catalog = await limitedJson(response, 8 * 1024 * 1024);
+            if (!Array.isArray(catalog?.data)) throw new ProxyError('INVALID_MODEL_CATALOG');
+            const models = catalog.data.filter(model => typeof model?.id === 'string').map(model => ({
+              ...model, object: 'model', type: 'model',
+              display_name: model.display_name || model.name || model.id,
+              created_at: model.created_at || '1970-01-01T00:00:00Z',
+              created: model.created || 0, owned_by: providerInfo.id,
+            }));
+            const previous = catalogEntries.get(key);
+            const changed = !previous || previous.error !== null
+              || catalogDigest(previous.models) !== catalogDigest(models);
+            catalogEntries.set(key, {
+              provider: resolved.provider,
+              account: resolved.account || null,
+              models,
+              checkedAt: new Date().toISOString(),
+              error: null,
+              status: 200,
+            });
+            await persistCatalog();
+            if (changed) notifyCatalogChange(new Set([key]));
+            return models;
+          } catch (error) {
+            if (error instanceof ProxyError && [401, 403].includes(error.status)) {
+              catalogEntries.set(key, {
+                provider: resolved.provider,
+                account: resolved.account || null,
+                models: [],
+                checkedAt: new Date().toISOString(),
+                error: error.code,
+                status: error.status,
+                detail: error.detail,
+              });
+              await persistCatalog();
+            }
+            throw error;
+          }
+        })().finally(() => { inFlightCatalogs.delete(key); });
+        inFlightCatalogs.set(key, fetchCatalog);
+        return fetchCatalog;
+      }
       const headers = account
         ? {
           'x-rockfox-provider-account': account,

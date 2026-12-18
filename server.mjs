@@ -280,9 +280,8 @@ export async function startGateway({
         }
         if (provider) assertProviderSupported(provider);
         const owners = provider ? [provider] : knownProviders.filter(providerSupported);
-        let all = [];
         const discoveryErrors = [];
-        for (const owner of owners) {
+        const ownerLists = await Promise.all(owners.map(async owner => {
           if (!provider && (typeof providers.providerAccountList === 'function'
             || (owner === 'github' && typeof providers.githubAccountList === 'function'))) {
             let accountState;
@@ -298,71 +297,68 @@ export async function startGateway({
                   code: error.code,
                   status: error.status,
                 });
-                continue;
+                return [];
               }
               throw error;
             }
             const usableAccounts = accountState.accounts.filter(account =>
               account.state === undefined || account.state === 'success');
-            if (usableAccounts.length) {
-              const accountGroups = await Promise.all(usableAccounts.map(async account => {
-                const metadata = {};
-                const accountName = account.login || account.id;
-                let models;
-                try {
-                  models = await providers.models(
-                    owner, controller.signal, accountName, metadata,
-                  );
-                } catch (error) {
-                  if (!provider && catalogPartialError(error)) {
-                    discoveryErrors.push({
-                      provider: owner,
-                      providerAccount: accountName,
-                      code: error.code,
-                      status: error.status,
-                    });
-                    return [];
-                  }
-                  throw error;
+            if (!usableAccounts.length) return [];
+            const accountGroups = await Promise.all(usableAccounts.map(async account => {
+              const metadata = {};
+              const accountName = account.login || account.id;
+              let models;
+              try {
+                models = await providers.models(
+                  owner, controller.signal, accountName, metadata,
+                );
+              } catch (error) {
+                if (!provider && catalogPartialError(error)) {
+                  discoveryErrors.push({
+                    provider: owner,
+                    providerAccount: accountName,
+                    code: error.code,
+                    status: error.status,
+                  });
+                  return [];
                 }
-                const group = `${owner}/${accountName}`;
-                const groupLabel = `${accountState.shortName
-                  || accountState.name
-                  || knownDefinitions.get(owner)?.shortName
-                  || owner} · ${account.label || accountName}`;
-                const grouped = models.filter(model => !claudeRoute || /^claude-/i.test(model.id))
+                throw error;
+              }
+              const group = `${owner}/${accountName}`;
+              const groupLabel = `${accountState.shortName
+                || accountState.name
+                || knownDefinitions.get(owner)?.shortName
+                || owner} · ${account.label || accountName}`;
+              const grouped = models.filter(model => !claudeRoute || /^claude-/i.test(model.id))
+                .map(model => ({
+                  ...model,
+                  id: `${group}/${model.id}`,
+                  catalogModelId: model.id,
+                  provider: owner,
+                  providerAccount: accountName,
+                  ...(providerKind(owner) === 'github' ? { githubAccount: accountName } : {}),
+                  group,
+                  groupLabel,
+                  isDefaultAlias: false,
+                }));
+              const aliases = [];
+              if (accountName === accountState.defaultAccount) {
+                aliases.push(...models.filter(model => !claudeRoute || /^claude-/i.test(model.id))
                   .map(model => ({
                     ...model,
-                    id: `${group}/${model.id}`,
+                    id: `${owner}/${model.id}`,
                     catalogModelId: model.id,
                     provider: owner,
                     providerAccount: accountName,
                     ...(providerKind(owner) === 'github' ? { githubAccount: accountName } : {}),
                     group,
                     groupLabel,
-                    isDefaultAlias: false,
-                  }));
-                const aliases = [];
-                if (accountName === accountState.defaultAccount) {
-                  aliases.push(...models.filter(model => !claudeRoute || /^claude-/i.test(model.id))
-                    .map(model => ({
-                      ...model,
-                      id: `${owner}/${model.id}`,
-                      catalogModelId: model.id,
-                      provider: owner,
-                      providerAccount: accountName,
-                      ...(providerKind(owner) === 'github' ? { githubAccount: accountName } : {}),
-                      group,
-                      groupLabel,
-                      isDefaultAlias: true,
-                    })));
-                }
-                return [...grouped, ...aliases];
-              }));
-              all.push(...accountGroups.flat());
-              continue;
-            }
-            continue;
+                    isDefaultAlias: true,
+                  })));
+              }
+              return [...grouped, ...aliases];
+            }));
+            return accountGroups.flat();
           }
           const metadata = {};
           let models;
@@ -381,7 +377,7 @@ export async function startGateway({
                 code: error.code,
                 status: error.status,
               });
-              continue;
+              return [];
             }
             throw error;
           }
@@ -391,7 +387,7 @@ export async function startGateway({
           } else if (metadata.githubAccount) {
             githubAccount = metadata.githubAccount;
           }
-          all.push(...models.filter(model => !claudeRoute || /^claude-/i.test(model.id))
+          return models.filter(model => !claudeRoute || /^claude-/i.test(model.id))
             .map(model => provider ? model : {
               ...model,
               id: `${owner}/${model.id}`,
@@ -400,8 +396,9 @@ export async function startGateway({
               group: owner,
               groupLabel: knownDefinitions.get(owner)?.name || owner,
               isDefaultAlias: true,
-            }));
-        }
+            });
+        }));
+        let all = ownerLists.flat();
         if (modelLookup) {
           if (!provider) throw new ProxyError('SCOPED_MODEL_LOOKUP_REQUIRED', 400);
           const model = all.find(item => item.id === modelLookup[1]);

@@ -272,6 +272,29 @@ export async function writeGithubDefaultAccount(directory, account) {
   await writePrivate(join(directory, 'github-account.json'), JSON.stringify({ defaultAccount: account }));
 }
 
+export async function readModelCatalogCache(directory) {
+  if (!directory) return { version: 1, entries: {} };
+  try {
+    const value = JSON.parse(await readFile(join(directory, 'model-catalog-cache.json'), 'utf8'));
+    if (!value || typeof value !== 'object' || Array.isArray(value)
+      || value.version !== 1
+      || !value.entries || typeof value.entries !== 'object' || Array.isArray(value.entries)) {
+      return { version: 1, entries: {} };
+    }
+    return { version: 1, entries: value.entries };
+  } catch {
+    return { version: 1, entries: {} };
+  }
+}
+
+export async function writeModelCatalogCache(directory, value) {
+  if (!directory) return;
+  await writePrivate(
+    join(directory, 'model-catalog-cache.json'),
+    JSON.stringify({ version: 1, entries: value?.entries || {} }),
+  );
+}
+
 export async function createAudit(directory) {
   const path = join(directory, 'gateway.log');
   const handle = await open(path, 'a', 0o600);

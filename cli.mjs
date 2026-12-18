@@ -4,7 +4,14 @@ import { initialize, stateDirectory, createAudit, ProxyError } from './state.mjs
 import { assertM365Supported, loginMicrosoft } from './auth.mjs';
 import { createProviders } from './providers.mjs';
 import { startGateway } from './server.mjs';
-import { configureCodex, configureClaude, exportClaude, installService } from './clients.mjs';
+import {
+  configureCodex,
+  configureClaude,
+  exportClaude,
+  installService,
+  syncClientModelCatalogs,
+} from './clients.mjs';
+import { notifyClientRestartRequired, restartClientApp } from './clientApps.mjs';
 import { PROVIDER_IDS, providerDefinition } from './providerRegistry.mjs';
 
 const { values, positionals } = parseArgs({
@@ -80,6 +87,52 @@ GitHub authentication: existing gh keychain login; injected tokens are ignored.`
     const gateway = await startGateway({
       key: state.key, providers, audit, port, directory: state.directory,
     });
+    const fetchLocalCatalog = async (targetProvider, targetAccount) => {
+      const path = targetProvider === 'unified'
+        ? '/v1/models'
+        : targetAccount
+          ? targetProvider === 'github'
+            ? `/github/accounts/${encodeURIComponent(targetAccount)}/v1/models`
+            : `/providers/${targetProvider}/accounts/${encodeURIComponent(targetAccount)}/v1/models`
+          : ['github', 'm365'].includes(targetProvider)
+            ? `/${targetProvider}/v1/models`
+            : `/providers/${targetProvider}/v1/models`;
+      const response = await fetch(`${gateway.url}${path}`, {
+        headers: { Authorization: `Bearer ${state.key}`, 'X-Rockfox-Source': 'admin' },
+        signal: AbortSignal.timeout(30_000),
+      });
+      if (!response.ok) return [];
+      const payload = await response.json();
+      return Array.isArray(payload?.data) ? payload.data : [];
+    };
+    let syncQueue = Promise.resolve();
+    providers.setCatalogChangeListener(({ changedKeys }) => {
+      syncQueue = syncQueue.then(async () => {
+        const result = await syncClientModelCatalogs({
+          url: gateway.url,
+          changedKeys,
+          getCatalog: fetchLocalCatalog,
+        });
+        if (result.updatedClients.length) {
+          await audit({
+            action: 'client-sync',
+            outcome: 'success',
+            phase: 'complete',
+            status: 200,
+            requestSource: 'admin',
+            clients: result.updatedClients,
+            restartRequired: result.restartRequired,
+          });
+          const restartTargets = result.results
+            .filter(item => item.updated && item.restartRequired)
+            .map(item => item.client);
+          if (restartTargets.length) {
+            void notifyClientRestartRequired(restartTargets).catch(() => {});
+          }
+        }
+      }).catch(() => {});
+    });
+    providers.startCatalogRefresh?.();
     console.log(`Copilot gateway listening on ${gateway.url}`);
     console.log(`Admin console: ${gateway.url}/admin`);
     let stopping = false;
@@ -144,17 +197,23 @@ GitHub authentication: existing gh keychain login; injected tokens are ignored.`
     if (!text?.trim()) throw new ProxyError('SMOKE_NO_TEXT');
     console.log(JSON.stringify({ outcome: 'success', provider, model: values.model, wire }));
   } else if (command === 'configure-codex') {
-    if (!values.model) throw new ProxyError('MODEL_REQUIRED', 400);
     const catalog = await client(`${base}/v1/models`);
-    const model = catalog.data.find(item => item.id === values.model);
-    if (!model || !model.supported_endpoints?.includes('/responses')) {
-      throw new ProxyError('LIVE_RESPONSES_MODEL_REQUIRED', 400);
+    const responsesModels = catalog.data.filter(item =>
+      (!item.isDefaultAlias || provider !== 'unified')
+      && item.supported_endpoints?.includes('/responses'));
+    const chosen = values.model
+      ? catalog.data.find(item => item.id === values.model && item.supported_endpoints?.includes('/responses'))
+      : responsesModels[0];
+    if (!chosen) {
+      throw new ProxyError(values.model ? 'LIVE_RESPONSES_MODEL_REQUIRED' : 'MODEL_REQUIRED', 400);
     }
-    console.log(JSON.stringify(await configureCodex({
-      ...state, url, provider, model: values.model,
+    const codexResult = await configureCodex({
+      ...state, url, provider, model: chosen.id, catalog: catalog.data,
       githubAccount: provider === 'github' ? values.account : undefined,
       providerAccount: provider !== 'github' ? values.account : undefined,
-    })));
+    });
+    const restart = await restartClientApp('codex');
+    console.log(JSON.stringify({ ...codexResult, restarted: Boolean(restart.restarted) }));
   } else if (command === 'export-claude') {
     if (provider === 'm365') assertM365Supported();
     console.log(JSON.stringify(await exportClaude({
@@ -164,11 +223,13 @@ GitHub authentication: existing gh keychain login; injected tokens are ignored.`
     })));
   } else if (command === 'configure-claude') {
     if (provider === 'm365') assertM365Supported();
-    console.log(JSON.stringify(await configureClaude({
+    const claudeResult = await configureClaude({
       ...state, url, provider,
       githubAccount: provider === 'github' ? values.account : undefined,
       providerAccount: provider !== 'github' ? values.account : undefined,
-    })));
+    });
+    const restart = await restartClientApp('claude');
+    console.log(JSON.stringify({ ...claudeResult, restarted: Boolean(restart.restarted) }));
   } else if (command === 'install-service') {
     console.log(JSON.stringify(await installService({ ...state, port })));
   } else throw new ProxyError('UNKNOWN_COMMAND', 400);
