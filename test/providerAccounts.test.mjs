@@ -552,3 +552,34 @@ test('refreshCatalog exposes transient 503 failure with stale cache, triggers ch
     { code: 'COPILOT_FEATURE_NOT_AUTHORIZED' },
   );
 });
+
+test('provider account manager falls back cleanly when older gh CLI rejects --no-refresh', async t => {
+  const path = await directory(t);
+  const invocations = [];
+  const providers = createProviders(path, {
+    platform: 'darwin',
+    run: async (_cmd, args) => {
+      invocations.push([...args]);
+      if (args.includes('--no-refresh')) {
+        const err = new Error('Command failed: unknown flag: --no-refresh');
+        err.stderr = 'unknown flag: --no-refresh';
+        throw err;
+      }
+      const hostname = args[args.indexOf('--hostname') + 1];
+      return githubStatus({
+        [hostname]: hostname === 'github.com' ? [{ login: 'alice' }] : [],
+      });
+    },
+    classifyGithubAccount: async () => 'github-personal',
+    githubTokenProvider: async () => 'secret-token',
+  });
+  t.after(() => providers.close());
+
+  const personal = await providers.providerAccountList('github-personal', new AbortController().signal, true);
+  assert.deepEqual(personal.accounts.map(a => a.login), ['alice']);
+  assert.equal(invocations.filter(args => args.includes('--no-refresh')).length, 1);
+
+  // Subsequent host queries remember supportsNoRefresh = false and skip the failing flag.
+  await providers.providerAccountList('msft-ghe', new AbortController().signal, true);
+  assert.equal(invocations.filter(args => args.includes('--no-refresh')).length, 1);
+});

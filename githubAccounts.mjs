@@ -166,24 +166,37 @@ export function createProviderAccountManager(directory, options = {}) {
     return operation;
   };
 
+  let supportsNoRefresh = true;
+
   const listHost = async (hostname, signal, force = false) => {
     const current = hostCache.get(hostname);
     if (!force && current && Date.now() - current.cachedAt < 60_000) return current;
     let status;
     let code = null;
-    try {
-      const { stdout } = await run('gh', [
-        'auth', 'status',
-        '--hostname', hostname,
-        '--json', 'hosts',
-        '--no-refresh',
-      ], {
+    const execHostStatus = useNoRefresh => {
+      const args = ['auth', 'status', '--hostname', hostname, '--json', 'hosts'];
+      if (useNoRefresh) args.push('--no-refresh');
+      return run('gh', args, {
         env: githubEnvironment(),
         signal,
         timeout: 15_000,
         maxBuffer: 256 * 1024,
       });
-      try { status = parseGithubAccounts(JSON.parse(String(stdout)), hostname, false); }
+    };
+    try {
+      let output;
+      try {
+        output = await execHostStatus(supportsNoRefresh);
+      } catch (error) {
+        const msg = `${error?.stderr || ''}\n${error?.message || ''}`;
+        if (supportsNoRefresh && /unknown flag:\s*--no-refresh/i.test(msg)) {
+          supportsNoRefresh = false;
+          output = await execHostStatus(false);
+        } else {
+          throw error;
+        }
+      }
+      try { status = parseGithubAccounts(JSON.parse(String(output.stdout)), hostname, false); }
       catch (error) {
         if (!(error instanceof ProxyError)) throw error;
         throw error;
