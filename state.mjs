@@ -36,9 +36,19 @@ export async function initialize(directory = stateDirectory()) {
     if (error.code !== 'EEXIST') throw error;
   }
   await chmod(keyPath, 0o600);
-  const key = (await readFile(keyPath, 'utf8')).trim();
+  return { directory, key: await readGatewayKey(directory) };
+}
+
+export async function readGatewayKey(directory = stateDirectory()) {
+  let key;
+  try {
+    key = (await readFile(join(directory, 'proxy.key'), 'utf8')).trim();
+  } catch (error) {
+    if (error.code !== 'ENOENT' && error.code !== 'EACCES') throw error;
+    throw new ProxyError('GATEWAY_KEY_UNAVAILABLE', 503, 'Use the same state directory as the running gateway.');
+  }
   if (!/^[A-Za-z0-9_-]{43}$/.test(key)) throw new ProxyError('INVALID_LOCAL_KEY', 500);
-  return { directory, key };
+  return key;
 }
 
 function providerAccountState(value) {

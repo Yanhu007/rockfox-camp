@@ -48,7 +48,9 @@ import {
   logAccount,
 } from './modules/diagnostics.js';
 import {
-  clientDescription,
+  antigravityGuide,
+  clientEntries,
+  renderClientRows,
   clientStatus,
   renderBackupListBody,
   renderClientPreviewParts,
@@ -941,27 +943,8 @@ async function refreshAllProviders() {
 }
 
 function renderClients() {
-  const { clients, gateway } = store.snapshot;
+  const { gateway } = store.snapshot;
   const base = `${gateway.url}/v1`;
-  const rows = clients.map(client => {
-    const logo = client.id === 'codex' ? 'CX' : client.id === 'claude' ? 'C' : '</>';
-    const logoClass = client.id === 'claude' ? 'claude' : client.id === 'vscode' ? 'vscode' : '';
-    const guide = client.id === 'vscode';
-    const label = guide ? '配置指引' : client.status === 'not_configured' ? '开始配置' : '新增配置';
-    return `<section class="client-quick-row">
-        <span class="client-logo ${logoClass}">${logo === '</>' ? icon('code') : logo}</span>
-        <div class="client-config-title">
-          <h2>${esc(client.name)}</h2>
-          <p>${esc(clientDescription(client))}</p>
-        </div>
-        <span class="client-state" data-state="${esc(client.status)}">${clientStatus(client)}</span>
-        <div class="client-quick-actions">
-          <button class="button small secondary" data-action="client-details" data-client="${esc(client.id)}">详情</button>
-          ${guide ? '' : `<button class="button small secondary" data-action="open-client-backups" data-client="${esc(client.id)}">备份恢复</button>`}
-          <button class="button small" data-action="${guide ? 'client-guide' : 'configure-client'}" data-client="${esc(client.id)}">${label}</button>
-        </div>
-    </section>`;
-  }).join('');
   return `${pageHeader({ ...VIEW_META.clients, eyebrow: '本机网关', subtitle: '在支持自定义 API 地址的本机应用中手动接入，或使用下方快捷配置。' })}
     <section class="client-api">
       <h2>通用 API 接入</h2>
@@ -980,10 +963,10 @@ function renderClients() {
     </section>
     <section class="client-workspace">
       <header class="client-workspace-head">
-        <div><h2>快捷配置</h2><p>仅检查本机配置文件，不代表客户端已发送请求。请在客户端发起对话验证。</p></div>
+        <div><h2>快捷配置</h2><p>状态仅表示本机配置。实际调用请在「请求诊断」中查看。</p></div>
         <span class="client-workspace-note">写入前备份 · 写入后验证</span>
       </header>
-      ${rows}
+      ${renderClientRows(clientEntries(store.snapshot))}
     </section>`;
 }
 
@@ -1339,6 +1322,7 @@ function securityItem(iconName, title, text) {
 
 function openDrawer({ eyebrow = '操作', title, body, footer = '' }) {
   if (elements.drawerLayer.hidden) drawerReturnFocus = document.activeElement;
+  elements.drawerBody.onchange = null;
   elements.drawerEyebrow.textContent = eyebrow;
   elements.drawerTitle.textContent = title;
   elements.drawerBody.innerHTML = body;
@@ -1533,6 +1517,7 @@ async function copyGithubLoginCode() {
 
 function closeDrawer() {
   store.drawerSeq++;
+  elements.drawerBody.onchange = null;
   const activeLogin = store.loginSession;
   clearTimeout(activeLogin?.timer);
   store.loginSession = null;
@@ -1680,9 +1665,10 @@ function testStep(title, description, stateName) {
 }
 
 async function openClientDrawer(clientId, configure = false, targetOptions = {}) {
-  const client = store.snapshot.clients.find(item => item.id === clientId);
+  const client = clientEntries(store.snapshot).find(item => item.id === clientId);
   if (!client) return;
   if (!configure) return openClientDetails(client);
+  if (client.sessionClient) return openAntigravityGuide(client.sessionClient);
   if (clientId === 'vscode') {
     return openVSCodeGuide({ apiType: 'responses', endpoint: `${store.snapshot.gateway.url}/v1/responses` });
   }
@@ -1902,6 +1888,7 @@ async function restartClientFromDrawer(clientId) {
 function openClientDetails(client) {
   const rows = [
     ['配置状态', clientStatus(client)],
+    ['接入方式', client.sessionClient && 'Enterprise Gateway · Gemini · Chat Completions'],
     ['读取提示', ERROR_LABELS[client.error] || client.error],
     ['供应商', client.provider && providerName(client.provider)],
     ['账户', client.providerAccount],
@@ -1920,6 +1907,91 @@ function openClientDetails(client) {
       </section>`,
     footer: `<button class="button" data-action="close-drawer">完成</button>`,
   });
+}
+
+function openAntigravityGuide(client) {
+  const { saved, error } = store.snapshot.antigravity.find(item => item.client === client);
+  const targets = availableProviders().flatMap(provider => (provider.accounts || []).map(account => {
+    const id = accountValue(account);
+    return { key: `${provider.id}:${id}`, provider: provider.id, account: id,
+      label: `${provider.name} · ${account.label && account.label !== id ? `${account.label} (${id})` : id}` };
+  })).filter(item => item.provider !== 'github' && /^[a-z0-9-]+$/.test(item.provider)
+    && /^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(item.account));
+  const unified = { key: 'unified', provider: 'unified', account: null, label: '统一 Gateway · 所有账户 / Provider' };
+  targets.unshift(unified);
+  const target = saved ? targets.find(item => item.provider === saved.provider && item.account === saved.account) : unified;
+  const state = { targets, client, gateway: store.snapshot.gateway,
+    error: error ? errorMessage({ code: error }) : saved && !target ? '原账户已不可用，请重新选择。' : null };
+  openDrawer({ eyebrow: `Google Antigravity ${client === 'app' ? 'App' : 'CLI'}`, title: '配置 Gemini 主模型', body: '' });
+  const body = elements.drawerBody;
+  const render = () => {
+    const parts = antigravityGuide(state);
+    body.innerHTML = parts.body;
+    elements.drawerFooter.innerHTML = parts.footer;
+    if (parts.footer) {
+      const save = document.querySelector('#antigravitySave');
+      if (save) save.onclick = () => submit(false);
+      document.querySelector('#antigravityLaunch').onclick = () => submit(true);
+    }
+  };
+  const submit = async launch => {
+    const choice = state.plan.choices.find(item => item.model === state.model);
+    if (state.saving || !choice || (launch && state.plan.issue)) return;
+    const seq = ++store.drawerSeq;
+    state.saving = true;
+    render();
+    try {
+      const result = await post('/admin/api/antigravity/configure', {
+        client, provider: state.target.provider, account: state.target.account, model: choice.model,
+        revision: choice.revision, confirm: true, launch, restart: launch && state.plan.running,
+      });
+      if (seq !== store.drawerSeq) return;
+      const messages = {
+        saved: '已保存配置，未启动客户端。',
+        started: 'App 已启动，请在新会话中验证 Gemini 回复。',
+        restarted: 'App 已重启，请在新会话中验证 Gemini 回复。',
+        terminal: '已请求在新终端启动 agy，请在终端确认运行状态。',
+      };
+      closeDrawer();
+      if (result.outcome === 'launch_failed') {
+        showToast('已保存，启动失败', errorMessage({ code: result.code }), true);
+      } else {
+        showToast('Google Antigravity', messages[result.outcome]);
+      }
+      await loadState({ silent: true });
+    } catch (error) {
+      if (seq !== store.drawerSeq) return;
+      Object.assign(state, { saving: false, error: errorMessage(error), plan: null });
+      render();
+    }
+  };
+  const preview = async (target, model) => {
+    const seq = ++store.drawerSeq;
+    Object.assign(state, { target, model, loading: Boolean(target), error: null, plan: null });
+    render();
+    if (!target) return;
+    try {
+      const plan = await post('/admin/api/antigravity/preview', { client, provider: target.provider, account: target.account });
+      if (seq !== store.drawerSeq) return;
+      state.plan = plan;
+    } catch (error) {
+      if (seq !== store.drawerSeq) return;
+      state.error = errorMessage(error);
+    }
+    state.loading = false;
+    render();
+  };
+  body.onchange = event => {
+    if (event.target.id === 'antigravityModel') {
+      state.model = event.target.value || null;
+      render();
+      document.querySelector('#antigravityModel')?.focus();
+    } else if (event.target.id === 'antigravityTarget') {
+      preview(targets.find(item => item.key === event.target.value), null);
+    }
+  };
+  if (target && !error) preview(target, saved?.model ?? null);
+  else render();
 }
 
 function openVSCodeGuide(client) {
@@ -2075,10 +2147,12 @@ async function openModelCompareDrawer(leftKeyArg = '', rightKeyArg = '') {
 }
 
 async function openClientBackupsDrawer(clientId) {
+  const client = clientEntries(store.snapshot).find(item => item.id === clientId);
+  if (!client) return;
   store.restorePreview = null;
   const seq = ++store.drawerSeq;
   openDrawer({
-    eyebrow: clientId === 'codex' ? 'ChatGPT / Codex' : 'Claude Desktop',
+    eyebrow: client.name,
     title: '受管配置备份恢复',
     body: '<div class="loading-shell"><div class="skeleton skeleton-card"></div></div>',
     footer: '<button class="button" data-action="close-drawer">关闭</button>',

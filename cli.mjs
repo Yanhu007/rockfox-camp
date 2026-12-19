@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 import { parseArgs } from 'node:util';
-import { initialize, stateDirectory, createAudit, ProxyError } from './state.mjs';
+import { initialize, readGatewayKey, stateDirectory, createAudit, ProxyError } from './state.mjs';
 import { assertM365Supported, loginMicrosoft } from './auth.mjs';
 import { createProviders } from './providers.mjs';
 import { startGateway } from './server.mjs';
 import {
+  antigravitySelection,
   configureCodex,
   configureClaude,
   exportClaude,
@@ -16,16 +17,19 @@ import { notifyClientRestartRequired, restartClientApp } from './clientApps.mjs'
 import { createCatalogSyncCoordinator } from './clientSync.mjs';
 import { supportsClaudeMessages, supportsCodexResponses } from './capabilities.mjs';
 import { PROVIDER_IDS, providerDefinition } from './providerRegistry.mjs';
+import { launchAntigravity } from './antigravity.mjs';
 
+const separator = process.argv[2] === 'antigravity' ? process.argv.indexOf('--', 2) : -1;
 const { values, positionals } = parseArgs({
+  args: process.argv.slice(2, separator < 0 ? undefined : separator),
   allowPositionals: true,
-  options: { port: { type: 'string', default: '18189' },
-    provider: { type: 'string', default: 'github' }, model: { type: 'string' },
+  options: { client: { type: 'string' }, port: { type: 'string', default: '18189' },
+    provider: { type: 'string' }, model: { type: 'string' },
     wire: { type: 'string', default: 'responses' }, account: { type: 'string' } },
 });
 const command = positionals[0] || 'help';
 const port = Number(values.port);
-const provider = values.provider;
+const provider = values.provider ?? (command === 'antigravity' ? 'unified' : 'github');
 
 async function main() {
   if (command === 'help') {
@@ -38,6 +42,7 @@ Commands:
   serve                Run the loopback-only gateway
   models               Query the selected provider through the gateway
   smoke                Run a small nonstreaming request (--model required)
+  antigravity          Launch Gemini via unified Gateway by default; --provider ID --account ACCOUNT to scope
   configure-codex      Back up Codex config and add/select a local provider
   configure-claude     Add/select a separate local Claude third-party profile
   export-claude        Write a private Claude Desktop gateway configuration
@@ -45,8 +50,9 @@ Commands:
 
 Options:
   --port 18189         Local port
+  --client app|cli     Antigravity App (macOS) or agy (pass agy arguments after --)
   --provider github    ${PROVIDER_IDS.join(', ')}, github legacy alias, or unified
-  --model MODEL        Exact live model ID for smoke/configure-codex
+  --model MODEL        Exact live model ID for smoke/configure-codex; optional Gemini pin for antigravity
   --wire responses     responses, messages, or chat (smoke)
   --account ACCOUNT    Exact Provider account login or local M365 binding ID
 
@@ -59,9 +65,17 @@ GitHub authentication: existing gh keychain login; injected tokens are ignored.`
   if (!['github', 'unified', ...PROVIDER_IDS].includes(provider)) {
     throw new ProxyError('INVALID_PROVIDER', 400);
   }
+  const url = `http://127.0.0.1:${port}`;
+  if (command === 'antigravity') {
+    antigravitySelection({ provider, account: values.account, model: values.model ?? null });
+    if (positionals.length !== 1) throw new ProxyError('UNEXPECTED_ARGUMENT', 400, 'Pass agy options after --.');
+    const key = await readGatewayKey();
+    return launchAntigravity({ url, key, provider, account: values.account, model: values.model,
+      expectedSnapshot: process.env.ROCKFOX_AGY_SNAPSHOT },
+      values.client, separator < 0 ? [] : process.argv.slice(separator + 1));
+  }
   const state = await initialize();
   const audit = await createAudit(state.directory);
-  const url = `http://127.0.0.1:${port}`;
   const base = provider === 'unified'
     ? ''
     : values.account

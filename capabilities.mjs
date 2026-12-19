@@ -25,7 +25,7 @@ export function classifyModelCategory(model) {
   const type = typeof model?.capabilities?.type === 'string'
     ? model.capabilities.type.toLowerCase()
     : '';
-  if (endpoints.some(ep => ['/responses', '/v1/messages', '/chat/completions'].includes(ep))) {
+  if (endpoints.some(ep => ['/responses', '/v1/messages', '/chat/completions', '/v1/chat/completions'].includes(ep))) {
     return 'chat';
   }
   if (type === 'embeddings' || endpoints.some(ep => ep === '/embeddings' || ep === '/v1/embeddings')) {
@@ -43,7 +43,7 @@ export function classifyModelCategory(model) {
 export function endpointLabel(endpoint) {
   if (endpoint === '/responses') return 'Responses';
   if (endpoint === '/v1/messages') return 'Messages';
-  if (endpoint === '/chat/completions') return 'Chat';
+  if (endpoint === '/chat/completions' || endpoint === '/v1/chat/completions') return 'Chat';
   if (endpoint === '/embeddings' || endpoint === '/v1/embeddings') return 'Embeddings';
   if (endpoint === 'ws:/responses') return 'WS Responses';
   if (endpoint.includes('count_tokens')) return '计数';
@@ -57,7 +57,7 @@ export function endpointLabel(endpoint) {
 export function wireForEndpoint(endpoint) {
   if (endpoint === '/responses') return 'responses';
   if (endpoint === '/v1/messages') return 'messages';
-  if (endpoint === '/chat/completions') return 'chat';
+  if (endpoint === '/chat/completions' || endpoint === '/v1/chat/completions') return 'chat';
   if (endpoint === '/embeddings' || endpoint === '/v1/embeddings') return 'embeddings';
   if (endpoint === '/v1/images/generations') return 'images';
   if (endpoint === '/v1/decisions') return 'decisions';
@@ -80,6 +80,27 @@ export function supportsWire(model, wire) {
 
 export function supportsCodexResponses(model) {
   return supportsWire(model, 'responses');
+}
+
+export function isAntigravityModelId(id) {
+  return typeof id === 'string' && /^gemini-[a-z0-9][a-z0-9._-]{0,100}$/i.test(id);
+}
+
+export function supportsAntigravity(model, unified = false) {
+  const id = unified ? model?.catalogModelId : model?.id;
+  return isAntigravityModelId(id)
+    && (unified
+      ? model.id === `${model.provider}/${model.providerAccount}/${id}` && model.id.length <= 200
+        && /^[a-z0-9-]+$/.test(model.provider) && /^[a-z0-9][a-z0-9_.-]{0,99}$/i.test(model.providerAccount)
+        && Boolean(model.provider && model.providerAccount)
+      : model.catalogModelId == null || model.catalogModelId === id)
+    && model.isDefaultAlias !== true && model.model_picker_enabled !== false
+    && (model.policy?.state == null || model.policy.state === 'enabled')
+    && (!model.category || model.category === 'chat')
+    && (!model.capabilities?.type || model.capabilities.type === 'chat')
+    && model.capabilities?.supports?.streaming !== false
+    && model.capabilities?.supports?.tool_calls !== false
+    && supportsWire(model, 'chat');
 }
 
 export function supportsClaudeMessages(model) {

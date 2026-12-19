@@ -6,7 +6,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import { writePrivate, ProxyError } from './state.mjs';
 import { validateGithubAccount } from './githubAccounts.mjs';
-import { supportsCodexResponses, supportsWire, wireForEndpoint } from './capabilities.mjs';
+import { isAntigravityModelId, supportsCodexResponses, supportsWire, wireForEndpoint } from './capabilities.mjs';
 import { isProviderId, validateProviderAccount } from './providerRegistry.mjs';
 import {
   catalogPageError,
@@ -17,7 +17,7 @@ import {
 
 export { normalizeCatalogForSync };
 
-async function backup(path) {
+export async function backup(path) {
   for (let stamp = Date.now(); ; stamp++) {
     const target = `${path}.backup-${stamp}`;
     try {
@@ -40,7 +40,7 @@ function selectedAccount(provider, providerAccount, githubAccount) {
   throw new ProxyError('INVALID_PROVIDER', 400);
 }
 
-function scopedBase(url, provider, account, suffix = '/v1') {
+export function scopedBase(url, provider, account, suffix = '/v1') {
   if (provider === 'unified') return `${url}${suffix === '/v1' ? '/v1' : ''}`;
   if (account) {
     if (provider === 'github') {
@@ -379,7 +379,39 @@ async function claudeRestorePlan(current, saved, dir) {
     diffPreview: JSON.stringify({ appliedId: target }, null, 2) };
 }
 
-function managedTargetForRestore(client, home, platform, env) {
+export function antigravitySelection({ provider, account = null, model }) {
+  let raw = model;
+  if (provider === 'unified') {
+    if (account !== null) throw new ProxyError('AMBIGUOUS_PROVIDER_ACCOUNT', 400);
+    if (model !== null) {
+      const parts = typeof model === 'string' ? model.split('/') : [];
+      if (parts.length !== 3 || model.length > 200 || !isProviderId(parts[0])) {
+        throw new ProxyError('ANTIGRAVITY_GEMINI_MODEL_REQUIRED', 409);
+      }
+      validateProviderAccount(parts[0], parts[1]);
+      raw = parts[2];
+    }
+  } else {
+    if (!isProviderId(provider)) throw new ProxyError('INVALID_PROVIDER', 400);
+    validateProviderAccount(provider, account);
+  }
+  if (raw !== null && !isAntigravityModelId(raw)) {
+    throw new ProxyError('ANTIGRAVITY_GEMINI_MODEL_REQUIRED', 409);
+  }
+  return { provider, account, model };
+}
+
+function managedTargetForRestore(client, home, platform, env, directory) {
+  if (client === 'antigravity-app' || client === 'antigravity-cli') {
+    if (!directory) throw new ProxyError('ADMIN_STATE_DIRECTORY_REQUIRED', 503);
+    const name = `${client}.json`;
+    return {
+      dir: directory,
+      targetPath: join(directory, name),
+      prefix: `${name}.backup-`,
+      pattern: new RegExp(`^${client}\\.json\\.(?:bak|backup-\\d+)$`),
+    };
+  }
   if (client === 'codex') {
     const dir = join(home, '.codex');
     return {
@@ -402,9 +434,9 @@ function managedTargetForRestore(client, home, platform, env) {
 }
 
 export async function listClientBackups({
-  client, home = homedir(), platform = process.platform, env = process.env,
+  client, home = homedir(), platform = process.platform, env = process.env, directory,
 }) {
-  const spec = managedTargetForRestore(client, home, platform, env);
+  const spec = managedTargetForRestore(client, home, platform, env, directory);
   let names = [];
   try {
     names = await readdir(spec.dir);
@@ -437,9 +469,9 @@ export async function listClientBackups({
 }
 
 async function restorePlan({
-  client, backupId, home = homedir(), platform = process.platform, env = process.env,
+  client, backupId, home = homedir(), platform = process.platform, env = process.env, directory,
 }) {
-  const spec = managedTargetForRestore(client, home, platform, env);
+  const spec = managedTargetForRestore(client, home, platform, env, directory);
   if (typeof backupId !== 'string' || !spec.pattern.test(backupId)) {
     throw new ProxyError('INVALID_BACKUP_ID', 400);
   }
@@ -458,6 +490,20 @@ async function restorePlan({
     currentHash = createHash('sha256').update(current).digest('hex').slice(0, 16);
   } catch (error) { if (error.code !== 'ENOENT') throw error; }
   const backupHash = createHash('sha256').update(backupContent).digest('hex').slice(0, 16);
+  if (client.startsWith('antigravity-')) {
+    let target;
+    try {
+      target = antigravitySelection(JSON.parse(backupContent));
+    } catch {
+      throw new ProxyError('UNSUPPORTED_RESTORE_FORMAT', 409);
+    }
+    return {
+      client, backupId, targetRawPath: spec.targetPath, currentHash, backupHash,
+      content: JSON.stringify(target),
+      diffPreview: JSON.stringify(target, null, 2),
+      note: '仅恢复 Rockfox 保存的供应商、账户和 Gemini 选择，不重启客户端。下次启动时将重新检查模型目录。',
+    };
+  }
   const plan = client === 'codex' ? codexRestorePlan(current, backupContent)
     : await claudeRestorePlan(current, backupContent, spec.dir);
   return {
@@ -478,11 +524,11 @@ export async function previewClientRestore(options) {
 }
 
 export async function restoreClientBackup({
-  client, backupId, expectedCurrentHash, expectedBackupHash, home = homedir(), platform = process.platform, env = process.env,
+  client, backupId, expectedCurrentHash, expectedBackupHash, home = homedir(), platform = process.platform, env = process.env, directory,
 }) {
-  const spec = managedTargetForRestore(client, home, platform, env);
+  const spec = managedTargetForRestore(client, home, platform, env, directory);
   if (!expectedCurrentHash || !expectedBackupHash) throw new ProxyError('RESTORE_PREVIEW_REQUIRED', 409);
-  const plan = await restorePlan({ client, backupId, home, platform, env });
+  const plan = await restorePlan({ client, backupId, home, platform, env, directory });
   if (plan.currentHash !== expectedCurrentHash || plan.backupHash !== expectedBackupHash) {
     throw new ProxyError('CONFIG_FILE_CHANGED_SINCE_PREVIEW', 409);
   }

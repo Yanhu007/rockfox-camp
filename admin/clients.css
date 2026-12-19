@@ -63,15 +63,31 @@
   gap: 8px;
 }
 
+.client-logo.antigravity-app { background: #285fbe; }
+.client-quick-row .client-config-title { overflow-wrap: anywhere; }
+
 .client-state {
   color: var(--muted);
   font-size: 12px;
 }
 
 .client-state[data-state="configured"] { color: var(--success); }
+.client-state[data-state="not_configured"],
 .client-state[data-state="different_url"],
 .client-state[data-state="inactive"] { color: var(--amber); }
 .client-state[data-state="error"] { color: var(--red); }
+
+@media (min-width: 941px) {
+  .client-workspace {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto max-content;
+    column-gap: 14px;
+  }
+  .client-workspace-head,
+  .client-quick-row { grid-column: 1 / -1; }
+  .client-quick-row { grid-template-columns: subgrid; }
+  .client-quick-actions .button:last-child { margin-left: auto; }
+}
 
 @media (max-width: 940px) {
   .client-quick-row { grid-template-columns: auto 1fr; gap: 8px 12px; }

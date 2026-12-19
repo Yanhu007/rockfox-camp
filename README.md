@@ -1,8 +1,9 @@
 # Rockfox MS LLM Gateway
 
 A standalone local Node.js gateway for GitHub Copilot and Microsoft 365 Copilot.
-It exposes native OpenAI and Anthropic inference APIs for Codex, Claude Desktop
-and VS Code Copilot. No desktop application's source, build system, profile
+It exposes native OpenAI and Anthropic inference APIs for Codex, Claude Desktop,
+VS Code Copilot and [Google Antigravity](#google-antigravity-app-and-cli) (Gemini only).
+No desktop application's source, build system, profile
 storage, Git history or runtime installation is included or required.
 
 The repository owns every gateway module and its Microsoft authentication worker.
@@ -634,6 +635,53 @@ BYOK setting as appropriate. Alternatively restore the exact pre-change private
 backups after closing the editor; that also rolls back later unrelated edits.
 Do not remove existing built-in or remote Copilot groups. The gateway, Codex
 and Claude Desktop configurations are independent and continue to work.
+
+## Google Antigravity App and CLI
+
+The launcher uses the [Enterprise Gateway environment](https://docs.cloud.google.com/gemini/enterprise/docs/ai-developer-tools/connect-enterprise-gateway)
+with the `openai` wire protocol. It targets Gemini models on existing Rockfox
+accounts, not a new Google provider, an MCP tool or an AI Studio key. Access and
+billing follow that provider, not Google's reference Vertex AI deployment.
+
+With Rockfox running, open **客户端接入** and choose **Google Antigravity App**
+or **Google Antigravity CLI**. New configurations default to **统一 Gateway**.
+Choose a full `provider/account/gemini-id` to pin a model, or leave all eligible
+instances available. Default aliases are excluded. For one account, select the
+provider/account and use raw model IDs. Saved routes are not switched automatically.
+**仅保存** saves that client's selection in Rockfox only.
+**保存并启动** starts the App or opens an independent `agy` terminal. If the App
+is already running, save your work before confirming **保存并重启 App**. Rockfox
+requests a normal quit and never force-kills the App. For subsequent launches,
+open **配置** and choose **启动 App**, **重启 App** or **新建会话**. Opening the
+drawer only checks the saved selection against the current catalog.
+
+Alternatively, expand **手动启动命令** and run the command from the Rockfox
+installation directory with the same state directory and port:
+
+```sh
+node cli.mjs antigravity --client app
+node cli.mjs antigravity --client cli --model github-personal/ACCOUNT/GEMINI_ID -- --no-server
+node cli.mjs antigravity --client app --provider github-personal --account ACCOUNT
+node cli.mjs antigravity --client cli --provider github-personal --account ACCOUNT --model GEMINI_ID -- --no-server
+```
+
+Replace `ACCOUNT` and `GEMINI_ID` with the login and the original model ID.
+Pass `agy` arguments after `--`. The launcher needs OpenSSL and either the
+signed macOS `/Applications/Antigravity.app` (2.15.0+) or `agy` (1.2.15+,
+macOS arm64 or Linux x64) on PATH or in `~/.local/bin`. Google sign-in and
+gateway mode are mutually exclusive. Fully quit the App before manual launch.
+Do not override managed settings. Rockfox does not sign you out. CLI quick
+launch requires a graphical session, Terminal on macOS or `x-terminal-emulator`
+on Linux, and an `agy` version supporting `--no-server`.
+
+Keep Rockfox running and any launcher terminal open. A per-process HTTPS listener on `127.0.0.1` provides
+`GET /v1/models` and `POST /v1/chat/completions`. The model menu is fixed at
+launch (pin one with `--model` if more than 32 qualify); requests recheck the
+account catalog and fail closed on stale or unavailable models. Relaunch to
+add new models or renew the seven-day certificate. Normal client exit closes
+the listener. Starting the client normally does not inherit this session.
+Verify **Enterprise Gateway** in the client, select Gemini, start a new
+conversation and match the answer to a successful Chat request in **请求诊断**.
 
 ## Standalone distribution and login startup
 

@@ -1,6 +1,7 @@
 import {
   codeBlock,
   emptyState,
+  errorMessage,
   esc,
   formatBytes,
   formatTime,
@@ -8,22 +9,103 @@ import {
   logDetailRow,
 } from './format.js';
 
-export function clientDescription(client) {
+export function clientEntries({ clients, antigravity, storage }) {
+  return [...clients, ...antigravity.map(({ client, saved, error }) => ({
+    id: `antigravity-${client}`,
+    name: `Google Antigravity ${client === 'app' ? 'App' : 'CLI'}`,
+    sessionClient: client,
+    actions: ['configure', 'preview'],
+    status: error ? 'error' : saved ? 'configured' : 'not_configured',
+    error,
+    provider: saved?.provider,
+    providerAccount: saved?.account,
+    model: saved && (saved.model || '全部兼容的 Gemini'),
+    path: `${storage.stateDirectory}/antigravity-${client}.json`,
+  }))];
+}
+
+export function renderClientRows(entries) {
+  return entries.map(client => {
+    const id = esc(client.id);
+    const guide = client.actions.includes('guide');
+    const logo = { codex: 'CX', claude: 'C', 'antigravity-app': 'AG' }[client.id] || icon('code');
+    return `<section class="client-quick-row">
+      <span class="client-logo ${id}">${logo}</span>
+      <div class="client-config-title"><h2>${esc(client.name)}</h2>
+        <p>${esc(clientDescription(client))}</p></div>
+      <span class="client-state" data-state="${esc(client.status)}">${clientStatus(client)}</span>
+      <div class="client-quick-actions">
+        <button class="button small secondary" data-action="client-details" data-client="${id}">详情</button>
+        ${guide ? '' : `<button class="button small secondary" data-action="open-client-backups" data-client="${id}">备份恢复</button>`}
+        <button class="button small" data-action="${guide ? 'client-guide' : 'configure-client'}" data-client="${id}">${guide ? '配置指引' : '配置'}</button>
+      </div>
+    </section>`;
+  }).join('');
+}
+
+export function antigravityGuide({ targets, target, plan, loading, error, gateway, model, client, saving }) {
+  const app = client === 'app';
+  const options = targets.map(item => `<option value="${esc(item.key)}" ${item === target ? 'selected' : ''}>${esc(item.label)}</option>`).join('');
+  const intro = `<div class="callout">${icon('info')}<span>仅在 Rockfox 保存路由和 Gemini 选择，不修改 Google 登录或系统证书。网关模式与 Google 登录互斥。</span></div>
+    <label class="field"><span class="field-label">路由目标</span>
+      <select id="antigravityTarget" ${saving ? 'disabled' : ''}>${target ? '' : '<option value="" disabled selected>请重新选择路由目标</option>'}${options}</select>
+      <span class="field-note">${target?.provider === 'unified' ? '按供应商 / 账户 / 模型 ID 区分同名模型。也可指定单个账户。' : '指定账户后，只提供该账户的 Gemini 模型。'}</span>
+    </label>`;
+  if (!plan) {
+    const hint = error || (loading ? '正在检查模型和客户端…' : '请选择路由目标。');
+    return { body: `${intro}<p role="status">${esc(hint)}</p>`, footer: '' };
+  }
+  const choices = plan.choices;
+  const selected = choices.find(item => item.model === model);
+  const picker = `<label class="field"><span class="field-label">允许使用的 Gemini 模型</span>
+    <select id="antigravityModel" ${saving ? 'disabled' : ''}>
+      ${selected ? '' : '<option value="unavailable" disabled selected>请重新选择可用模型</option>'}
+      ${choices.map(item => `<option value="${esc(item.model || '')}" ${item === selected ? 'selected' : ''}>${esc(item.model || `全部 ${choices.length - 1} 个兼容模型`)}</option>`).join('')}
+    </select></label>`;
+  const unchanged = plan.previous?.provider === target.provider
+    && plan.previous.account === target.account && plan.previous.model === model;
+  const hint = plan.issue ? errorMessage({ code: plan.issue }) : plan.running
+    ? `App 正在运行。重启会关闭现有窗口，请先保存工作。${unchanged ? '' : '也可以仅保存配置。'}`
+    : app ? '启动桌面应用后，请保持 Rockfox 服务运行。' : '在新终端启动 agy，不关闭或重启已有会话。';
+  const args = `--port ${new URL(gateway.url).port} --provider ${target.provider}`
+    + (target.account ? ` --account ${target.account}` : '')
+    + (model ? ` --model ${model}` : '');
+  const manual = selected ? `<details><summary>手动启动命令</summary><p class="field-note">在 Rockfox 安装目录运行，保持终端开启。${app ? '请先完全退出 App。' : ''}</p>
+    ${codeBlock(`node cli.mjs antigravity --client ${client} ${args}${app ? '' : ' -- --no-server'}`)}</details>` : '';
+  const body = `${intro}${picker}
+    <div class="callout ${plan.running || plan.issue ? 'warning' : ''}">${icon('info')}<span>${esc(hint)}</span></div>
+    ${error ? `<p role="alert">${esc(error)}</p>` : ''}${manual}`;
+  const launchLabel = unchanged
+    ? (plan.running ? '重启 App' : app ? '启动 App' : '新建会话')
+    : (plan.running ? '保存并重启 App' : '保存并启动');
+  const secondary = unchanged
+    ? '<button class="button secondary" data-action="close-drawer">取消</button>'
+    : `<button class="button secondary" id="antigravitySave" ${saving ? 'disabled' : ''}>仅保存</button>`;
+  const footer = selected ? `${secondary}
+    <button class="button" id="antigravityLaunch" ${saving || plan.issue ? 'disabled' : ''}>${saving ? '处理中…' : launchLabel}</button>` : '';
+  return { body, footer };
+}
+
+function clientDescription(client) {
+  if (client.sessionClient && client.provider === 'unified') return `统一 Gateway · ${client.model}`;
+  if (client.sessionClient && client.provider) return `${client.provider} · ${client.providerAccount} · ${client.model}`;
   return {
     codex: '选择 Responses 模型，添加并切换供应商。',
     claude: '新建并选用独立的 Claude-3p 配置。',
     vscode: '在 VS Code 中添加自定义端点并保存密钥。',
+    'antigravity-app': '在 macOS 桌面应用中使用 Gemini。',
+    'antigravity-cli': '在独立终端中使用 Gemini，不影响已有 agy 会话。',
   }[client.id] || '';
 }
 
 export function clientStatus(client) {
   return {
-    configured: '已接入',
-    different_url: '未接入',
-    inactive: '未接入',
-    not_configured: '未接入',
+    configured: '已配置',
+    different_url: '地址不匹配',
+    inactive: '未启用',
+    not_configured: '未配置',
     error: '配置异常',
-  }[client.status] || '未接入';
+  }[client.status] || '状态未知';
 }
 
 export function renderClientPreviewParts(plan, { providerName }) {

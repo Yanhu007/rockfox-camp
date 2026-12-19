@@ -38,8 +38,9 @@ flowchart LR
 | `/v1` | `github-personal/alice/model-a` | 统一目录中的完整 ID 固定供应商和账户 |
 | `/providers/github-personal/accounts/alice/v1` | `model-a` | 地址固定账户；不得再次拼接供应商前缀 |
 | `/providers/github-personal/v1` | `model-a` | 未明确指定账户时使用该供应商的默认账户 |
-| `/github`、`/m365` 和默认别名 | 按[兼容路由契约](../README.md#native-apis-and-explicit-routing) | 保留既有客户端行为；新配置优先使用精确账户 |
+| `/github`、`/m365` 和默认别名 | 按[兼容路由契约](../README.md#native-apis-and-explicit-routing) | 仅兼容已有配置，不作为新配置的默认目标 |
 
+- **客户端配置规范：** 新建配置默认选择「统一 Gateway」，使用完整模型 ID 区分各供应商与账户；「指定账户」作为可选精确路由，使用原始模型 ID。编辑、恢复和快捷启动保留已选目标，不因目录异常自动切换路由。
 - 账户身份是 `(providerId, account)`，模型实例还要加上原始模型 ID。目录、缓存、用量和诊断使用相同身份。显式目标不存在或与请求头冲突时拒绝请求，不切换到账户默认值或其他供应商。
 - [供应商注册表](../providerRegistry.mjs)定义身份来源和上游地址。[GitHub 账户管理](../githubAccounts.mjs)负责发现、分类和默认值；[认证层](../auth.mjs)按目标取凭据。调用 `gh` 时清除注入的 `GH_TOKEN`、`GITHUB_TOKEN`；M365 只在 Windows 实验性支持，其他平台拒绝，不使用替代登录方式。
 - [网关](../server.mjs)只监听 `127.0.0.1`。健康、模型和推理接口要求本机密钥；[控制台](../admin.mjs)使用独立的 HttpOnly 会话和同源校验。后台目录读取和合成推理经 `fetchGateway` / `fetchGatewayWithMeta` 走正式路由，标记 `X-Rockfox-Source: admin`。预检与推理分别归因，诊断按实际请求的 `x-request-id` 匹配，查不到不拿最近一条替代。
@@ -51,6 +52,8 @@ flowchart LR
 - **写入规范：** 每页保持目标与筛选不变，验证 `snapshot_version` 存在且一致，沿 `last_id` → `after_id` 取至末页。任何一页出现错误、陈旧、部分结果、游标异常或身份缺失都要停止写入。账户异常消失不等于用户确认删除；`partial: false` 本身不能证明目标完整。
 - **同步规范：** [纯决策与协调队列](../clientSync.mjs)区分跳过、无变化、写入和失败；[适配器](../clients.mjs)执行文件操作。同一文件中待更新组须全部可确认。独立文件分别决策，混合结果分别记录。恢复后即使目录内容不变也要重新评估；无变化不写、不提示重启。
 - **能力规范：** [共享规则](../capabilities.mjs)同时供 Node 和 `/admin/shared/capabilities.mjs` 使用。区分上游声明、网关路由、后台可测、客户端可配。后台支持七类合成测试；CLI `smoke` 只测三类非流式文本。`ws:/responses` 不等于 HTTP Responses。
+- **会话型客户端：** [Antigravity](../antigravity.mjs) 仅向指定进程提供临时回环 HTTPS 地址、证书和会话密钥，不加入静态目录同步。菜单与推理都必须限定在启动时允许且当前完整目录仍支持的 Gemini 集合内，按所选范围走统一或固定账户的正式 Chat 路由。后台预览是 `admin`，客户端推理是 `client`；不得向客户端注入网关主密钥或改变系统信任。
+- **快捷启动：** [App 与 CLI](../antigravityClients.mjs) 分开保存目标，启动前复核目录快照、原选择、目标和 App 运行状态。已运行 App 只能在确认后请求正常退出，CLI 使用独立终端。区分已保存、启动失败、进程已启动和实际推理成功；隔离测试注入模拟启动器，不触碰真实客户端。
 
 ### 状态与可观测性
 
@@ -94,6 +97,7 @@ flowchart LR
 | 首次使用 | 优先引导添加账户 → 获取目录 → 测试推理 → 接入客户端，减少无数据图表 |
 | 日常总览 | 优先显示影响使用的异常、原因和下一步。展示指标时标明统计范围，区分客户端与控制台流量 |
 | 多账户选择 | 明确区分本页筛选、供应商默认账户、客户端固定账户。模型 → 测试 → 配置应保留精确目标；同名模型显示来源 |
+| 客户端列表 | 可写客户端固定为「详情 / 备份恢复 / 配置」，配置始终是唯一主按钮；保存前后不增减或调换按钮。启动、重启和新建会话放在配置抽屉内。仅支持手动配置的客户端（如 VS Code）显示「详情 / 配置指引」。已配置不代表已验证推理 |
 | 修改配置 | 显示变更前后、备份和是否重启；分开确认写入与重启。VS Code 密钥由原生 Secret Storage 管理 |
 | 异常与恢复 | 区分认证失效、策略限制、限流和服务异常；保留请求 ID，能定位相关诊断。刷新时保留输入、焦点和展开状态，较早发出的请求不得覆盖用户的新选择 |
 | 可读性 | 统一“刷新目录”“测试推理”等动作名。正文建议 14px，辅助信息 12–13px，普通文字对比度至少 4.5:1。状态不只靠颜色；支持键盘、Esc 关闭和焦点归还 |
@@ -113,6 +117,7 @@ node --test test/providerAccounts.test.mjs test/server.test.mjs test/admin.test.
 | 账户、目录 | `providerAccounts.test.mjs` | 同名跨主机不串号、默认别名与固定账户、缓存重启与主动刷新 |
 | HTTP 与流 | `server.test.mjs`、`claudeCompatibility.test.mjs` | 原生请求与字节保真、UTF-8 分片、异常终态、取消、超时、并发、大小边界、脱敏 |
 | 认证、状态、客户端 | `broker-worker.test.mjs`、`auth-state-clients.test.mjs`、`clientApps.test.mjs` | 平台拒绝、Broker 绑定、并发续期、备份恢复、同步范围和重启条件 |
+| Antigravity | `antigravity.test.mjs`、`browser.mjs` | 账户绑定、Gemini 白名单、托管冲突、HTTPS、流式转发与启动命令；不替代真实 App 和 CLI 对话验收 |
 | 管理 API | `admin.test.mjs` | 会话、同源、确认、精确账户、正式路由、来源标记、日志恢复 |
 | 统计 | `usage.test.mjs`、`accountUsage.test.mjs` | 三类原生用量、缓存加权、缺失样本、额度及账单权限状态 |
 | 架构契约 | `architecture.test.mjs` | 七类协议映射、无文件系统的同步决策、合并与恢复重试 |

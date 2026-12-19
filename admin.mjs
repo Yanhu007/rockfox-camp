@@ -11,6 +11,7 @@ import {
   restoreClientBackup,
 } from './clients.mjs';
 import { restartClientApp } from './clientApps.mjs';
+import { createAntigravityClients } from './antigravityClients.mjs';
 import { createAccountUsage } from './accountUsage.mjs';
 import { ProxyError } from './state.mjs';
 import { summarizeInferenceUsage } from './usage.mjs';
@@ -496,6 +497,7 @@ export function createAdminConsole({
   timeoutMs = 10 * 60_000,
   maximumConcurrent = 8,
   accountUsage: suppliedAccountUsage,
+  antigravityLauncher,
 }) {
   const startedAt = new Date().toISOString();
   const sessions = new Map();
@@ -1081,6 +1083,15 @@ export function createAdminConsole({
     }
   };
 
+  const antigravity = createAntigravityClients({
+    directory, home, platform, key, launcher: antigravityLauncher,
+    async catalog(runtime, provider, account) {
+      const catalog = await queryModels(runtime, provider, account);
+      assertCompleteCatalog(catalog);
+      return catalog;
+    },
+  });
+
   const prepareConfiguration = async (runtime, body) => {
     const { client, provider, model, githubAccount } = body;
     const providerAccount = body.providerAccount || githubAccount || null;
@@ -1167,6 +1178,7 @@ export function createAdminConsole({
         providerSummary(provider.id, inspection, accountsByProvider.get(provider.id))),
       metrics: metricSummary(records, runtime.active, maximumConcurrent),
       clients: inspection.clients,
+      antigravity: await antigravity.state(),
       limits: {
         maximumConcurrent,
         maximumRequestBytes: maximum,
@@ -1498,6 +1510,14 @@ export function createAdminConsole({
       reply(res, 200, await configureClient(runtime, await requestJson(req)));
       return;
     }
+    if (req.method === 'POST' && path === '/admin/api/antigravity/preview') {
+      reply(res, 200, await antigravity.preview(runtime, await requestJson(req)));
+      return;
+    }
+    if (req.method === 'POST' && path === '/admin/api/antigravity/configure') {
+      reply(res, 200, await antigravity.configure(runtime, await requestJson(req)));
+      return;
+    }
     if (req.method === 'POST' && path === '/admin/api/clients/restart') {
       const body = await requestJson(req);
       if (body.confirm !== true) throwAdmin('CLIENT_RESTART_CONFIRMATION_REQUIRED', 409);
@@ -1510,8 +1530,7 @@ export function createAdminConsole({
     }
     if (req.method === 'GET' && path === '/admin/api/clients/backups') {
       const client = requestUrl.searchParams.get('client');
-      if (!['codex', 'claude'].includes(client)) throwAdmin('INVALID_CLIENT');
-      const listed = await listClientBackups({ client, home, platform, env });
+      const listed = await listClientBackups({ client, home, platform, env, directory });
       reply(res, 200, {
         client: listed.client,
         targetPath: displayPath(listed.targetRawPath, home),
@@ -1522,10 +1541,10 @@ export function createAdminConsole({
     }
     if (req.method === 'POST' && path === '/admin/api/clients/restore/preview') {
       const body = await requestJson(req);
-      if (!['codex', 'claude'].includes(body.client)) throwAdmin('INVALID_CLIENT');
       const preview = await previewClientRestore({
         client: body.client,
         backupId: body.backupId,
+        directory,
         home,
         platform,
         env,
@@ -1545,10 +1564,10 @@ export function createAdminConsole({
     if (req.method === 'POST' && path === '/admin/api/clients/restore') {
       const body = await requestJson(req);
       if (body.confirm !== true) throwAdmin('RESTORE_CONFIRMATION_REQUIRED', 409);
-      if (!['codex', 'claude'].includes(body.client)) throwAdmin('INVALID_CLIENT');
       const restored = await restoreClientBackup({
         client: body.client,
         backupId: body.backupId,
+        directory,
         expectedCurrentHash: body.expectedCurrentHash,
         expectedBackupHash: body.expectedBackupHash,
         home,
@@ -1568,6 +1587,7 @@ export function createAdminConsole({
   };
 
   return {
+    close: antigravity.close,
     record(record) {
       remember(record);
     },

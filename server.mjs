@@ -2,6 +2,7 @@ import { createServer } from 'node:http';
 import { timingSafeEqual, randomUUID, createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { ProxyError } from './state.mjs';
+import { requestJson } from './inferenceRequest.mjs';
 import { limitedJson } from './providers.mjs';
 import { upstreamRejection } from './upstreamErrors.mjs';
 import { adaptDesktopCache } from './claudeCompatibility.mjs';
@@ -54,30 +55,10 @@ function failure(res, status, code, id, rejection, detail) {
     ...rejection }, request_id: id });
 }
 
-async function requestJson(req, maximum, signal) {
-  const declared = Number(req.headers['content-length']);
-  if (declared > maximum) throw new ProxyError('REQUEST_TOO_LARGE', 413);
-  const chunks = [];
-  let bytes = 0;
-  for await (const chunk of req) {
-    signal.throwIfAborted();
-    bytes += chunk.length;
-    if (bytes > maximum) throw new ProxyError('REQUEST_TOO_LARGE', 413);
-    chunks.push(chunk);
-  }
-  let body;
-  try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); }
-  catch { throw new ProxyError('INVALID_JSON', 400); }
-  if (!body || typeof body !== 'object' || Array.isArray(body)
-    || typeof body.model !== 'string' || !body.model
-    || body.model.length > 200) throw new ProxyError('MODEL_REQUIRED', 400);
-  return body;
-}
-
 export async function startGateway({
   key, providers, audit, port = 18189, maximum = 32 * 1024 * 1024,
   timeoutMs = 10 * 60_000, maximumConcurrent = 8, directory,
-  home, platform, env, accountUsage,
+  home, platform, env, accountUsage, antigravityLauncher,
 }) {
   const knownProviders = typeof providers.providerIds === 'function'
     ? providers.providerIds()
@@ -121,7 +102,7 @@ export async function startGateway({
   let authority;
   const admin = createAdminConsole({
     key, providers, directory, home, platform, env,
-    maximum, timeoutMs, maximumConcurrent, accountUsage,
+    maximum, timeoutMs, maximumConcurrent, accountUsage, antigravityLauncher,
   });
   const handle = async (req, res) => {
     const id = randomUUID();
@@ -796,6 +777,7 @@ export async function startGateway({
         server.closeAllConnections();
         await closed;
         await Promise.allSettled([...pending]);
+        await admin.close();
       })();
       return closePromise;
     },

@@ -97,6 +97,14 @@ node "$CLI" smoke --provider github-personal --account ACCOUNT --model MODEL_ID 
 | ChatGPT / Codex | 后台「客户端接入」选择支持 `/responses` 的模型；地址为 `BASE/v1`，使用 HTTP，不启用 WebSocket |
 | Claude Desktop | 独立第三方配置，选择支持 Messages 的 Claude 模型；基础地址 `BASE/claude`，客户端自行追加 `/v1/messages` |
 | VS Code Copilot | 原生 Custom Endpoint，按协议填完整 URL，如 `BASE/v1/responses` 或 `BASE/claude/v1/messages`；只用原生 Secret Storage 保存本机密钥 |
+| Google Antigravity App | macOS 官方 App 2.15.0+。选择路由和 Gemini 后「保存并启动」；若 App 正在运行，请保存工作并确认「保存并重启 App」。退出失败时不会强制结束进程 |
+| Google Antigravity CLI | macOS ARM64 或 Linux x86_64 的 `agy` 1.2.15+。快捷启动需要支持 `--no-server` 的版本和图形终端（Terminal 或 `x-terminal-emulator`）。每次打开独立会话，不关闭已有终端 |
+
+Antigravity 使用 `openai` Enterprise Gateway，仅提供支持 Chat 的 Gemini。新配置默认使用「统一 Gateway」，按 `供应商/账户/原始模型ID` 区分同名模型，不展示默认别名。也可明确指定账户并使用原始 ID。若统一目录不完整，先刷新或手动指定健康账户，不自动回退。两种模式均需要 OpenSSL。不要把 `BASE` 或 `proxy.key` 填入 Google 个人密钥设置。网关模式与 Google 登录互斥，遇到托管冲突请联系管理员。后台不会代为退出 Google 登录。
+
+Antigravity 的「详情」显示各自的配置路径和目标。「仅保存」在 Rockfox 状态目录分别写入 `antigravity-app.json` 和 `antigravity-cli.json`，只保存供应商、账户和可选的模型 ID。替换前创建带时间戳的独立备份；「备份恢复」也能预览和恢复旧版 `.bak`。恢复不会重启客户端或修改 Google 设置。已配置后打开「配置」，不改选择即可「启动 App」「重启 App」或「新建会话」。打开抽屉不会自动启动或重启。后台启动的 App 依赖当前 Rockfox 进程，服务重启后要重新启动 App。也可展开[手动启动命令](../README.md#google-antigravity-app-and-cli)，沿用服务的 `COPILOT_PROXY_HOME`，在安装目录执行并保留终端。
+
+验收时分别在 App 和 CLI 选择 Gemini，新建会话并核对实际回复、诊断中的供应商、账户、模型与终态。命令生成或模型可见不代表推理成功。退出客户端即可关闭临时 HTTPS 入口，正常启动不继承本次环境；不需要恢复系统证书或代理。
 
 若选统一入口，OpenAI 基础地址使用 `http://127.0.0.1:18189/v1`，模型改用 `供应商/账户/原始模型ID`。不要把完整 ID 与固定账户地址混用。
 
