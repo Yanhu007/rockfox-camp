@@ -1,6 +1,6 @@
 # CI 与发布规范
 
-**现状：** 仓库提供 [npm 脚本](../package.json)，未检入 GitHub Actions 工作流。下表是建议的自动化流程；在工作流落地前由维护者手工执行并记录结果。包标记为 `private: true`，交付物是独立 `.tgz`，不执行 `npm publish`，也不自动部署到用户设备。
+**现状：** [Gateway CI](../.github/workflows/ci.yml) 定义了 PR、`main` 推送和手动触发的检查。macOS 使用 Node 22.12 和 24 执行全量回归，在 Node 24 上从独立安装包运行 Chromium、WebKit；Windows 使用 Node 24 做构建和可移植契约、模拟 Broker 测试。以对应提交的实际运行结果为准，未运行不算通过。包标记为 `private: true`，交付物是独立 `.tgz`，不执行 `npm publish`，也不自动部署到用户设备。
 
 ## 持续集成
 
@@ -19,6 +19,8 @@ npm ci
 npm test
 npm run build
 npm pack --dry-run
+npx --no-install playwright install --only-shell chromium webkit
+npm run test:browser
 ```
 
 `npm ci` 按锁文件安装，不能用 `--ignore-scripts` 的结果宣称原生 Broker 可用。`prepack` 会调用构建，但不会运行测试。[构建脚本](../build.mjs)检查根目录 `.mjs`、`admin/app.js`、列出的 `admin/modules/*.js` 的语法及必需资源，不生成 `dist/`，不验证浏览器能否加载模块。需要机器读取归档清单时用 `npm pack --dry-run --json --foreground-scripts=false`，避免构建输出混入 JSON。
@@ -50,9 +52,10 @@ PKG="$OUT/verify/node_modules/rockfox-ms-llm-gateway"
   npm run build &&
   node cli.mjs help
 )
+npm run test:browser -- "$PKG"
 ```
 
-`test/` 不在安装包内，自动化测试从源码运行。上述检查只验证独立安装、CLI 帮助、语法和资源存在性。Windows 使用同一份 `.tgz` 和独立前缀，摘要用 `Get-FileHash -Algorithm SHA256` 核对。源码的 `package-lock.json` 不随包交付，安装时仍需解析传递依赖并为目标平台安装原生模块，不要分发已安装的 `node_modules`。
+`test/` 不在安装包内，浏览器驱动从源码运行，传入 `"$PKG"` 时只加载已安装的网关及其后台资源。Playwright 仅作为开发依赖。Windows 使用同一份 `.tgz` 和独立前缀，摘要用 `Get-FileHash -Algorithm SHA256` 核对。源码的 `package-lock.json` 不随包交付，安装时仍需解析传递依赖并为目标平台安装原生模块，不要分发已安装的 `node_modules`。
 
 **后台验收另行执行。** 从安装包的 `server.mjs` 导入 `startGateway`，注入临时 `home`、`directory`、`env`、`port: 0` 和模拟供应商。逐页核对七页的标题和关键操作、模块加载与运行错误，特别是 `/admin/shared/capabilities.mjs`（来自包根目录）及 `/admin/modules/` 的脚本。按[界面与回归判据](engineering-handbook.md#测试规范)记录浏览器、视口、交互方式和未验证范围。仅有资源 HTTP 200、历史截图或测试总数，不能作为整套功能通过的依据。
 

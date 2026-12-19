@@ -10,13 +10,29 @@ const { startGateway } = await import(entry);
 const root = await mkdtemp(join(tmpdir(), 'rockfox-browser-'));
 const directory = join(root, 'state');
 await mkdir(directory);
+const examples = [
+  ['responses', '/responses', { output: [{ content: [{ type: 'output_text', text: 'OK' }] }] }],
+  ['messages', '/v1/messages', { content: [{ type: 'text', text: 'OK' }] }],
+  ['chat', '/chat/completions', { choices: [{ message: { content: 'OK' } }] }],
+  ['embeddings', '/embeddings', { data: [{ embedding: [1] }] }],
+  ['images', '/v1/images/generations', { data: [{ b64_json: 'fixture' }] }],
+  ['decisions', '/v1/decisions', { answers: [true] }],
+  ['systemone', '/v1/systemone', { answers: [true] }],
+];
+const calls = [];
 const providers = {
   isSupported: id => id === 'github',
   githubAccount: async login => login || 'alice',
   githubAccountList: async () => ({ host: 'github.com', defaultAccount: 'alice', activeAccount: 'alice',
     accounts: ['alice', 'bob'].map(login => ({ login, state: 'success', isDefault: login === 'alice' })) }),
-  models: async () => [{ id: 'long-model-identifier-for-mobile-layout', supported_endpoints: ['/responses'] }],
-  send: async () => Response.json({ output: [{ content: [{ type: 'output_text', text: 'OK' }] }] }),
+  models: async () => examples.map(([wire, endpoint]) => ({
+    id: wire === 'responses' ? 'long-model-identifier-for-mobile-layout' : `fixture-${wire}`,
+    supported_endpoints: [endpoint],
+  })),
+  send: async (_provider, endpoint) => {
+    calls.push(endpoint);
+    return Response.json(examples.find(item => item[1] === endpoint)[2]);
+  },
 };
 const gateway = await startGateway({ port: 0, key: 'fixture', home: join(root, 'home'),
   directory, env: {}, platform: 'darwin', providers, audit: async () => {} });
@@ -58,6 +74,22 @@ async function check(browser, viewport) {
     await page.locator('#configConfirmed').waitFor();
     assert.equal(await page.locator('#configRestart').isChecked(), false);
     await page.keyboard.press('Escape');
+    if (viewport.width === 1280) {
+      await search.fill('');
+      for (const [wire, endpoint] of examples) {
+        await page.locator('#wireFilter').selectOption(wire);
+        await page.locator('[data-action="open-model"][data-account="bob"]').click();
+        await page.locator('.catalog-technical summary').click();
+        assert((await page.locator('.model-endpoint-list').textContent()).includes(endpoint));
+        await page.locator('#drawerFooter [data-action="test-model"]').click();
+        await page.locator('#smokeWire').waitFor();
+        assert.equal(await page.locator('#smokeWire').inputValue(), wire);
+        await page.locator('[data-action="submit-smoke"]').click();
+        await page.getByText('实际推理验证成功', { exact: true }).waitFor();
+        assert.equal(calls.at(-1), endpoint);
+        await page.keyboard.press('Escape');
+      }
+    }
   }
   const contrast = await page.locator('.github-accounts-actions button').evaluateAll(buttons => {
     const lum = rgb => rgb.match(/\d+/g).slice(0, 3).map(v => v / 255)

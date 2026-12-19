@@ -1,0 +1,54 @@
+name: Gateway CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  gateway:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            node: 22.12.0
+          - os: macos-latest
+            node: 24.x
+          - os: windows-latest
+            node: 24.x
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build
+      - if: runner.os == 'macOS'
+        run: npm test
+      - if: runner.os == 'Windows'
+        name: Portable contracts and simulated broker
+        run: node --test test/architecture.test.mjs test/usage.test.mjs test/broker-worker.test.mjs test/accountUsage.test.mjs
+      - run: npm pack --dry-run
+      - if: runner.os == 'macOS' && matrix.node == '24.x'
+        name: Check the installed artifact in Chromium and WebKit
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./node_modules/.bin/playwright install --only-shell chromium webkit
+          out="$(mktemp -d)"
+          archive="$out/rockfox-ms-llm-gateway-$(node -p "require('./package.json').version").tgz"
+          npm pack --pack-destination "$out"
+          shasum -a 256 "$archive"
+          npm install --prefix "$out/verify" --no-audit --no-fund "$archive"
+          pkg="$out/verify/node_modules/rockfox-ms-llm-gateway"
+          (cd "$pkg" && npm run build && node cli.mjs help)
+          npm run test:browser -- "$pkg"

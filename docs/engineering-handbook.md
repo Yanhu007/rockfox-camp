@@ -117,6 +117,7 @@ node --test test/providerAccounts.test.mjs test/server.test.mjs test/admin.test.
 | 统计 | `usage.test.mjs`、`accountUsage.test.mjs` | 三类原生用量、缓存加权、缺失样本、额度及账单权限状态 |
 | 架构契约 | `architecture.test.mjs` | 七类协议映射、无文件系统的同步决策、合并与恢复重试 |
 | 产品行为 | `product.test.mjs` | 按日汇总、清空与重读、恢复范围与冲突、健康样本与恢复条件 |
+| 跨浏览器 | `browser.mjs`（`npm run test:browser`） | 两个视口的七页、刷新按钮实测对比度、菜单指针与键盘、非默认目标和预览。依赖安装见 [CI 与发布](ci-and-release.md) |
 
 **自动化隔离：** 用 `node:test`、`node:assert/strict`、临时 `home` / `directory`、显式 `platform` / `env`、`port: 0` 和模拟上游。替换 `gh`、Broker、重启和远程请求；`t.after` 关闭服务、清理本用例资源。不要读取开发者配置或触发真实计费。
 
