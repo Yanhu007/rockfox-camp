@@ -12,9 +12,13 @@
     "build": "node build.mjs",
     "prepack": "npm run build",
     "start": "node cli.mjs serve",
-    "test": "node --test test/*.test.mjs"
+    "test": "node --test test/*.test.mjs",
+    "test:browser": "node test/browser.mjs"
   },
   "dependencies": {
     "@azure/msal-node-extensions": "5.3.1"
+  },
+  "devDependencies": {
+    "playwright": "1.56.1"
   }
 }

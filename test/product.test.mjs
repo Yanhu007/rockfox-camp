@@ -212,10 +212,16 @@ test('E3: admin backup listing, sanitized restore preview, path-traversal guard,
 
   // Create initial config + second config (producing a backup of gpt-first).
   for (const model of ['gpt-first', 'gpt-second']) {
+    const target = { client: 'codex', provider: 'github', model };
+    const preview = await (await admin('/admin/api/configure/preview', {
+      method: 'POST',
+      headers: { Origin: gateway.url, 'Content-Type': 'application/json' },
+      body: JSON.stringify(target),
+    })).json();
     const res = await admin('/admin/api/configure', {
       method: 'POST',
       headers: { Origin: gateway.url, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ client: 'codex', provider: 'github', model, confirm: true, restart: false }),
+      body: JSON.stringify({ ...target, confirm: true, restart: false, expectedHashes: preview.expectedHashes }),
     });
     assert.equal(res.status, 200);
   }

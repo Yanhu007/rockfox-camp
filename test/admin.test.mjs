@@ -355,8 +355,37 @@ test('admin client inspection matches VS Code custom model URLs rather than unre
   assert.equal(current.endpoint, endpoint);
 });
 
+async function previewConfig(f, target) {
+  const response = await f.admin('/admin/api/configure/preview', {
+    method: 'POST', headers: { Origin: f.gateway.url, 'Content-Type': 'application/json' },
+    body: JSON.stringify(target),
+  });
+  assert.equal(response.status, 200);
+  return response.json();
+}
+
+test('admin requires a full preview bound to model, account, and catalog', async t => {
+  const f = await fixture(t);
+  const target = { client: 'codex', provider: 'github', providerAccount: 'work_account', model: 'gpt-admin-test' };
+  const apply = (expectedHashes, changes = {}) => f.admin('/admin/api/configure', {
+    method: 'POST', headers: { Origin: f.gateway.url, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...target, ...changes, confirm: true, expectedHashes }),
+  });
+  assert.equal((await apply()).status, 409);
+  const plan = await previewConfig(f, target);
+  assert.equal(plan.providerAccount, 'work_account');
+  assert.equal((await apply({ config: plan.expectedHashes.config })).status, 409);
+  assert.equal((await apply(plan.expectedHashes, { providerAccount: 'octocat' })).status, 409);
+  const models = await f.providers.models('github');
+  f.providers.models = async () => [...models, { id: 'extra', supported_endpoints: ['/responses'] }];
+  assert.equal((await apply(plan.expectedHashes)).status, 409);
+  await assert.rejects(readFile(join(f.home, '.codex', 'config.toml')), { code: 'ENOENT' });
+});
+
 test('admin client configuration validates live models and never echoes credentials', async t => {
   const f = await fixture(t);
+  const preview = await previewConfig(f, { client: 'codex', provider: 'github',
+    model: 'gpt-admin-test', githubAccount: 'work_account' });
   const response = await f.admin('/admin/api/configure', {
     method: 'POST',
     headers: { Origin: f.gateway.url, 'Content-Type': 'application/json' },
@@ -364,6 +393,7 @@ test('admin client configuration validates live models and never echoes credenti
       client: 'codex',
       provider: 'github',
       model: 'gpt-admin-test',
+      expectedHashes: preview.expectedHashes,
       confirm: true,
       githubAccount: 'work_account',
     }),
@@ -371,6 +401,7 @@ test('admin client configuration validates live models and never echoes credenti
   assert.equal(response.status, 200);
   const result = await response.json();
   assert.equal(result.outcome, 'success');
+  assert.equal(result.restartRequested, false);
   assert(!JSON.stringify(result).includes(key));
   const config = await readFile(join(f.home, '.codex', 'config.toml'), 'utf8');
   assert(config.includes('[model_providers.copilot_local_github_work_account]'));
@@ -392,10 +423,12 @@ test('admin client configuration validates live models and never echoes credenti
   assert.equal(vscode.status, 409);
   assert.equal((await vscode.json()).error.code, 'VSCODE_MANUAL_SECRET_REQUIRED');
 
+  const claude = await previewConfig(f, { client: 'claude', provider: 'github' });
+  assert.deepEqual(claude.targetFiles.map(file => file.role).sort(), ['export', 'meta', 'profile']);
   const claudeAllowed = await f.admin('/admin/api/configure', {
     method: 'POST',
     headers: { Origin: f.gateway.url, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ client: 'claude', provider: 'github', confirm: true }),
+    body: JSON.stringify({ client: 'claude', provider: 'github', confirm: true, expectedHashes: claude.expectedHashes }),
   });
   assert.equal(claudeAllowed.status, 200);
 });

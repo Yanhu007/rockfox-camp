@@ -4741,7 +4741,8 @@ button[disabled] {
 }
 
 .github-accounts-actions .button.secondary {
-  color: #e4e5de;
+  color: #303831;
+  background: var(--surface);
   border-color: #5d665b;
 }
 

@@ -110,7 +110,7 @@ export function renderProviderAccountsView({
         </div>
         <div class="connection-actions">
           <button class="button small secondary" data-action="copy-text" data-text="${esc(accountUrl)}" title="${esc(accountUrl)}">${icon('copy')}复制地址</button>
-          <button class="button small" data-action="open-provider-test" ${target} ${!ready || busy ? 'disabled' : ''}>${icon('bolt')}${busy ? '检查中…' : '测试'}</button>
+          <button class="button small" data-action="open-provider-test" ${target} ${!ready || busy ? 'disabled' : ''}>${icon('bolt')}${busy ? '检查中…' : '测试推理'}</button>
           <details class="connection-more" name="connection-actions">
             <summary aria-label="${esc(label)} 的更多操作" title="更多操作">•••</summary>
             <div>

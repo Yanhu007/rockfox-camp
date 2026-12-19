@@ -1,11 +1,10 @@
-import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { access, readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import {
   configureClaude,
   configureCodex,
-  fileContentHash,
   listClientBackups,
   planClientConfiguration,
   previewClientRestore,
@@ -1082,46 +1081,37 @@ export function createAdminConsole({
     }
   };
 
-  const previewClientConfiguration = async (runtime, body) => {
+  const prepareConfiguration = async (runtime, body) => {
     const { client, provider, model, githubAccount } = body;
     const providerAccount = body.providerAccount || githubAccount || null;
     if (!validProvider(provider)) throwAdmin('INVALID_PROVIDER');
     if (client === 'vscode') throwAdmin('VSCODE_MANUAL_SECRET_REQUIRED', 409);
     if (!['codex', 'claude'].includes(client)) throwAdmin('INVALID_CLIENT');
-    if (client === 'codex') {
-      if (typeof model !== 'string' || !model) throwAdmin('MODEL_REQUIRED');
-      const catalog = await queryModels(runtime, provider, providerAccount);
-      assertCompleteCatalog(catalog);
-      const selected = catalog.data.find(item => item.id === model);
-      if (!selected || !selected.supported_endpoints?.includes('/responses')) {
-        throwAdmin('LIVE_RESPONSES_MODEL_REQUIRED', 409);
-      }
-      const plan = await planClientConfiguration({
-        client: 'codex', url: runtime.url, provider, model, catalog: catalog.data, home, platform, env,
-        githubAccount: provider === 'github' ? githubAccount : undefined,
-        providerAccount: provider !== 'github' ? providerAccount : undefined,
-      });
-      return {
-        outcome: 'preview',
-        ...plan,
-        targetFiles: plan.targetFiles.map(({ rawPath, ...rest }) => ({
-          ...rest,
-          path: displayPath(rawPath, home),
-        })),
-      };
+    if (client === 'codex' && (typeof model !== 'string' || !model)) throwAdmin('MODEL_REQUIRED');
+    if (client === 'claude' && !directory) throwAdmin('ADMIN_STATE_DIRECTORY_REQUIRED', 503);
+    if (githubAccount && body.providerAccount && githubAccount !== body.providerAccount) {
+      throwAdmin('AMBIGUOUS_PROVIDER_ACCOUNT');
     }
-    if (provider === 'm365' && !supported(provider)) throwAdmin('M365_PROVIDER_DISABLED', 503);
-    if (!directory) throwAdmin('ADMIN_STATE_DIRECTORY_REQUIRED', 503);
     const catalog = await queryModels(runtime, provider, providerAccount);
     assertCompleteCatalog(catalog);
-    const hasClaudeMessages = catalog.data.some(item =>
-      (!item.isDefaultAlias || provider !== 'unified') && supportsClaudeMessages(item));
-    if (!hasClaudeMessages) throwAdmin('LIVE_CLAUDE_MESSAGES_MODEL_REQUIRED', 409);
-    const plan = await planClientConfiguration({
-      client: 'claude', url: runtime.url, provider, home, platform, env,
-      githubAccount: provider === 'github' ? githubAccount : undefined,
-      providerAccount: provider !== 'github' ? providerAccount : undefined,
-    });
+    const candidates = catalog.data.filter(item => provider !== 'unified' || !item.isDefaultAlias);
+    if (client === 'codex' && !candidates.some(item => item.id === model && supportsCodexResponses(item))) {
+      throwAdmin('LIVE_RESPONSES_MODEL_REQUIRED', 409);
+    }
+    if (client === 'claude' && !candidates.some(supportsClaudeMessages)) {
+      throwAdmin('LIVE_CLAUDE_MESSAGES_MODEL_REQUIRED', 409);
+    }
+    const options = { client, url: runtime.url, directory, provider, providerAccount, home, platform, env,
+      model: client === 'codex' ? model : null, catalog: catalog.data };
+    const plan = await planClientConfiguration(options);
+    plan.expectedHashes.selection = createHash('sha256')
+      .update(JSON.stringify([client, provider, providerAccount, plan.model, plan.endpoint, catalog.snapshot_version]))
+      .digest('hex');
+    return { plan, options };
+  };
+
+  const previewClientConfiguration = async (runtime, body) => {
+    const { plan } = await prepareConfiguration(runtime, body);
     return {
       outcome: 'preview',
       ...plan,
@@ -1132,95 +1122,27 @@ export function createAdminConsole({
     };
   };
 
-  const verifyExpectedHashes = async (plan, expectedHashes) => {
-    if (!expectedHashes || typeof expectedHashes !== 'object') return;
-    for (const file of plan.targetFiles) {
-      if (Object.hasOwn(expectedHashes, file.role)) {
-        const currentHash = await fileContentHash(file.rawPath);
-        if (currentHash !== expectedHashes[file.role]) {
-          throwAdmin('CONFIG_FILE_CHANGED_SINCE_PREVIEW', 409);
-        }
-      }
-    }
-  };
-
   const configureClient = async (runtime, body) => {
     if (body.confirm !== true) throwAdmin('CONFIGURATION_CONFIRMATION_REQUIRED', 409);
-    const { client, provider, model, githubAccount, expectedHashes } = body;
-    const shouldRestart = body.restart === undefined ? true : Boolean(body.restart);
-    const providerAccount = body.providerAccount || githubAccount || null;
-    if (!validProvider(provider)) throwAdmin('INVALID_PROVIDER');
-    if (client === 'codex') {
-      if (typeof model !== 'string' || !model) throwAdmin('MODEL_REQUIRED');
-      const catalog = await queryModels(runtime, provider, providerAccount);
-      assertCompleteCatalog(catalog);
-      const selected = catalog.data.find(item => item.id === model);
-      if (!selected || !selected.supported_endpoints?.includes('/responses')) {
-        throwAdmin('LIVE_RESPONSES_MODEL_REQUIRED', 409);
-      }
-      if (expectedHashes) {
-        const plan = await planClientConfiguration({
-          client: 'codex', url: runtime.url, provider, model, catalog: catalog.data, home, platform, env,
-          githubAccount: provider === 'github' ? githubAccount : undefined,
-          providerAccount: provider !== 'github' ? providerAccount : undefined,
-        });
-        await verifyExpectedHashes(plan, expectedHashes);
-      }
-      const result = await configureCodex({
-        key, url: runtime.url, provider, model, home,
-        catalog: catalog.data,
-        githubAccount: provider === 'github' ? githubAccount : undefined,
-        providerAccount: provider !== 'github' ? providerAccount : undefined,
-      });
-      const restart = shouldRestart && home === homedir()
-        ? await restartClientApp('codex', { platform })
-        : { restarted: false, client: 'codex', reason: shouldRestart ? 'isolated_home' : 'skipped_by_user' };
-      return {
-        outcome: 'success', client, provider, providerAccount, model,
-        backupCreated: Boolean(result.backup),
-        catalogWritten: Boolean(result.catalogPath),
-        restarted: Boolean(restart.restarted),
-        restartRequested: shouldRestart,
-        restartSkippedByUser: !shouldRestart,
-      };
+    const { plan, options } = await prepareConfiguration(runtime, body);
+    const { client, provider, providerAccount, model } = options;
+    if (!body.expectedHashes?.selection) throwAdmin('CONFIG_PREVIEW_REQUIRED', 409);
+    if (body.expectedHashes.selection !== plan.expectedHashes.selection) {
+      throwAdmin('CONFIG_TARGET_CHANGED_SINCE_PREVIEW', 409);
     }
-    if (client === 'claude') {
-      if (provider === 'm365' && !supported(provider)) throwAdmin('M365_PROVIDER_DISABLED', 503);
-      if (!directory) throwAdmin('ADMIN_STATE_DIRECTORY_REQUIRED', 503);
-      const catalog = await queryModels(runtime, provider, providerAccount);
-      assertCompleteCatalog(catalog);
-      const hasClaudeMessages = catalog.data.some(item =>
-        (!item.isDefaultAlias || provider !== 'unified')
-        && /^claude-/i.test(item.catalogModelId || item.id)
-        && Array.isArray(item.supported_endpoints)
-        && item.supported_endpoints.includes('/v1/messages'));
-      if (!hasClaudeMessages) throwAdmin('LIVE_CLAUDE_MESSAGES_MODEL_REQUIRED', 409);
-      if (expectedHashes) {
-        const plan = await planClientConfiguration({
-          client: 'claude', url: runtime.url, provider, home, platform, env,
-          githubAccount: provider === 'github' ? githubAccount : undefined,
-          providerAccount: provider !== 'github' ? providerAccount : undefined,
-        });
-        await verifyExpectedHashes(plan, expectedHashes);
-      }
-      const result = await configureClaude({
-        directory, key, url: runtime.url, provider, home, platform, env,
-        githubAccount: provider === 'github' ? githubAccount : undefined,
-        providerAccount: provider !== 'github' ? providerAccount : undefined,
-      });
-      const restart = shouldRestart && home === homedir()
-        ? await restartClientApp('claude', { platform })
-        : { restarted: false, client: 'claude', reason: shouldRestart ? 'isolated_home' : 'skipped_by_user' };
-      return {
-        outcome: 'success', client, provider, providerAccount,
-        backupCreated: Boolean(result.backup),
-        restarted: Boolean(restart.restarted),
-        restartRequested: shouldRestart,
-        restartSkippedByUser: !shouldRestart,
-      };
+    for (const [role, hash] of Object.entries(plan.expectedHashes)) {
+      if (body.expectedHashes[role] !== hash) throwAdmin('CONFIG_FILE_CHANGED_SINCE_PREVIEW', 409);
     }
-    if (client === 'vscode') throwAdmin('VSCODE_MANUAL_SECRET_REQUIRED', 409);
-    throwAdmin('INVALID_CLIENT');
+    const configure = client === 'codex' ? configureCodex : configureClaude;
+    const result = await configure({ ...options, key });
+    const shouldRestart = body.restart === true;
+    const restart = shouldRestart && home === homedir() ? await restartClientApp(client, { platform }) : null;
+    return {
+      outcome: 'success', client, provider, providerAccount,
+      ...(client === 'codex' ? { model, catalogWritten: Boolean(result.catalogPath) } : {}),
+      backupCreated: Boolean(result.backup),
+      restarted: Boolean(restart?.restarted), restartRequested: shouldRestart, restartSkippedByUser: !shouldRestart,
+    };
   };
 
   const state = async runtime => {
@@ -1706,6 +1628,8 @@ export function createAdminConsole({
           MODEL_WIRE_NOT_SUPPORTED: '所选模型不支持该协议。',
           INCOMPLETE_MODEL_CATALOG: '模型目录不完整或处于陈旧缓存状态，为保护现有客户端配置已取消写入，请先刷新确认目录完整后再重试。',
           CONFIG_FILE_CHANGED_SINCE_PREVIEW: '目标配置文件在预览后已被外部修改，请重新预览最新差异后再写入。',
+          CONFIG_TARGET_CHANGED_SINCE_PREVIEW: '目标或模型目录已变化，请重新预览。',
+          CONFIG_PREVIEW_REQUIRED: '写入前请先预览当前目标。',
           CLIENT_RESTART_CONFIRMATION_REQUIRED: '请先确认重启客户端应用。',
           RESTORE_CONFIRMATION_REQUIRED: '请先确认恢复备份配置。',
           RESTORE_PREVIEW_REQUIRED: '请重新预览当前文件和备份后再确认。',

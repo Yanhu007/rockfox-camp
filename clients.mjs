@@ -152,14 +152,18 @@ export async function configureCodex({
   return { path, backup: saved, ...(catalogPath ? { catalogPath } : {}) };
 }
 
+function claudeExportPath(directory, provider, account) {
+  const suffix = account
+    ? `-${account.toLowerCase().replace(/[^a-z0-9_]/g, '_')}`
+    : '';
+  return join(directory, `claude-${provider}${suffix}-gateway.json`);
+}
+
 export async function exportClaude({
   directory, key, url, provider, githubAccount, providerAccount,
 }) {
   const account = selectedAccount(provider, providerAccount, githubAccount);
-  const suffix = account
-    ? `-${account.toLowerCase().replace(/[^a-z0-9_]/g, '_')}`
-    : '';
-  const path = join(directory, `claude-${provider}${suffix}-gateway.json`);
+  const path = claudeExportPath(directory, provider, account);
   const saved = await backup(path);
   await writePrivate(path, JSON.stringify({
     inferenceProvider: 'gateway',
@@ -190,7 +194,7 @@ export async function fileContentHash(path) {
 }
 
 export async function planClientConfiguration({
-  client, url, provider, model, catalog, home = homedir(),
+  client, url, provider, model, catalog, directory, home = homedir(),
   platform = process.platform, env = process.env, githubAccount, providerAccount,
 }) {
   const account = selectedAccount(provider, providerAccount, githubAccount);
@@ -267,6 +271,8 @@ export async function planClientConfiguration({
     }
     if (meta.hybridPointer) throw new ProxyError('CLAUDE_BOOTSTRAP_CONFIGURATION_PRESENT', 409);
     const metaHash = await fileContentHash(metaPath);
+    const exportPath = claudeExportPath(directory, provider, account);
+    const exportHash = await fileContentHash(exportPath);
     const endpoint = provider === 'unified'
       ? url
       : scopedBase(url, provider, account, '/claude');
@@ -288,15 +294,23 @@ export async function planClientConfiguration({
       endpoint,
       canRestart: true,
       compatibilityNote: '适用于 Claude Desktop / Claude-3p 独立配置库；通过 /v1/models 动态发现 Claude 模型，不固定单一模型 ID，写入前自动备份 _meta.json。',
-      expectedHashes: { meta: metaHash },
+      expectedHashes: { meta: metaHash, export: exportHash },
       targetFiles: [
+        {
+          role: 'export', rawPath: exportPath, action: exportHash === 'MISSING' ? 'create' : 'update',
+          backupWillBeCreated: exportHash !== 'MISSING', summary: '保存网关导出配置', diffPreview,
+        },
+        {
+          role: 'profile', rawPath: join(library, '<新 UUID>.json'), action: 'create',
+          backupWillBeCreated: false, summary: '新增独立配置文件', diffPreview,
+        },
         {
           role: 'meta',
           rawPath: metaPath,
           action: metaHash === 'MISSING' ? 'create' : 'update',
           backupWillBeCreated: metaHash !== 'MISSING',
           summary: `新增配置项 "${profileName}" 并切换 appliedId（保留历史条目）`,
-          diffPreview,
+          diffPreview: 'appliedId → 新配置；保留现有 entries',
         },
       ],
     };
@@ -491,9 +505,6 @@ export async function configureClaude({
   githubAccount, providerAccount,
 }) {
   const account = selectedAccount(provider, providerAccount, githubAccount);
-  const exported = await exportClaude({
-    directory, key, url, provider, githubAccount, providerAccount,
-  });
   const library = configureClaudePath(home, platform, env);
   await mkdir(library, { recursive: true, mode: 0o700 });
   const metaPath = join(library, '_meta.json');
@@ -505,6 +516,9 @@ export async function configureClaude({
     throw new ProxyError('INVALID_CLAUDE_CONFIG_LIBRARY', 409);
   }
   if (meta.hybridPointer) throw new ProxyError('CLAUDE_BOOTSTRAP_CONFIGURATION_PRESENT', 409);
+  const exported = await exportClaude({
+    directory, key, url, provider, githubAccount, providerAccount,
+  });
   const id = randomUUID();
   const path = join(library, `${id}.json`);
   const saved = await backup(metaPath);

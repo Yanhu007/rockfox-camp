@@ -100,6 +100,8 @@ node "$CLI" smoke --provider github-personal --account ACCOUNT --model MODEL_ID 
 
 若选统一入口，OpenAI 基础地址使用 `http://127.0.0.1:18189/v1`，模型改用 `供应商/账户/原始模型ID`。不要把完整 ID 与固定账户地址混用。
 
+**管理 API 兼容变化**：`POST /admin/api/configure` 必须回传 `/admin/api/configure/preview` 的完整 `expectedHashes`（含目标与目录摘要 `selection`）。省略 `restart` 不重启；只有显式 `true` 才请求重启。恢复必须回传预览的 `currentHash` 和 `backupHash`，参数名分别为 `expectedCurrentHash`、`expectedBackupHash`。冲突返回 409，重新预览后再决定；升级后请重新加载控制台。CLI 参数不变。
+
 ## 登录启动
 
 先用 `Ctrl+C` 停止前台实例，避免端口冲突。配置持久启动后重新完成验收，不能只看任务状态。

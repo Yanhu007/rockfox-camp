@@ -1326,7 +1326,7 @@ function securityItem(iconName, title, text) {
 }
 
 function openDrawer({ eyebrow = '操作', title, body, footer = '' }) {
-  drawerReturnFocus = document.activeElement;
+  if (elements.drawerLayer.hidden) drawerReturnFocus = document.activeElement;
   elements.drawerEyebrow.textContent = eyebrow;
   elements.drawerTitle.textContent = title;
   elements.drawerBody.innerHTML = body;
@@ -1528,6 +1528,7 @@ async function copyGithubLoginCode() {
 }
 
 function closeDrawer() {
+  store.drawerSeq++;
   const activeLogin = store.loginSession;
   clearTimeout(activeLogin?.timer);
   store.loginSession = null;
@@ -1584,8 +1585,12 @@ function renderSmokeForm(provider, selectedModel, providerRows = smokeProviders(
     elements.drawerFooter.innerHTML = '<button class="button" data-action="close-drawer">关闭</button>';
     return;
   }
-  const model = models.find(item => item.id === selectedModel || (item.catalogModelId || item.id) === selectedModel)
-    || preferredModel(models);
+  const model = selectedModel ? models.find(item => item.id === selectedModel) : preferredModel(models);
+  if (!model || (account && !providerAccountState(provider).accounts?.some(item => accountValue(item) === account))) {
+    elements.drawerBody.innerHTML = emptyState('所选目标已不可用', '请刷新目录并重新选择账户与模型。', '', true);
+    elements.drawerFooter.innerHTML = '<button class="button" data-action="close-drawer">关闭</button>';
+    return;
+  }
   const wires = modelWires(model);
   const preferredWire = wires[0];
   const providerAccounts = provider === 'unified' ? [] : (providerAccountState(provider).accounts || []);
@@ -1651,6 +1656,7 @@ async function submitSmoke() {
     });
     if (store.drawerSeq !== seq || elements.drawerLayer.hidden) return;
     await loadState({ silent: true });
+    if (store.drawerSeq !== seq || elements.drawerLayer.hidden) return;
     void loadGatewayUsage('24h', true);
     if (store.usageRange !== '24h') void loadGatewayUsage(store.usageRange, true);
     void loadQuota(true);
@@ -1695,20 +1701,11 @@ async function submitSmoke() {
 
 async function openDiagnosticById(requestId) {
   if (!requestId) return;
-  closeDrawer();
-  store.diagnosticOutcome = 'all';
-  store.diagnosticProvider = 'all';
-  store.diagnosticAction = 'all';
-  store.diagnosticSearch = requestId;
-  navigate('diagnostics');
+  const seq = ++store.drawerSeq;
   try {
     const result = await api(`/admin/api/logs?requestId=${encodeURIComponent(requestId)}`);
-    store.logs = result.data || [];
-    if (store.view === 'diagnostics') {
-      const region = document.querySelector('#diagnosticTableRegion');
-      if (region) region.innerHTML = renderDiagnosticTable();
-    }
-    if (result.matched) {
+    if (seq !== store.drawerSeq) return;
+    if (result.matched?.id === requestId) {
       openLogDrawer(result.matched);
     } else {
       showToast('未找到对应请求记录', `请求 ${requestId} 可能已轮转或超出日志上限，未以其他记录替代。`, true);
@@ -1769,9 +1766,13 @@ function renderCodexConfiguration(client, provider, account = selectedProviderAc
   const models = (store.models[modelCacheKey(provider, effectiveAccount || undefined)] || []).filter(model =>
     (!model.isDefaultAlias || provider !== 'unified')
     && Array.isArray(model.supported_endpoints) && model.supported_endpoints.includes('/responses'));
-  const preferred = models.find(item => item.id === selectedModel || (item.catalogModelId || item.id) === selectedModel)
-    || (models.length && preferredModel(models));
+  const preferred = selectedModel ? models.find(item => item.id === selectedModel) : preferredModel(models);
   const accounts = provider === 'unified' ? [] : (providerAccountState(provider).accounts || []);
+  if ((selectedModel && !preferred) || (effectiveAccount && !accounts.some(item => accountValue(item) === effectiveAccount))) {
+    elements.drawerBody.innerHTML = emptyState('所选目标已不可用', '请刷新目录并重新选择账户与模型。', '', true);
+    elements.drawerFooter.innerHTML = '<button class="button" data-action="close-drawer">关闭</button>';
+    return;
+  }
   elements.drawerBody.innerHTML = `<div class="callout">${icon('file')}<span>第一步：选择目标供应商、账户与模型，点击「预览变更」查看脱敏写入计划（不改写文件）。</span></div>
     <section class="drawer-section" style="margin-top:20px">
       <p class="drawer-section-title">选择实时模型</p>
@@ -1804,6 +1805,11 @@ function renderClaudeConfiguration(client, provider, account = selectedProviderA
     && Array.isArray(model.supported_endpoints)
     && model.supported_endpoints.includes('/v1/messages'));
   const accounts = provider === 'unified' ? [] : (providerAccountState(provider).accounts || []);
+  if (effectiveAccount && !accounts.some(item => accountValue(item) === effectiveAccount)) {
+    elements.drawerBody.innerHTML = emptyState('所选账户已不可用', '请刷新账户后重新选择。', '', true);
+    elements.drawerFooter.innerHTML = '<button class="button" data-action="close-drawer">关闭</button>';
+    return;
+  }
   elements.drawerBody.innerHTML = `<div class="callout">${icon('file')}<span>第一步：选择目标供应商与账户，点击「预览变更」查看将新增的 Claude-3p 独立 profile（不改写文件）。</span></div>
     <section class="drawer-section" style="margin-top:20px">
       <p class="drawer-section-title">选择 Gateway 供应商</p>
@@ -1870,6 +1876,7 @@ async function submitClientConfiguration(clientId) {
   const plan = store.clientPreview;
   if (!plan || plan.client !== clientId) return;
   const shouldRestart = Boolean(document.querySelector('#configRestart')?.checked);
+  const seq = ++store.drawerSeq;
   const button = elements.drawerFooter.querySelector('[data-action="submit-client-config"]');
   button.disabled = true;
   button.classList.add('loading');
@@ -1887,6 +1894,7 @@ async function submitClientConfiguration(clientId) {
         : {}),
     });
     await loadState({ silent: true });
+    if (seq !== store.drawerSeq || elements.drawerLayer.hidden) return;
     const clientName = clientId === 'codex' ? 'ChatGPT / Codex' : 'Claude Desktop';
     elements.drawerBody.innerHTML = `<div class="result-card"><span class="result-icon">${icon('check')}</span>
       <h3>客户端配置已写入</h3>
@@ -1900,9 +1908,10 @@ async function submitClientConfiguration(clientId) {
       <button class="button" data-action="close-drawer">完成</button>`;
     showToast('客户端配置已写入', clientName);
   } catch (error) {
-    const changed = error.code === 'CONFIG_FILE_CHANGED_SINCE_PREVIEW';
+    if (seq !== store.drawerSeq || elements.drawerLayer.hidden) return;
+    const changed = ['CONFIG_FILE_CHANGED_SINCE_PREVIEW', 'CONFIG_TARGET_CHANGED_SINCE_PREVIEW'].includes(error.code);
     elements.drawerBody.innerHTML = `<div class="result-card error"><span class="result-icon">${icon('x')}</span>
-      <h3>${changed ? '配置文件已被外部修改' : '配置未写入'}</h3>
+      <h3>${changed ? '预览内容已变化' : '配置未写入'}</h3>
       <p>${esc(error.code || '')} · ${esc(errorMessage(error))}</p></div>`;
     elements.drawerFooter.innerHTML = `
       ${changed ? `<button class="button secondary" data-action="retry-preview-client" data-client="${esc(clientId)}">重新预览最新差异</button>` : ''}
@@ -2070,18 +2079,18 @@ async function openModelCompareDrawer(leftKeyArg = '', rightKeyArg = '') {
         label: `${provider.shortName || provider.name} · ${account.label || accId}${provider.host ? ` (${provider.host})` : ''}`,
         shortLabel: `${provider.shortName || provider.name}/${accId}`,
         status: accountStatus(account),
+        lastSuccessAt: account.catalog?.lastSuccessAt,
+        quotaSource: store.quota?.rows?.find(row => row.provider === provider.id && row.account === accId)?.data?.source
+          || (provider.kind === 'github' ? 'GitHub 周期额度（未查询）' : '未知'),
       };
     }));
   if (instances.length < 2) {
     showToast('需要至少两个账户实例', '添加第二个供应商或账户后即可进行只读模型对比。');
     return;
   }
-  const leftKey = leftKeyArg && instances.some(i => i.key === leftKeyArg) ? leftKeyArg : (store.compareLeft || instances[0].key);
-  const rightKey = rightKeyArg && instances.some(i => i.key === rightKeyArg)
-    ? rightKeyArg
-    : (store.compareRight && store.compareRight !== leftKey
-      ? store.compareRight
-      : instances.find(i => i.key !== leftKey)?.key || instances[0].key);
+  const leftKey = instances.find(i => i.key === (leftKeyArg || store.compareLeft))?.key || instances[0].key;
+  const rightKey = instances.find(i => i.key === (rightKeyArg || store.compareRight) && i.key !== leftKey)?.key
+    || instances.find(i => i.key !== leftKey).key;
   store.compareLeft = leftKey;
   store.compareRight = rightKey;
   const seq = ++store.drawerSeq;
@@ -2098,6 +2107,11 @@ async function openModelCompareDrawer(leftKeyArg = '', rightKeyArg = '') {
     ensureModels(rightInst.provider, false, rightInst.account),
   ]);
   if (store.drawerSeq !== seq || elements.drawerLayer.hidden) return;
+  for (const instance of [leftInst, rightInst]) {
+    const catalog = store.modelCatalogs[modelCacheKey(instance.provider, instance.account)];
+    instance.uncertain = !catalog || catalog.partial || catalog.stale || catalog.refresh?.ok === false;
+    instance.lastSuccessAt = catalog?.lastSuccessAt || instance.lastSuccessAt;
+  }
   elements.drawerBody.innerHTML = renderModelComparisonDrawer({
     instances, leftKey, rightKey, leftModels, rightModels,
   });
