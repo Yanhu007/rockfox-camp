@@ -1,9 +1,9 @@
 import { execFile, spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { access, constants, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, readFile, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { dirname, isAbsolute, join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -12,6 +12,7 @@ import {
 } from './antigravity.mjs';
 import { supportsAntigravity } from './capabilities.mjs';
 import { antigravitySelection, backup } from './clients.mjs';
+import { findAgy } from './clientRegistry.mjs';
 import { ProxyError, writePrivate } from './state.mjs';
 
 const execute = promisify(execFile);
@@ -19,18 +20,9 @@ const clients = ['app', 'cli'];
 const cliPath = fileURLToPath(new URL('./cli.mjs', import.meta.url));
 
 async function findCli() {
-  const paths = [...(process.env.PATH || '').split(':'), join(homedir(), '.local', 'bin'),
-    '/opt/homebrew/bin', '/usr/local/bin'];
-  for (const path of new Set(paths.filter(isAbsolute))) {
-    const file = join(path, 'agy');
-    try {
-      await access(file, constants.X_OK);
-      return file;
-    } catch (error) {
-      if (!['ENOENT', 'EACCES', 'ENOTDIR'].includes(error.code)) throw error;
-    }
-  }
-  throw new ProxyError('ANTIGRAVITY_CLI_NOT_FOUND', 409);
+  const file = await findAgy();
+  if (!file) throw new ProxyError('ANTIGRAVITY_CLI_NOT_FOUND', 409);
+  return file;
 }
 
 async function openTerminal({ directory, url, provider, account, model, expectedSnapshot }) {

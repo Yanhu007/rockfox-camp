@@ -59,7 +59,7 @@ function failure(res, status, code, id, rejection, detail) {
 export async function startGateway({
   key, providers, audit, port = 18189, maximum = 32 * 1024 * 1024,
   timeoutMs = 10 * 60_000, maximumConcurrent = 8, directory,
-  home, platform, env, accountUsage, antigravityLauncher,
+  home, platform, env, accountUsage, antigravityLauncher, clientHubOptions,
 }) {
   const knownProviders = typeof providers.providerIds === 'function'
     ? providers.providerIds()
@@ -104,7 +104,7 @@ export async function startGateway({
   let antigravity;
   const admin = createAdminConsole({
     key, providers, directory, home, platform, env,
-    maximum, timeoutMs, maximumConcurrent, accountUsage, antigravityLauncher,
+    maximum, timeoutMs, maximumConcurrent, accountUsage, antigravityLauncher, clientHubOptions,
   });
   const handle = async (req, res) => {
     const id = randomUUID();

@@ -32,7 +32,7 @@ export function renderClientRows(entries) {
     return `<section class="client-quick-row">
       <span class="client-logo">${icon(`client-${logo}`)}</span>
       <div class="client-config-title"><h2>${esc(client.name)}</h2>
-        <p>${esc(clientDescription(client))}</p></div>
+        <p>${esc(client.installation)} · ${esc(clientDescription(client))}</p></div>
       <span class="client-state" data-state="${esc(client.status)}">${clientStatus(client)}</span>
       <div class="client-quick-actions">
         <button class="button small secondary" data-action="client-details" data-client="${id}">详情</button>

@@ -1,0 +1,105 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createClientManager } from '../clientManager.mjs';
+import { installAgy, resolveAgyRelease } from '../clientInstaller.mjs';
+import { CLIENT_REGISTRY } from '../clientRegistry.mjs';
+
+async function fixture(t) {
+  const home = await mkdtemp(join(tmpdir(), 'rockfox-hub-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  return { home, directory: home, platform: 'darwin', arch: 'arm64', env: {} };
+}
+
+test('large catalog searches metadata only and never repopulates deliberately removed members', async t => {
+  const options = await fixture(t);
+  const registry = [...CLIENT_REGISTRY, ...Array.from({ length: 495 }, (_, i) => ({
+    id: `example-${i}`, name: `Example ${i}`, publisher: 'Fixture', kind: 'desktop', platforms: ['darwin'],
+  }))];
+  let probes = 0;
+  const hub = createClientManager({ ...options, registry, detect: async () => { probes++; return { status: 'installed' }; } });
+  await hub.initialize(() => ['codex', 'example-494']);
+  assert.equal(hub.members().length, 2);
+  const first = hub.catalog({});
+  assert.equal(first.total, 500);
+  assert.equal(first.entries.length, 24);
+  assert.notEqual(hub.catalog({ cursor: first.next }).entries[0].id, first.entries[0].id);
+  assert.deepEqual(hub.catalog({ q: 'AgY', kind: 'cli' }).entries.map(item => item.id), ['antigravity-cli']);
+  assert.equal(probes, 0);
+  await hub.inspect('claude');
+  assert.equal(probes, 1);
+  assert.equal(hub.members().length, 2);
+  await Promise.all([hub.membership('codex', true), hub.membership('example-494', false)]);
+  await hub.membership('codex', false);
+  const reopened = createClientManager({ ...options, registry });
+  await reopened.initialize(() => assert.fail('must not repeat migration'));
+  assert.deepEqual(reopened.members(), []);
+});
+
+test('installation requires a confirmed current release, deduplicates, cancels and recovers without replay', async t => {
+  const options = await fixture(t);
+  const client = 'antigravity-cli';
+  let attempts = 0;
+  const inputs = {
+    ...options,
+    detect: async () => ({ status: 'missing' }),
+    resolve: async () => ({ revision: 'current', version: '1.6.1' }),
+    install: async ({ signal, phase }) => {
+      attempts++;
+      await phase('downloading');
+      signal.throwIfAborted();
+      await new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+    },
+  };
+  const hub = createClientManager(inputs);
+  await hub.initialize(() => []);
+  const request = { client, confirm: true, revision: (await hub.plan(client)).revision };
+  await assert.rejects(hub.start({ ...request, confirm: false }), { code: 'CLIENT_INSTALL_CONFIRMATION_REQUIRED' });
+  await assert.rejects(hub.start({ ...request, revision: 'changed' }), { code: 'CLIENT_RELEASE_CHANGED' });
+  assert.equal(attempts, 0);
+  const [a, b] = await Promise.all([hub.start(request), hub.start(request)]);
+  assert.equal(a.id, b.id);
+  await assert.rejects(hub.membership(client, false), { code: 'CLIENT_INSTALL_BUSY' });
+  const snapshot = await readFile(join(options.home, 'client-hub.json'));
+  hub.job(a.id, true);
+  await hub.close();
+  assert.equal(hub.job(a.id).phase, 'cancelled');
+  await writeFile(join(options.home, 'client-hub.json'), snapshot);
+  const recovered = createClientManager(inputs);
+  await recovered.initialize(() => []);
+  assert.equal(recovered.job(a.id).code, 'CLIENT_INSTALL_INTERRUPTED');
+  assert.equal(attempts, 1);
+});
+
+test('installation validates official release, digest and signer before exclusive publication', {
+  skip: process.platform === 'win32',
+}, async t => {
+  const { home, env } = await fixture(t);
+  const entry = CLIENT_REGISTRY.find(item => item.id === 'antigravity-cli');
+  await writeFile(join(home, 'antigravity'), 'fixture');
+  const archive = execFileSync('/usr/bin/tar', ['-czf', '-', 'antigravity'], { cwd: home });
+  const release = {
+    version: '1.6.1', sha512: createHash('sha512').update(archive).digest('hex'),
+    url: 'https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.1-123/darwin-arm/cli_mac_arm64.tar.gz',
+  };
+  await assert.rejects(resolveAgyRelease(entry, async () => Response.json({ ...release, url: 'https://example.org' })),
+    { code: 'CLIENT_RELEASE_INVALID' });
+  const plan = await resolveAgyRelease(entry, async () => Response.json(release));
+  const run = (verify, bytes = archive) => installAgy({
+    home, env, plan, signal: AbortSignal.timeout(10000), phase: async () => {},
+  }, async () => new Response(bytes), verify);
+  const bin = join(home, '.local', 'bin');
+  await mkdir(bin, { recursive: true });
+  await assert.rejects(run(() => assert.fail('signature must not be checked'), 'wrong'), { code: 'CLIENT_CHECKSUM_FAILED' });
+  await assert.rejects(run(() => { throw new Error('wrong signer'); }), { code: 'CLIENT_SIGNATURE_FAILED' });
+  assert.deepEqual(await readdir(bin), []);
+  await run(async path => assert.equal(await readFile(path, 'utf8'), 'fixture'));
+  assert.deepEqual(await readdir(bin), ['agy']);
+  await writeFile(join(bin, 'agy'), 'user managed');
+  await assert.rejects(run(async () => {}), { code: 'CLIENT_ALREADY_INSTALLED' });
+  assert.equal(await readFile(join(bin, 'agy'), 'utf8'), 'user managed');
+});

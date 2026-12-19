@@ -56,6 +56,7 @@ import {
   renderClientPreviewParts,
   renderRestorePreviewParts,
 } from './modules/clients.js';
+import { createHubUI, installationLabel } from './modules/clientHub.js';
 
 const store = {
   view: readView(),
@@ -942,12 +943,30 @@ async function refreshAllProviders() {
     Boolean(failures));
 }
 
+const clientHub = createHubUI({
+  store, elements, api, post, openDrawer, closeDrawer, renderCurrent, showToast,
+  configure: id => openClientDrawer(id, true),
+});
+
 function renderClients() {
   const { gateway } = store.snapshot;
   const base = `${gateway.url}/v1`;
-  return `${pageHeader({ ...VIEW_META.clients, eyebrow: '本机网关', subtitle: '在支持自定义 API 地址的本机应用中手动接入，或使用下方快捷配置。' })}
-    <section class="client-api">
-      <h2>通用 API 接入</h2>
+  const clients = new Map(clientEntries(store.snapshot).map(client => [client.id, client]));
+  const members = store.snapshot.clientHub.members;
+  const rows = members.map(item => ({ ...clients.get(item.id), installation: installationLabel(item) }));
+  const hubError = store.snapshot.clientHub.error;
+  const add = '<button class="button" data-action="hub-catalog">＋ 添加客户端</button>';
+  return `${pageHeader(VIEW_META.clients, hubError ? '' : add)}
+    <section class="client-workspace">
+      <header class="client-workspace-head">
+        <div><h2>我的客户端（${members.length}）</h2><p>安装与配置分开显示，实际调用请在「请求诊断」中查看。</p></div>
+        ${members.length ? `<button class="button small secondary" data-action="hub-refresh">${icon('refresh')}重新检测</button>` : ''}
+      </header>
+      ${hubError ? emptyState('无法读取我的客户端', errorMessage({ code: hubError }))
+        : rows.length ? renderClientRows(rows) : emptyState('还没有添加客户端', '从支持目录中选择客户端，检查本机安装情况并配置网关。', add)}
+    </section>
+    <details class="client-api">
+      <summary>通用 API 接入 · 自定义客户端</summary>
       <p>统一地址汇集所有可用供应商和账户的模型。仅限本机应用和脚本，不支持浏览器直接请求。</p>
       <div class="client-api-base"><strong>Base URL</strong><code>${esc(base)}</code>
         <button class="button secondary small" data-action="copy-text" data-text="${esc(base)}">${icon('copy')}复制地址</button>
@@ -960,14 +979,7 @@ function renderClients() {
         ${codeBlock(`curl "${base}/models" -H "Authorization: Bearer $GATEWAY_API_KEY"`)}
         <p>命令示例假定本机已安全设置环境变量 GATEWAY_API_KEY。</p>
       </details>
-    </section>
-    <section class="client-workspace">
-      <header class="client-workspace-head">
-        <div><h2>快捷配置</h2><p>状态仅表示本机配置。实际调用请在「请求诊断」中查看。</p></div>
-        <span class="client-workspace-note">写入前备份 · 写入后验证</span>
-      </header>
-      ${renderClientRows(clientEntries(store.snapshot))}
-    </section>`;
+    </details>`;
 }
 
 function renderQuotaPanel() {
@@ -1323,6 +1335,8 @@ function securityItem(iconName, title, text) {
 function openDrawer({ eyebrow = '操作', title, body, footer = '' }) {
   if (elements.drawerLayer.hidden) drawerReturnFocus = document.activeElement;
   elements.drawerBody.onchange = null;
+  elements.drawerBody.onkeydown = null;
+  elements.drawerBody.scrollTop = 0;
   elements.drawerEyebrow.textContent = eyebrow;
   elements.drawerTitle.textContent = title;
   elements.drawerBody.innerHTML = body;
@@ -1517,6 +1531,9 @@ async function copyGithubLoginCode() {
 
 function closeDrawer() {
   store.drawerSeq++;
+  const fromCatalog = clientHub.fromCatalog || document.querySelector('#clientSearch');
+  clientHub.stop();
+  elements.drawerBody.onkeydown = null;
   elements.drawerBody.onchange = null;
   const activeLogin = store.loginSession;
   clearTimeout(activeLogin?.timer);
@@ -1530,7 +1547,9 @@ function closeDrawer() {
   elements.drawerBody.innerHTML = '';
   elements.drawerFooter.innerHTML = '';
   document.body.style.overflow = '';
-  if (drawerReturnFocus && drawerReturnFocus.isConnected && typeof drawerReturnFocus.focus === 'function') {
+  if (fromCatalog && store.view === 'clients') {
+    document.querySelector('[data-action="hub-catalog"]')?.focus();
+  } else if (drawerReturnFocus && drawerReturnFocus.isConnected && typeof drawerReturnFocus.focus === 'function') {
     drawerReturnFocus.focus();
   } else {
     elements.page?.focus?.();
@@ -1886,7 +1905,15 @@ async function restartClientFromDrawer(clientId) {
 }
 
 function openClientDetails(client) {
+  const member = store.snapshot.clientHub.members.find(item => item.id === client.id);
+  const installation = member?.installation;
   const rows = [
+    ['安装状态', member && installationLabel(member)],
+    ['安装位置', installation?.path],
+    ['最近检测', installation?.checkedAt && formatTime(installation.checkedAt, true)],
+    ['运行状态', installation?.running == null ? '无法确认' : installation.running ? '运行中' : '未运行'],
+    ['Copilot 扩展', installation?.extensionDetected == null ? null : installation.extensionDetected ? '已发现' : '未在默认目录发现'],
+    ['调用验证', '无法仅凭客户端配置判断，请查看请求诊断。'],
     ['配置状态', clientStatus(client)],
     ['接入方式', client.sessionClient && 'Enterprise Gateway · Gemini · Chat Completions'],
     ['读取提示', ERROR_LABELS[client.error] || client.error],
@@ -1905,7 +1932,8 @@ function openClientDetails(client) {
       <section class="drawer-section" style="margin-top:20px">
         <dl class="key-value-list">${rows.map(([label, value]) => `<div class="key-value-row"><dt>${esc(label)}</dt><dd>${esc(value || '—')}</dd></div>`).join('')}</dl>
       </section>`,
-    footer: `<button class="button" data-action="close-drawer">完成</button>`,
+    footer: `<button class="button secondary" data-action="hub-remove" data-client="${esc(client.id)}">从我的客户端移除</button>
+      <button class="button" data-action="close-drawer">完成</button>`,
   });
 }
 
@@ -2300,6 +2328,8 @@ function handlePageClick(event) {
     openModelDrawer(button.dataset.provider, button.dataset.model, button.dataset.account, button.dataset.listModel);
   }
   if (action === 'open-model-compare') openModelCompareDrawer();
+  if (action === 'hub-catalog') return clientHub.catalog();
+  if (action === 'hub-refresh') return clientHub.refresh(button);
   if (action === 'open-client-backups') openClientBackupsDrawer(button.dataset.client);
   if (action === 'clear-usage-history') clearHistoryRecords();
   if (action === 'open-diagnostic-by-id') openDiagnosticById(button.dataset.requestId);
@@ -2314,9 +2344,8 @@ function handlePageClick(event) {
     }
     document.querySelector('.model-catalog .catalog-results')?.setAttribute('data-layout', store.modelLayout);
   }
-  if (action === 'configure-client' || action === 'client-details' || action === 'client-guide') {
-    openClientDrawer(button.dataset.client, action !== 'client-details');
-  }
+  if (action === 'client-details') return openClientDrawer(button.dataset.client);
+  if (action === 'configure-client' || action === 'client-guide') return clientHub.inspect(button.dataset.client);
   if (action === 'refresh-logs') ensureLogs(true);
   if (action === 'copy-log-summary') {
     const rows = logRows().slice(0, 100).map(record =>
@@ -2341,6 +2370,7 @@ function handleDrawerClick(event) {
   const button = event.target.closest('[data-action]');
   if (!button || button.disabled) return;
   const action = button.dataset.action;
+  if (action.startsWith('hub-')) return clientHub.act(button);
   if (action === 'close-drawer') closeDrawer();
   if (action === 'submit-smoke') submitSmoke();
   if (action === 'cancel-github-login') requestLoginFlow(store.loginSession, 'DELETE');
@@ -2604,7 +2634,10 @@ function bindEvents() {
     if (store.view === 'usage') ensureUsagePage();
     if (store.view === 'overview') ensureOverviewUsage();
     if (store.view === 'connections') ensureGithubAccounts();
-    if (store.view === 'clients') ensureGithubAccounts();
+    if (store.view === 'clients') {
+      ensureGithubAccounts();
+      clientHub.refresh();
+    }
   });
   window.addEventListener('keydown', event => {
     if (elements.drawerLayer.hidden) {
@@ -2618,6 +2651,10 @@ function bindEvents() {
       return;
     }
     if (event.key === 'Escape') {
+      if (clientHub.fromCatalog) {
+        clientHub.catalog(true);
+        return;
+      }
       closeDrawer();
       return;
     }
@@ -2665,7 +2702,10 @@ function init() {
     if (store.view === 'usage') ensureUsagePage();
     if (store.view === 'overview') ensureOverviewUsage();
     if (store.view === 'connections') ensureGithubAccounts();
-    if (store.view === 'clients') ensureGithubAccounts();
+    if (store.view === 'clients') {
+      ensureGithubAccounts();
+      clientHub.refresh();
+    }
   });
   clearInterval(refreshTimer);
   refreshTimer = setInterval(() => {

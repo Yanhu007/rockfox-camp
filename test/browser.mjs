@@ -22,6 +22,7 @@ const examples = [
 const calls = [];
 const launches = [];
 let appRunning = false;
+let cliInstalled = false;
 const providers = {
   providerIds: () => ['github-personal'],
   providerDefinitions: () => [{ id: 'github-personal', name: 'GitHub Personal', kind: 'github', host: 'github.com' }],
@@ -41,6 +42,16 @@ const providers = {
 };
 const gateway = await startGateway({ port: 0, key: 'fixture', home: join(root, 'home'),
   directory, env: {}, platform: 'darwin', providers, audit: async () => {},
+  clientHubOptions: {
+    arch: 'arm64',
+    detect: async entry => ({ status: entry.id === 'antigravity-cli' && !cliInstalled ? 'missing' : 'installed' }),
+    resolve: async () => ({ version: '1.6.1', revision: 'fixture', platform: 'darwin-arm64',
+      target: '~/.local/bin/agy', url: 'https://example.invalid/fixture' }),
+    install: async ({ phase }) => {
+      await phase('verifying');
+      cliInstalled = true;
+    },
+  },
   antigravityLauncher: {
     inspect: async client => ({ running: client === 'app' && appRunning }),
     launch: async ({ client, account, model, restart }) => {
@@ -50,6 +61,19 @@ const gateway = await startGateway({ port: 0, key: 'fixture', home: join(root, '
     },
   },
 });
+
+function buttonContrasts(buttons) {
+  const lum = rgb => rgb.match(/\d+/g).slice(0, 3).map(v => v / 255)
+    .map(v => v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4)
+    .reduce((sum, v, i) => sum + v * [.2126, .7152, .0722][i], 0);
+  return buttons.map(button => {
+    let el = button;
+    while (getComputedStyle(el).backgroundColor === 'rgba(0, 0, 0, 0)') el = el.parentElement;
+    const fg = lum(getComputedStyle(button).color);
+    const bg = lum(getComputedStyle(el).backgroundColor);
+    return (Math.max(fg, bg) + .05) / (Math.min(fg, bg) + .05);
+  });
+}
 
 async function check(browser, viewport) {
   const page = await browser.newPage({ viewport });
@@ -69,6 +93,35 @@ async function check(browser, viewport) {
     if (view === 'clients') {
       appRunning = false;
       launches.length = 0;
+      const add = page.locator('.page-header [data-action="hub-catalog"]');
+      const options = page.locator('.hub-option');
+      if (!cliInstalled) {
+        assert.equal(await page.locator('.client-quick-row').count(), 0);
+        assert.equal(await page.locator('.client-api').evaluate(el => el.open), false);
+        await add.click();
+        await page.locator('#clientSearch').fill('AGY');
+        await page.locator('.hub-option:only-child[data-client="antigravity-cli"]').waitFor();
+        await page.locator('#clientSearch').press('Enter');
+        await page.locator('[data-action="hub-plan"]').waitFor();
+        await page.keyboard.press('Escape');
+        assert.equal(await page.locator('#clientSearch').inputValue(), 'AGY');
+        await options.first().click();
+        await page.locator('[data-action="hub-plan"]').click();
+        await page.locator('[data-action="hub-install"]').waitFor();
+        assert.equal(cliInstalled, false);
+        await page.locator('[data-action="hub-install"]').click();
+        await page.locator('#antigravityModel').waitFor();
+        assert.equal(await page.locator('#antigravityTarget').inputValue(), 'unified');
+        await page.locator('#drawerClose').click();
+        for (const id of ['codex', 'claude', 'vscode', 'antigravity-app']) {
+          await add.click();
+          await page.locator(`.hub-option[data-client="${id}"]`).click();
+          await page.locator('[data-action="hub-add"]').click();
+          await page.locator(`.client-quick-row [data-client="${id}"]`).first().waitFor();
+        }
+      }
+      const [refreshContrast] = await page.locator('[data-action="hub-refresh"]').evaluateAll(buttonContrasts);
+      assert(refreshContrast >= 4.5, `Client refresh contrast: ${refreshContrast}`);
       const columns = await page.locator('.client-quick-row').evaluateAll(rows => rows.map(row =>
         ['h2', '.client-state', '[data-action="client-details"]'].map(selector =>
           Math.round(row.querySelector(selector).getBoundingClientRect().left))));
@@ -157,6 +210,18 @@ async function check(browser, viewport) {
       await page.keyboard.press('Escape');
       assert.equal(launches.length, 3);
       await checkActions();
+      await page.locator('[data-action="client-details"][data-client="antigravity-cli"]').click();
+      await page.locator('[data-action="hub-remove"]').click();
+      await page.locator('[data-action="hub-confirm-remove"]').click();
+      await page.locator('[data-action="client-details"][data-client="antigravity-cli"]').waitFor({ state: 'detached' });
+      await page.reload();
+      await add.waitFor();
+      assert.equal(await page.locator('.client-quick-row').count(), 4);
+      await add.click();
+      await page.locator('.hub-option[data-client="antigravity-cli"]').click();
+      assert.equal(await page.locator('#antigravityModel').inputValue(), 'github-personal/alice/gemini-demo');
+      await page.locator('[data-action="hub-add"]').click();
+      await page.locator('[data-action="client-details"][data-client="antigravity-cli"]').waitFor();
     }
     if (view !== 'models') continue;
     const groups = page.locator('.catalog-group');
@@ -197,18 +262,7 @@ async function check(browser, viewport) {
       }
     }
   }
-  const contrast = await page.locator('.github-accounts-actions button').evaluateAll(buttons => {
-    const lum = rgb => rgb.match(/\d+/g).slice(0, 3).map(v => v / 255)
-      .map(v => v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4)
-      .reduce((sum, v, i) => sum + v * [.2126, .7152, .0722][i], 0);
-    return buttons.map(button => {
-      let el = button;
-      while (getComputedStyle(el).backgroundColor === 'rgba(0, 0, 0, 0)') el = el.parentElement;
-      const fg = lum(getComputedStyle(button).color);
-      const bg = lum(getComputedStyle(el).backgroundColor);
-      return (Math.max(fg, bg) + .05) / (Math.min(fg, bg) + .05);
-    });
-  });
+  const contrast = await page.locator('.github-accounts-actions button').evaluateAll(buttonContrasts);
   assert.equal(contrast.length, 2);
   assert(contrast.every(ratio => ratio >= 4.5), JSON.stringify(contrast));
   const menu = page.locator('.connection-more').first();

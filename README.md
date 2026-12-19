@@ -16,7 +16,7 @@ run `npm test` and `npm run build`, then follow the configuration below.
 | 任务 | 仓库文档 |
 |---|---|
 | 设计和评审变更 | [架构、开发与管理后台 UX 规范](docs/engineering-handbook.md) |
-| 规划客户端接入与安装 | [客户端接入中心：我的客户端、添加目录与安装流程（设计方案）](docs/client-hub.md) |
+| 添加、安装与管理客户端 | [我的客户端与安装](docs/deployment.md#我的客户端与安装) · [接入中心设计与路线图](docs/client-hub.md) |
 | 选择回归用例、判断验收范围 | [测试规范](docs/engineering-handbook.md#测试规范) |
 | 安装、配置、排障或回滚 | [macOS / Windows 部署手册](docs/deployment.md) · [Windows M365 专项实践](docs/windows-m365-best-practices.md) |
 | 检查候选版本、交付安装包 | [CI 与发布规范](docs/ci-and-release.md) |
@@ -229,6 +229,14 @@ frontend build dependency. The static files under `admin/` are served directly
 by the gateway and included in the package archive.
 Catalog reads can use a ten-minute cache. A successful listing alone does not
 prove that the last upstream refresh or inference succeeded.
+
+**客户端接入 → 添加客户端** opens the searchable catalog. Selecting a client
+checks its installation without installing it. **我的客户端** contains only
+imported or explicitly added clients. Removing a row does not uninstall the
+application or change its configuration, permissions or synchronization.
+On Apple Silicon Macs, the `agy` installer requires explicit confirmation,
+checks the official SHA-512 and Google signature, and will not overwrite
+an existing installation. Other clients link to official installation guides.
 
 ### Multiple Providers and accounts
 

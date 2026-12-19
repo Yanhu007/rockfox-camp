@@ -295,6 +295,33 @@ test('admin model discovery, smoke test, metrics and logs use the existing gatew
   assert.equal((await invalidRange.json()).error.code, 'INVALID_USAGE_RANGE');
 });
 
+test('client hub imports known routes only once and removal never changes client configuration', async t => {
+  const { home, directory, admin, gateway } = await fixture(t);
+  await mkdir(join(home, '.codex'), { recursive: true });
+  await writeFile(join(home, '.codex', 'config.toml'),
+    'model_provider = "copilot_local_other"\n[model_providers.copilot_local_other]\nbase_url = "http://127.0.0.1:1/v1"\n');
+  const vscode = join(home, 'Library', 'Application Support', 'Code', 'User');
+  await mkdir(vscode, { recursive: true });
+  await writeFile(join(vscode, 'chatLanguageModels.json'), JSON.stringify([
+    { vendor: 'customendpoint', models: [{ url: `${gateway.url}/v1/chat/completions` }] },
+  ]));
+  const profile = join(directory, 'antigravity-app.json');
+  const content = JSON.stringify({ provider: 'unified', account: null, model: null });
+  await writeFile(profile, content);
+  const members = async () => (await (await admin('/admin/api/state')).json()).clientHub.members.map(x => x.id);
+  assert.deepEqual(await members(), ['vscode', 'antigravity-app']);
+  const path = '/admin/api/clients/members/antigravity-app?confirm=true';
+  assert.equal((await admin(path, { method: 'DELETE' })).status, 403);
+  assert.equal((await admin(path, { method: 'DELETE', headers: { Origin: gateway.url } })).status, 200);
+  assert.deepEqual(await members(), ['vscode']);
+  assert.equal(await readFile(profile, 'utf8'), content);
+  const body = JSON.stringify({ client: 'antigravity-app' });
+  const headers = { Origin: gateway.url, 'Content-Type': 'application/json' };
+  assert.equal((await admin('/admin/api/clients/inspect', { method: 'POST', headers, body })).status, 200);
+  assert.deepEqual(await members(), ['vscode']);
+  assert.equal((await admin('/admin/api/clients/members', { method: 'POST', headers, body })).status, 409);
+});
+
 test('admin client inspection distinguishes missing, inactive and different gateway configurations', async t => {
   const f = await fixture(t);
   const clients = async () => (await (await f.admin('/admin/api/state')).json()).clients;

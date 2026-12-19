@@ -1,4 +1,5 @@
 .client-api {
+  margin-top: 18px;
   margin-bottom: 18px;
   padding: 20px;
   background: var(--surface);
@@ -7,10 +8,51 @@
   overflow-wrap: anywhere;
 }
 
-.client-api h2 {
+.client-api > summary {
   margin: 0;
   font-size: 16px;
+  font-weight: 650;
 }
+
+.hub-navigation, .hub-inline, .hub-filters {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.hub-navigation { padding: 12px 20px; border-bottom: 1px solid var(--line); }
+.hub-filters { margin-bottom: 16px; color: var(--muted); font-size: 13px; }
+.hub-filters .search-box { flex: 1 1 100%; width: 100%; }
+.hub-filters select { padding: 7px 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); }
+.hub-option {
+  display: grid;
+  width: 100%;
+  text-align: left;
+  align-items: center;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  gap: 10px;
+  padding: 14px 4px;
+  border: none;
+  border-bottom: 1px solid var(--line);
+  background: transparent;
+  color: var(--ink);
+  cursor: pointer;
+}
+.hub-option:hover:not(:disabled), .hub-option:focus-visible { background: var(--surface-soft); }
+.hub-option small { display: block; color: var(--muted); font-size: 12px; }
+.hub-option strong { display: block; margin-bottom: 3px; overflow-wrap: anywhere; }
+.hub-option:disabled { opacity: .7; cursor: not-allowed; }
+.client-workspace > .empty-state { grid-column: 1 / -1; }
+.client-workspace-head .button.secondary {
+  background: var(--surface);
+  color: #303831;
+  border-color: #5d665b;
+}
+.client-workspace-head .button.secondary:hover {
+  color: white;
+  background: #343a33;
+}
+.drawer-footer:has([data-action^="hub-"]) { flex-wrap: wrap; }
 
 .client-api p,
 .client-api details,

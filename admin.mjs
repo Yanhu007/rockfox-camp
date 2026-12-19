@@ -12,6 +12,7 @@ import {
 } from './clients.mjs';
 import { restartClientApp } from './clientApps.mjs';
 import { createAntigravityClients } from './antigravityClients.mjs';
+import { createClientManager } from './clientManager.mjs';
 import { createAccountUsage } from './accountUsage.mjs';
 import { ProxyError } from './state.mjs';
 import { summarizeInferenceUsage } from './usage.mjs';
@@ -47,7 +48,7 @@ const STATIC_ASSETS = new Map([
   ['/admin/', ['./admin/index.html', 'text/html; charset=utf-8']],
   ['/admin/app.js', ['./admin/app.js', 'text/javascript; charset=utf-8']],
   ['/admin/shared/capabilities.mjs', ['./capabilities.mjs', 'text/javascript; charset=utf-8']],
-  ...['format', 'models', 'accounts', 'usage', 'diagnostics', 'clients'].map(name =>
+  ...['format', 'models', 'accounts', 'usage', 'diagnostics', 'clients', 'clientHub'].map(name =>
     [`/admin/modules/${name}.js`, [`./admin/modules/${name}.js`, 'text/javascript; charset=utf-8']]),
   ['/admin/styles.css', ['./admin/styles.css', 'text/css; charset=utf-8']],
   ...['console', 'accounts', 'models', 'clients', 'usage'].map(name =>
@@ -498,7 +499,9 @@ export function createAdminConsole({
   maximumConcurrent = 8,
   accountUsage: suppliedAccountUsage,
   antigravityLauncher,
+  clientHubOptions,
 }) {
+  const hub = createClientManager({ ...clientHubOptions, directory, home, platform, env });
   const startedAt = new Date().toISOString();
   const sessions = new Map();
   const providerChecks = new Map();
@@ -1156,11 +1159,28 @@ export function createAdminConsole({
     };
   };
 
+  const inspectLocalClients = runtime => inspectClients({
+    directory, home, platform, env, url: runtime.url, m365Supported: supported('m365'),
+  });
+  const initializeHub = (runtime, inspected, sessions) => hub.initialize(async () => {
+    const legacy = inspected || await inspectLocalClients(runtime);
+    const saved = sessions || await antigravity.state();
+    return [
+      ...legacy.clients.filter(item => item.status === 'configured').map(item => item.id),
+      ...saved.filter(item => item.saved).map(item => `antigravity-${item.client}`),
+    ];
+  });
   const state = async runtime => {
     await hydrateHistory();
-    const inspection = await inspectClients({
-      directory, home, platform, env, url: runtime.url, m365Supported: supported('m365'),
-    });
+    const inspection = await inspectLocalClients(runtime);
+    const sessions = await antigravity.state();
+    let clientHub;
+    try {
+      await initializeHub(runtime, inspection, sessions);
+      clientHub = { members: hub.members() };
+    } catch (error) {
+      clientHub = { members: [], error: error instanceof ProxyError ? error.code : 'CLIENT_STATE_WRITE_FAILED' };
+    }
     const accounts = await accountStates(AbortSignal.timeout(20_000));
     const accountsByProvider = new Map(accounts.map(item => [item.providerId, item]));
     const summaries = {
@@ -1178,7 +1198,8 @@ export function createAdminConsole({
         providerSummary(provider.id, inspection, accountsByProvider.get(provider.id))),
       metrics: metricSummary(records, runtime.active, maximumConcurrent),
       clients: inspection.clients,
-      antigravity: await antigravity.state(),
+      antigravity: sessions,
+      clientHub,
       limits: {
         maximumConcurrent,
         maximumRequestBytes: maximum,
@@ -1205,7 +1226,7 @@ export function createAdminConsole({
   const api = async (req, res, requestUrl, runtime) => {
     const path = requestUrl.pathname;
     if (req.headers['sec-fetch-site'] === 'cross-site') throwAdmin('INVALID_ADMIN_ORIGIN', 403);
-    if (req.method === 'POST' && runtime.closing) {
+    if (['POST', 'DELETE'].includes(req.method) && runtime.closing) {
       throwAdmin('GATEWAY_ADMISSION_STOPPED', 503);
     }
     if (req.method === 'GET' && path === '/admin/api/state') {
@@ -1507,7 +1528,10 @@ export function createAdminConsole({
       return;
     }
     if (req.method === 'POST' && path === '/admin/api/configure') {
-      reply(res, 200, await configureClient(runtime, await requestJson(req)));
+      await initializeHub(runtime);
+      const result = await configureClient(runtime, await requestJson(req));
+      await hub.membership(result.client, true);
+      reply(res, 200, result);
       return;
     }
     if (req.method === 'POST' && path === '/admin/api/antigravity/preview') {
@@ -1515,7 +1539,46 @@ export function createAdminConsole({
       return;
     }
     if (req.method === 'POST' && path === '/admin/api/antigravity/configure') {
-      reply(res, 200, await antigravity.configure(runtime, await requestJson(req)));
+      await initializeHub(runtime);
+      const body = await requestJson(req);
+      const result = await antigravity.configure(runtime, body);
+      await hub.membership(`antigravity-${body.client}`, true);
+      reply(res, 200, result);
+      return;
+    }
+    if (path.startsWith('/admin/api/clients/')) await initializeHub(runtime);
+    if (req.method === 'GET' && path === '/admin/api/clients/catalog') {
+      reply(res, 200, hub.catalog(Object.fromEntries(requestUrl.searchParams)));
+      return;
+    }
+    if (req.method === 'POST' && path === '/admin/api/clients/inspect') {
+      const { client } = await requestJson(req);
+      reply(res, 200, await hub.inspect(client));
+      return;
+    }
+    if (req.method === 'POST' && path === '/admin/api/clients/members') {
+      const { client, confirm } = await requestJson(req);
+      if (confirm !== true) throwAdmin('CONFIGURATION_CONFIRMATION_REQUIRED', 409);
+      reply(res, 200, { members: await hub.membership(client, true) });
+      return;
+    }
+    const removeMember = /^\/admin\/api\/clients\/members\/([\w-]+)$/.exec(path);
+    if (req.method === 'DELETE' && removeMember) {
+      if (requestUrl.searchParams.get('confirm') !== 'true') throwAdmin('CONFIGURATION_CONFIRMATION_REQUIRED', 409);
+      reply(res, 200, { members: await hub.membership(removeMember[1], false) });
+      return;
+    }
+    if (req.method === 'POST' && path === '/admin/api/clients/install/preview') {
+      reply(res, 200, await hub.plan((await requestJson(req)).client));
+      return;
+    }
+    if (req.method === 'POST' && path === '/admin/api/clients/install') {
+      reply(res, 202, await hub.start(await requestJson(req)));
+      return;
+    }
+    const job = /^\/admin\/api\/clients\/jobs\/([\da-f-]+)(\/cancel)?$/.exec(path);
+    if (job && req.method === (job[2] ? 'POST' : 'GET')) {
+      reply(res, 200, hub.job(job[1], Boolean(job[2])));
       return;
     }
     if (req.method === 'POST' && path === '/admin/api/clients/restart') {
@@ -1587,7 +1650,7 @@ export function createAdminConsole({
   };
 
   return {
-    close: antigravity.close,
+    close: () => Promise.all([antigravity.close(), hub.close()]),
     record(record) {
       remember(record);
     },

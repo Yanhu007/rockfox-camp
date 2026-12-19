@@ -1,0 +1,202 @@
+import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { CLIENT_REGISTRY, detectClient, supportsClient } from './clientRegistry.mjs';
+import { installAgy, resolveAgyRelease } from './clientInstaller.mjs';
+import { ProxyError, writePrivate } from './state.mjs';
+
+const terminal = new Set(['completed', 'failed', 'cancelled']);
+const active = job => job && !terminal.has(job.phase);
+
+export function createClientManager({
+  directory, home, platform, env, arch = process.arch, registry = CLIENT_REGISTRY,
+  detect = detectClient, resolve = resolveAgyRelease, install = installAgy,
+}) {
+  const byId = new Map(registry.map(entry => [entry.id, entry]));
+  const file = directory && join(directory, 'client-hub.json');
+  const inspections = new Map();
+  const probes = new Map();
+  let data;
+  let queue = Promise.resolve();
+  let task;
+  let cancel;
+  let preview;
+
+  function serial(fn) {
+    const result = queue.then(fn);
+    queue = result.catch(() => {}); // Return failures to the caller without blocking later operations.
+    return result;
+  }
+  async function persist(next) {
+    if (file) await writePrivate(file, JSON.stringify(next));
+    data = next;
+  }
+  function entry(id) {
+    if (!byId.has(id)) throw new ProxyError('INVALID_CLIENT', 400);
+    return byId.get(id);
+  }
+  function automatic(id) {
+    return entry(id).installer === 'agy-darwin-arm64' && platform === 'darwin' && arch === 'arm64'
+      && Boolean(file) && (install !== installAgy || (home === homedir() && process.platform === platform && process.arch === arch));
+  }
+  async function inspect(id) {
+    const definition = entry(id);
+    if (probes.has(id)) return probes.get(id);
+    const probe = (async () => {
+      let result;
+      try {
+        result = supportsClient(definition, platform, arch)
+          ? await detect(definition, { home, platform, env, arch }) : { status: 'unsupported' };
+      } catch (error) {
+        result = { status: 'error', code: error instanceof ProxyError ? error.code : 'CLIENT_DETECTION_FAILED' };
+      }
+      const inspection = { ...result, checkedAt: new Date().toISOString() };
+      inspections.set(id, inspection);
+      return inspection;
+    })();
+    probes.set(id, probe);
+    try { return await probe; } finally { probes.delete(id); }
+  }
+  function summarize(id) {
+    const item = entry(id);
+    return {
+      id, name: item.name, kind: item.kind, publisher: item.publisher, url: item.url,
+      supported: supportsClient(item, platform, arch), automatic: automatic(id),
+      added: data.members.includes(id), installation: inspections.get(id) || { status: 'unknown' },
+      job: data.job?.client === id ? data.job : null,
+    };
+  }
+  async function initialize(seed) {
+    if (data) return;
+    await serial(async () => {
+      if (data) return;
+      let saved;
+      if (file) {
+        try { saved = JSON.parse(await readFile(file, 'utf8')); }
+        catch (error) {
+          if (error.code !== 'ENOENT') throw new ProxyError('CLIENT_HUB_UNREADABLE', 500);
+        }
+      }
+      if (saved === undefined) {
+        const ids = await seed();
+        await persist({ version: 1, members: [...new Set(ids.filter(id => byId.has(id)))], job: null });
+        return;
+      }
+      if (saved?.version !== 1 || !Array.isArray(saved.members) || saved.members.some(id => typeof id !== 'string')
+        || new Set(saved.members).size !== saved.members.length) {
+        throw new ProxyError('CLIENT_HUB_UNREADABLE', 500);
+      }
+      if (saved.job != null) {
+        const { id, client, phase, version, code } = saved.job;
+        if (!/^[\da-f-]{36}$/.test(id) || client !== 'antigravity-cli' || !saved.members.includes(client)
+          || !/^\d+\.\d+\.\d+$/.test(version) || (code && !/^[A-Z_]+$/.test(code))
+          || (!terminal.has(phase) && !['pending', 'downloading', 'verifying', 'installing', 'inspecting'].includes(phase))) {
+          throw new ProxyError('CLIENT_HUB_UNREADABLE', 500);
+        }
+        saved.job = { id, client, phase, version, code };
+      }
+      if (active(saved.job)) {
+        const result = await inspect(saved.job.client);
+        saved.job = result.status === 'installed'
+          ? { ...saved.job, phase: 'completed' }
+          : { ...saved.job, phase: 'failed', code: 'CLIENT_INSTALL_INTERRUPTED' };
+        await persist(saved);
+      } else data = saved;
+    });
+  }
+  function members() {
+    return data.members.filter(id => byId.has(id)).map(summarize);
+  }
+  function membership(id, add) {
+    entry(id);
+    return serial(async () => {
+      if (!add && data.job?.client === id && active(data.job)) throw new ProxyError('CLIENT_INSTALL_BUSY', 409);
+      if (data.members.includes(id) !== add) {
+        await persist({ ...data, members: add ? [...data.members, id] : data.members.filter(item => item !== id),
+          job: !add && data.job?.client === id ? null : data.job });
+      }
+      return members();
+    });
+  }
+  async function plan(id) {
+    if (!automatic(id)) throw new ProxyError('CLIENT_MANUAL_INSTALL_REQUIRED', 409);
+    const result = await inspect(id);
+    if (result.status !== 'missing') throw new ProxyError(result.code || 'CLIENT_NOT_MISSING', 409);
+    return resolve(entry(id));
+  }
+  async function run(job, release, controller) {
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(180000)]);
+    const phase = (name, code) => serial(async () => {
+      if (!terminal.has(name)) signal.throwIfAborted();
+      await persist({ ...data, job: { ...job, phase: name, code } });
+    });
+    try {
+      await install({ plan: release, home, env, signal, phase });
+      await phase('inspecting');
+      const result = await inspect(job.client);
+      if (result.status !== 'installed') throw new ProxyError('CLIENT_INSTALL_NOT_VERIFIED', 409);
+      await phase('completed');
+    } catch (error) {
+      const code = error instanceof ProxyError ? error.code
+        : signal.aborted ? 'CLIENT_INSTALL_INTERRUPTED' : 'CLIENT_INSTALL_FAILED';
+      await phase(controller.signal.aborted ? 'cancelled' : 'failed', code);
+    }
+  }
+  return {
+    initialize, members, membership,
+    catalog({ q = '', kind = '', cursor = '0', all = 'false' }) {
+      if (!/^\d{1,8}$/.test(cursor) || q.length > 128) throw new ProxyError('INVALID_CLIENT_QUERY', 400);
+      const query = q.trim().toLowerCase();
+      const found = registry.filter(item => (all === 'true' || supportsClient(item, platform, arch))
+        && (!kind || kind === item.kind)
+        && [item.name, item.publisher, item.id, ...(item.aliases || [])].some(text => text.toLowerCase().includes(query)));
+      const start = Number(cursor);
+      return { entries: found.slice(start, start + 24).map(item => summarize(item.id)),
+        next: start + 24 < found.length ? String(start + 24) : null, total: found.length };
+    },
+    async inspect(id) {
+      await inspect(id);
+      return summarize(id);
+    },
+    async plan(id) {
+      const release = await plan(id);
+      preview = { client: id, revision: release.revision };
+      return release;
+    },
+    async start({ client, revision, confirm }) {
+      if (confirm !== true || !revision) throw new ProxyError('CLIENT_INSTALL_CONFIRMATION_REQUIRED', 409);
+      if (!automatic(client)) throw new ProxyError('CLIENT_MANUAL_INSTALL_REQUIRED', 409);
+      if (active(data.job)) return data.job;
+      if (preview?.client !== client || revision !== preview.revision) throw new ProxyError('CLIENT_RELEASE_CHANGED', 409);
+      const release = await plan(client);
+      if (release.revision !== revision) throw new ProxyError('CLIENT_RELEASE_CHANGED', 409);
+      return serial(async () => {
+        if (active(data.job)) return data.job;
+        if (preview?.revision !== revision) throw new ProxyError('CLIENT_RELEASE_CHANGED', 409);
+        preview = null;
+        const job = { id: randomUUID(), client, phase: 'pending', version: release.version };
+        await persist({ ...data, members: [...new Set([...data.members, client])], job });
+        cancel = new AbortController();
+        task = run(job, release, cancel).catch(() => {
+          data.job = { ...job, phase: 'failed', code: 'CLIENT_STATE_WRITE_FAILED' };
+          process.stderr.write('CLIENT_STATE_WRITE_FAILED\n');
+        });
+        return job;
+      });
+    },
+    job(id, abort = false) {
+      if (data.job?.id !== id) throw new ProxyError('CLIENT_JOB_NOT_FOUND', 404);
+      if (abort && active(data.job)) {
+        if (['installing', 'inspecting'].includes(data.job.phase)) throw new ProxyError('CLIENT_INSTALL_BUSY', 409);
+        cancel.abort();
+      }
+      return data.job;
+    },
+    async close() {
+      if (active(data?.job) && !['installing', 'inspecting'].includes(data.job.phase)) cancel?.abort();
+      await task;
+      await queue;
+    },
+  };
+}

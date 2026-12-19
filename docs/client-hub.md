@@ -1,6 +1,6 @@
 # 客户端接入中心：产品设计与实施计划
 
-> 状态：目标设计，分阶段实施。当前版本的实际接入方式见[部署手册](deployment.md)。本文中的客户端目录、自动安装和任务接口不是已发布能力。
+> 状态：首版已实现个人列表、搜索目录、一次性迁移、检测与安装任务。自动安装仅面向 macOS Apple Silicon 上的 Antigravity CLI，尚未在用户环境执行真实安装。其他客户端提供官方指引。以下为完整目标，现阶段能力边界见[部署手册](deployment.md)。
 
 **客户端页回答「我在用什么」，添加入口回答「Rockfox 支持什么」。** 即使支持 500 款客户端，用户只添加了两款，主页也只展示两行。Rockfox 帮用户完成接入，不接管软件的生命周期。
 
@@ -103,7 +103,7 @@ flowchart TD
 
 ## 四、架构与数据
 
-目前 [admin.mjs](../admin.mjs) 检查客户端配置，[clientApps.mjs](../clientApps.mjs) 管理部分桌面操作，[antigravityClients.mjs](../antigravityClients.mjs) 处理 App 和 CLI，[前端客户端模块](../admin/modules/clients.js) 合并列表。改造时保留既有配置、备份和模型检查逻辑，逐步统一入口，不为每个新增客户端复制一套页面。
+首版由 [clientRegistry.mjs](../clientRegistry.mjs) 提供目录和安装检测，[clientManager.mjs](../clientManager.mjs) 持久化个人列表和最近的安装任务，[clientInstaller.mjs](../clientInstaller.mjs) 处理 Google 发布清单与安装。[添加抽屉](../admin/modules/clientHub.js) 复用原有配置和备份流程。`/admin/api/state` 通过 `clientHub.members` 提供主页数据；兼容字段 `clients` 和 `antigravity` 仍只检查原有五项的配置文件，不随目录规模增长。安装探测只面向已添加或明确选中的客户端。
 
 | 建议组件 | 职责 |
 |---|---|
@@ -118,7 +118,7 @@ flowchart TD
 
 ### 管理接口草案
 
-沿用现有同源管理会话、写操作来源校验和脱敏错误响应。下列路径以 `/admin/api/clients` 为前缀，仅表示拟新增的职责；既有配置、预览、恢复接口逐步接到协调器，不要求一次性替换。
+沿用现有同源管理会话、写操作来源校验和脱敏错误响应。下列路径以 `/admin/api/clients` 为前缀；成员变更与安装需要显式 `confirm`，安装还需回传预览的 `revision`。既有配置、预览、恢复接口继续可用。
 
 | 请求 | 语义 |
 |---|---|
@@ -144,6 +144,8 @@ flowchart TD
 | 客户端或网关退出 | 各自独立；遵守[生命周期隔离规范](engineering-handbook.md#目录与写入边界)，不终止另一方或自动重放请求 |
 
 ## 五、实施顺序与验收
+
+当前以 P1–P3 为首批范围。macOS 检查标准路径、应用标识和版本，CLI 已安装但无法可靠确认版本时不展示推测版本；非原生平台不承诺安装检测。VS Code 扩展目录的检测结果不能证明扩展已启用。P4 桌面辅助安装、P5 跨平台适配及原生调用归属仍待实施。
 
 | 阶段 | 交付范围 | 通过条件 |
 |---|---|---|

@@ -1,0 +1,108 @@
+import { execFile } from 'node:child_process';
+import { access, constants, lstat, readdir, stat } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { isAbsolute, join } from 'node:path';
+import { promisify } from 'node:util';
+import { CLIENT_APPS } from './clientApps.mjs';
+import { appExecutable, appRunning, checkGatewaySettings } from './antigravity.mjs';
+import { ProxyError } from './state.mjs';
+
+const execute = promisify(execFile);
+const desktop = ['darwin', 'win32'];
+export const CLIENT_REGISTRY = [
+  { id: 'codex', name: 'ChatGPT / Codex', publisher: 'OpenAI', kind: 'desktop', platforms: desktop,
+    url: 'https://chatgpt.com/download/', ...macApp('codex') },
+  { id: 'claude', name: 'Claude Desktop', publisher: 'Anthropic', kind: 'desktop', platforms: desktop,
+    url: 'https://claude.com/download', ...macApp('claude') },
+  { id: 'vscode', name: 'VS Code Copilot', publisher: 'Microsoft', kind: 'ide', platforms: desktop,
+    aliases: ['visual studio code', 'github copilot'], url: 'https://code.visualstudio.com/download',
+    bundle: 'com.microsoft.VSCode', app: '/Applications/Visual Studio Code.app' },
+  { id: 'antigravity-app', name: 'Google Antigravity App', publisher: 'Google', kind: 'desktop',
+    platforms: ['darwin'], url: 'https://antigravity.google/download/', minimum: '2.15.0',
+    bundle: 'com.google.antigravity', app: '/Applications/Antigravity.app' },
+  { id: 'antigravity-cli', name: 'Google Antigravity CLI', publisher: 'Google', kind: 'cli',
+    platforms: ['darwin-arm64', 'linux-x64'], aliases: ['agy'], minimum: '1.2.15', installer: 'agy-darwin-arm64',
+    url: 'https://antigravity.google/docs/getting-started/?tab=cli' },
+];
+
+function macApp(id) {
+  return { bundle: CLIENT_APPS[id].darwinBundleId, app: CLIENT_APPS[id].darwinAppPath };
+}
+
+export function supportsClient(entry, platform, arch) {
+  return entry.platforms.includes(platform) || entry.platforms.includes(`${platform}-${arch}`);
+}
+
+export async function findAgy(home = homedir(), env = process.env) {
+  const paths = [...(env.PATH || '').split(':'), join(home, '.local', 'bin')];
+  if (home === homedir()) paths.push('/opt/homebrew/bin', '/usr/local/bin');
+  for (const path of new Set(paths.filter(isAbsolute))) {
+    const file = join(path, 'agy');
+    try { await lstat(file); }
+    catch (error) {
+      if (error.code === 'ENOENT') continue;
+      throw error;
+    }
+    if (!(await stat(file)).isFile()) throw new ProxyError('INVALID_AGY_EXECUTABLE', 409);
+    await access(file, constants.X_OK);
+    return file;
+  }
+  return null;
+}
+
+export async function verifyAgy(file) {
+  await execute('/usr/bin/codesign', ['--verify', '--strict', '-R',
+    '=anchor apple generic and certificate leaf[subject.OU] = "EQHXZ8M8AV"', file], { timeout: 15000 });
+}
+
+export function compatibleVersion(version, minimum) {
+  if (!/^\d+\.\d+\.\d+$/.test(version)) return false;
+  const parts = version.split('.').map(Number);
+  for (const [i, required] of minimum.split('.').map(Number).entries()) {
+    if (parts[i] !== required) return parts[i] > required;
+  }
+  return true;
+}
+
+async function inspectMacApp(entry, home) {
+  try { await access(entry.app); }
+  catch (error) {
+    if (error.code === 'ENOENT') return { status: 'missing' };
+    throw error;
+  }
+  const info = async field => (await execute('/usr/bin/plutil',
+    ['-extract', field, 'raw', '-o', '-', join(entry.app, 'Contents/Info.plist')], { timeout: 5000 })).stdout.trim();
+  const bundle = await info('CFBundleIdentifier');
+  if (bundle !== entry.bundle) throw new ProxyError('CLIENT_IDENTITY_MISMATCH', 409);
+  const version = await info('CFBundleShortVersionString');
+  const result = { status: 'installed', path: entry.app, version };
+  if (entry.minimum && !compatibleVersion(version, entry.minimum)) return { ...result, status: 'incompatible' };
+  if (entry.id === 'antigravity-app') {
+    await appExecutable();
+    result.running = await appRunning();
+  } else {
+    const { stdout } = await execute('/bin/ps', ['-U', String(process.getuid()), '-o', 'comm='], { timeout: 5000 });
+    result.running = stdout.split('\n').some(line => line.trim().startsWith(`${entry.app}/Contents/MacOS/`));
+  }
+  if (entry.id === 'vscode') {
+    const extensions = await readdir(join(home, '.vscode', 'extensions')).catch(error => {
+      if (error.code === 'ENOENT') return [];
+      throw error;
+    });
+    result.extensionDetected = extensions.some(name => /^github\.copilot(?:-chat)?-\d/i.test(name));
+  }
+  return result;
+}
+
+export async function detectClient(entry, { home, platform, env }) {
+  if (home !== homedir() || platform !== process.platform) return { status: 'unknown' };
+  if (entry.id.startsWith('antigravity-')) await checkGatewaySettings();
+  if (entry.id === 'antigravity-cli') {
+    const file = await findAgy(home, env);
+    if (!file) return { status: 'missing' };
+    if (platform === 'darwin') await verifyAgy(file);
+    return { status: 'installed', path: file.startsWith(`${home}/`) ? `~${file.slice(home.length)}` : file };
+  }
+  if (platform !== 'darwin') return { status: 'unknown' };
+  return inspectMacApp(entry, home);
+}
