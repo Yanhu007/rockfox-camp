@@ -1,10 +1,13 @@
 import {
   emptyState,
   esc,
+  formatBytes,
   formatDuration,
   formatPercent,
   formatTime,
   formatTokens,
+  icon,
+  overviewMetric,
 } from './format.js';
 
 export function renderUsageTimeline(summary, showCache = false) {
@@ -55,4 +58,50 @@ export function renderUsageModels(summary, { providerName }) {
       </tr>`;
     }).join('')}</tbody>
   </table></div>`;
+}
+
+export function renderUsageHistoryPanel({ history, loading, error }) {
+  if (loading && !history) {
+    return '<div class="usage-loading"><span class="skeleton skeleton-panel"></span></div>';
+  }
+  if (error) {
+    return `<div class="callout error">${icon('alert')}<span>长期用量读取失败：${esc(error)}</span></div>`;
+  }
+  if (!history) {
+    return emptyState('暂无长期用量数据', '点击刷新以同步本机按日汇总。', '', true);
+  }
+  const rows = (history.days || []).slice().reverse().map(day => `<tr>
+    <td class="mono">${esc(day.date)}</td>
+    <td>${day.requests}（${day.successfulRequests} 成功 · ${day.failedRequests} 失败）</td>
+    <td class="mono">${formatTokens(day.totalTokens)}</td>
+    <td class="mono">${formatTokens(day.inputTokens)} / ${formatTokens(day.outputTokens)}</td>
+    <td class="mono">${formatTokens(day.cachedTokens)}</td>
+  </tr>`).join('');
+  return `<section class="usage-local-section">
+    <header class="usage-section-heading">
+      <div><h2>本机长期按日趋势</h2><p>仅存储本机脱敏按日聚合计数（按请求 ID 去重），未记录的日期不会补零。</p></div>
+      <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+        <label style="display:inline-flex;align-items:center;gap:6px;font-size:13px">
+          <input id="historyEnabledToggle" type="checkbox" ${history.enabled ? 'checked' : ''}>启用长期汇总
+        </label>
+        <select id="historyRetentionSelect" class="filter-select" aria-label="保留天数">
+          ${[30, 90, 180, 365].map(d => `<option value="${d}" ${history.retentionDays === d ? 'selected' : ''}>保留 ${d} 天</option>`).join('')}
+        </select>
+        <button class="button small secondary" data-action="clear-usage-history">清空长期记录</button>
+      </div>
+    </header>
+    <div class="usage-metrics">
+      ${overviewMetric('累计 Token', formatTokens(history.totals?.totalTokens), `近 ${history.windowDays} 天窗口内有记录日`)}
+      ${overviewMetric('累计请求', String(history.totals?.requests ?? 0), `${history.totals?.successfulRequests ?? 0} 成功 · ${history.totals?.measuredRequests ?? 0} 有 usage`)}
+      ${overviewMetric('已覆盖天数', `${history.coveredDays} 天`, `未覆盖 ${history.uncoveredDays} 天（不补零）`)}
+      ${overviewMetric('本机存储占用', formatBytes(history.storageBytes), `上限 ${formatBytes(history.maxBytes)}`)}
+    </div>
+    <section class="usage-models-panel" style="margin-top:16px">
+      <header class="section-header"><div><h2>按日明细</h2><p>仅展示存在真实请求的日期</p></div></header>
+      ${rows ? `<div class="table-wrap"><table class="data-table">
+        <thead><tr><th>日期 (UTC)</th><th>请求</th><th>Total tokens</th><th>Input / Output</th><th>缓存读取</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table></div>` : emptyState('暂无按日记录', '经过网关完成推理后会自动按日聚合（关闭开关后将不再写入）。', '', true)}
+    </section>
+  </section>`;
 }

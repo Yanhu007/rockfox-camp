@@ -1,4 +1,4 @@
-import { readFile, mkdir, copyFile, chmod, writeFile } from 'node:fs/promises';
+import { readFile, mkdir, copyFile, chmod, writeFile, readdir, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -297,6 +297,127 @@ export async function planClientConfiguration({
     };
   }
   throw new ProxyError('INVALID_CLIENT', 400);
+}
+
+function sanitizeClientConfigText(text) {
+  return String(text || '')
+    .replace(/(Authorization\s*=\s*")Bearer\s+[^"]+(")/gi, '$1Bearer <REDACTED>$2')
+    .replace(/("inferenceGatewayApiKey"\s*:\s*")[^"]+(")/gi, '$1<REDACTED>$2');
+}
+
+function managedTargetForRestore(client, home, platform, env) {
+  if (client === 'codex') {
+    const dir = join(home, '.codex');
+    return {
+      dir,
+      targetPath: join(dir, 'config.toml'),
+      prefix: 'config.toml.backup-',
+      pattern: /^config\.toml\.backup-\d+$/,
+    };
+  }
+  if (client === 'claude') {
+    const dir = configureClaudePath(home, platform, env);
+    return {
+      dir,
+      targetPath: join(dir, '_meta.json'),
+      prefix: '_meta.json.backup-',
+      pattern: /^_meta\.json\.backup-\d+$/,
+    };
+  }
+  throw new ProxyError('INVALID_CLIENT', 400);
+}
+
+export async function listClientBackups({
+  client, home = homedir(), platform = process.platform, env = process.env,
+}) {
+  const spec = managedTargetForRestore(client, home, platform, env);
+  let names = [];
+  try {
+    names = await readdir(spec.dir);
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+  const backups = [];
+  for (const name of names) {
+    if (!spec.pattern.test(name)) continue;
+    const fullPath = join(spec.dir, name);
+    try {
+      const info = await stat(fullPath);
+      const stamp = Number(name.slice(spec.prefix.length));
+      backups.push({
+        id: name,
+        createdAt: Number.isFinite(stamp) && stamp > 0
+          ? new Date(stamp).toISOString()
+          : info.mtime.toISOString(),
+        sizeBytes: info.size,
+      });
+    } catch {}
+  }
+  backups.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+  return {
+    client,
+    targetRawPath: spec.targetPath,
+    currentHash: await fileContentHash(spec.targetPath),
+    backups,
+  };
+}
+
+export async function previewClientRestore({
+  client, backupId, home = homedir(), platform = process.platform, env = process.env,
+}) {
+  const spec = managedTargetForRestore(client, home, platform, env);
+  if (typeof backupId !== 'string' || !spec.pattern.test(backupId)) {
+    throw new ProxyError('INVALID_BACKUP_ID', 400);
+  }
+  const backupPath = join(spec.dir, backupId);
+  let backupContent;
+  try {
+    backupContent = await readFile(backupPath, 'utf8');
+  } catch (error) {
+    if (error.code === 'ENOENT') throw new ProxyError('BACKUP_NOT_FOUND', 404);
+    throw error;
+  }
+  const currentHash = await fileContentHash(spec.targetPath);
+  const backupHash = await fileContentHash(backupPath);
+  return {
+    client,
+    backupId,
+    targetRawPath: spec.targetPath,
+    currentHash,
+    backupHash,
+    diffPreview: sanitizeClientConfigText(backupContent),
+    note: '恢复前会先为当前配置再创建一份私有备份；预览内容已自动脱敏，不会显示本机密钥，且不修改无关文件。',
+  };
+}
+
+export async function restoreClientBackup({
+  client, backupId, expectedCurrentHash, home = homedir(), platform = process.platform, env = process.env,
+}) {
+  const spec = managedTargetForRestore(client, home, platform, env);
+  if (typeof backupId !== 'string' || !spec.pattern.test(backupId)) {
+    throw new ProxyError('INVALID_BACKUP_ID', 400);
+  }
+  const backupPath = join(spec.dir, backupId);
+  let backupContent;
+  try {
+    backupContent = await readFile(backupPath, 'utf8');
+  } catch (error) {
+    if (error.code === 'ENOENT') throw new ProxyError('BACKUP_NOT_FOUND', 404);
+    throw error;
+  }
+  const currentHash = await fileContentHash(spec.targetPath);
+  if (expectedCurrentHash && currentHash !== expectedCurrentHash) {
+    throw new ProxyError('CONFIG_FILE_CHANGED_SINCE_PREVIEW', 409);
+  }
+  await mkdir(spec.dir, { recursive: true, mode: 0o700 });
+  const safetyBackup = await backup(spec.targetPath);
+  await writePrivate(spec.targetPath, backupContent);
+  return {
+    client,
+    backupId,
+    restoredPath: spec.targetPath,
+    safetyBackupCreated: Boolean(safetyBackup),
+  };
 }
 
 export async function configureClaude({

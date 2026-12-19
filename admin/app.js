@@ -35,6 +35,7 @@ import {
   modelProtocolSummary,
   modelSupportedWires as modelWires,
   preferredModel,
+  renderModelComparisonDrawer,
   renderModelDrawerParts,
   renderModelTableContent,
   wireForEndpoint,
@@ -42,9 +43,11 @@ import {
 import {
   accountStatus,
   accountSummaryFromProviders,
+  renderHealthAnalysisPanel,
   renderProviderAccountsView,
 } from './modules/accounts.js';
 import {
+  renderUsageHistoryPanel,
   renderUsageModels as renderUsageModelsTable,
   renderUsageTimeline,
 } from './modules/usage.js';
@@ -55,7 +58,9 @@ import {
 import {
   clientDescription,
   clientStatus,
+  renderBackupListBody,
   renderClientPreviewParts,
+  renderRestorePreviewParts,
 } from './modules/clients.js';
 
 const store = {
@@ -81,6 +86,9 @@ const store = {
   usageByRange: {},
   usageLoading: false,
   usageError: null,
+  usageHistory: null,
+  usageHistoryLoading: false,
+  usageHistoryError: null,
   quota: null,
   quotaError: null,
   billingContext: null,
@@ -104,6 +112,9 @@ const store = {
   currentLog: null,
   drawerSeq: 0,
   clientPreview: null,
+  restorePreview: null,
+  compareLeft: '',
+  compareRight: '',
 };
 
 const elements = {};
@@ -447,10 +458,49 @@ async function ensureOverviewUsage() {
   return loadGatewayUsage('24h', true, true);
 }
 
+async function loadUsageHistory(force = false) {
+  if (!force && store.usageHistory && !store.usageHistoryError) return store.usageHistory;
+  store.usageHistoryLoading = true;
+  store.usageHistoryError = null;
+  if (store.view === 'usage' && store.usageTab === 'history') renderCurrent();
+  try {
+    store.usageHistory = await api('/admin/api/usage/history?days=90');
+    return store.usageHistory;
+  } catch (error) {
+    store.usageHistoryError = error;
+    return null;
+  } finally {
+    store.usageHistoryLoading = false;
+    if (store.view === 'usage' && store.usageTab === 'history') renderCurrent();
+  }
+}
+
+async function updateHistorySettings(changes) {
+  try {
+    store.usageHistory = await post('/admin/api/usage/history/settings', { ...changes, confirm: true });
+    showToast('长期用量设置已更新', store.usageHistory.enabled ? `保留 ${store.usageHistory.retentionDays} 天` : '已暂停本机长期汇总');
+    if (store.view === 'usage' && store.usageTab === 'history') renderCurrent();
+  } catch (error) {
+    showToast('设置保存失败', errorMessage(error), true);
+    if (store.view === 'usage' && store.usageTab === 'history') renderCurrent();
+  }
+}
+
+async function clearHistoryRecords() {
+  try {
+    store.usageHistory = await post('/admin/api/usage/history/clear', { confirm: true });
+    showToast('长期用量记录已清空', '已删除本机按日聚合文件。');
+    if (store.view === 'usage' && store.usageTab === 'history') renderCurrent();
+  } catch (error) {
+    showToast('清空失败', errorMessage(error), true);
+  }
+}
+
 async function ensureUsagePage(force = false) {
   if (store.view !== 'usage') return;
   const tab = store.usageTab;
   const provider = store.selectedProvider;
+  if (tab === 'history') return loadUsageHistory(force);
   if (tab === 'gateway' && provider === 'unified') return loadGatewayUsage(store.usageRange, true);
   if (tab === 'billing' && providerState()?.kind !== 'github') return;
   if (tab === 'quota' && provider !== 'unified' && providerState()?.kind !== 'github') return;
@@ -638,6 +688,7 @@ function renderOverview() {
       ${overviewMetric('客户端成功率', clientSuccessValue, clientSuccessDetail)}
       ${overviewMetric('响应延迟 P95', latencyValue, latencyDetail)}
     </section>
+    ${renderHealthAnalysisPanel(store.snapshot.health)}
     ${renderOverviewTrend(usage)}
     <section class="panel home-section">
       <header class="panel-header"><h2>最近请求</h2>
@@ -727,6 +778,7 @@ function renderModels() {
   }).join('');
   const selected = providers.find(provider => provider.id === store.selectedProvider);
   return `${pageHeader(VIEW_META.models, `
+    <button class="button secondary" data-action="open-model-compare">多账户对比</button>
     <button class="button secondary" data-action="refresh-provider" data-provider="${esc(store.selectedProvider)}">${icon('refresh')}刷新目录</button>
     <button class="button" data-action="open-provider-test" data-provider="${esc(store.selectedProvider)}" ${store.selectedProvider === 'unified' || selected?.supported ? '' : 'disabled'}>${icon('bolt')}测试推理</button>
   `)}
@@ -894,6 +946,7 @@ function renderClients() {
         <span class="client-state" data-state="${esc(client.status)}">${clientStatus(client)}</span>
         <div class="client-quick-actions">
           <button class="button small secondary" data-action="client-details" data-client="${esc(client.id)}">详情</button>
+          ${guide ? '' : `<button class="button small secondary" data-action="open-client-backups" data-client="${esc(client.id)}">备份恢复</button>`}
           <button class="button small" data-action="${guide ? 'client-guide' : 'configure-client'}" data-client="${esc(client.id)}">${label}</button>
         </div>
     </section>`;
@@ -1054,8 +1107,8 @@ function renderUsage() {
   const current = store.usageRequest?.key === key && store.usageRequest.cache === store.usageByRange;
   const summary = current && store.usageByRange[key];
   const tab = store.usageTab;
-  const accountOptions = tab === 'quota' ? '' : accountModelOptions();
-  const tabs = [['gateway', '网关用量'], ['quota', '账户额度'], ['billing', '官方账单']].map(([id, label]) =>
+  const accountOptions = ['quota', 'history'].includes(tab) ? '' : accountModelOptions();
+  const tabs = [['gateway', '网关用量'], ['history', '长期趋势'], ['quota', '账户额度'], ['billing', '官方账单']].map(([id, label]) =>
     `<button data-action="usage-tab" data-tab="${id}" aria-pressed="${tab === id}">${label}</button>`).join('');
   const ranges = ['1h', '24h', '7d', '30d'].map(range =>
     `<button class="segment ${store.usageRange === range ? 'active' : ''}" data-action="usage-range" data-range="${range}">${esc(rangeLabel(range))}</button>`).join('');
@@ -1068,6 +1121,13 @@ function renderUsage() {
     <button class="button" data-action="refresh-usage">${icon('refresh')}刷新</button>
   `)}
   <div class="usage-workspace"><nav aria-label="用量来源">${tabs}</nav>`;
+  if (tab === 'history') {
+    return `${header}${renderUsageHistoryPanel({
+      history: store.usageHistory,
+      loading: store.usageHistoryLoading,
+      error: store.usageHistoryError ? errorMessage(store.usageHistoryError) : null,
+    })}</div>`;
+  }
   if (tab !== 'gateway') {
     const panel = store.githubAccountsLoading ? '<p role="status">正在读取账户…</p>'
       : tab === 'quota' ? renderQuotaPanel() : renderBillingPanel();
@@ -1912,6 +1972,124 @@ function showToast(title, message, isError = false) {
   setTimeout(() => toast.remove(), 4200);
 }
 
+async function openModelCompareDrawer(leftKeyArg = '', rightKeyArg = '') {
+  const instances = availableProviders().flatMap(provider =>
+    (provider.accounts || []).map(account => {
+      const accId = accountValue(account);
+      return {
+        key: `${provider.id}:${accId}`,
+        provider: provider.id,
+        account: accId,
+        label: `${provider.shortName || provider.name} · ${account.label || accId}${provider.host ? ` (${provider.host})` : ''}`,
+        shortLabel: `${provider.shortName || provider.name}/${accId}`,
+        status: accountStatus(account),
+      };
+    }));
+  if (instances.length < 2) {
+    showToast('需要至少两个账户实例', '添加第二个供应商或账户后即可进行只读模型对比。');
+    return;
+  }
+  const leftKey = leftKeyArg && instances.some(i => i.key === leftKeyArg) ? leftKeyArg : (store.compareLeft || instances[0].key);
+  const rightKey = rightKeyArg && instances.some(i => i.key === rightKeyArg)
+    ? rightKeyArg
+    : (store.compareRight && store.compareRight !== leftKey
+      ? store.compareRight
+      : instances.find(i => i.key !== leftKey)?.key || instances[0].key);
+  store.compareLeft = leftKey;
+  store.compareRight = rightKey;
+  const seq = ++store.drawerSeq;
+  openDrawer({
+    eyebrow: '模型目录 · 只读对比',
+    title: '多账户模型能力对比',
+    body: '<div class="loading-shell"><div class="skeleton skeleton-card"></div></div>',
+    footer: '<button class="button" data-action="close-drawer">关闭</button>',
+  });
+  const leftInst = instances.find(i => i.key === leftKey);
+  const rightInst = instances.find(i => i.key === rightKey);
+  const [leftModels, rightModels] = await Promise.all([
+    ensureModels(leftInst.provider, false, leftInst.account),
+    ensureModels(rightInst.provider, false, rightInst.account),
+  ]);
+  if (store.drawerSeq !== seq || elements.drawerLayer.hidden) return;
+  elements.drawerBody.innerHTML = renderModelComparisonDrawer({
+    instances, leftKey, rightKey, leftModels, rightModels,
+  });
+}
+
+async function openClientBackupsDrawer(clientId) {
+  store.restorePreview = null;
+  const seq = ++store.drawerSeq;
+  openDrawer({
+    eyebrow: clientId === 'codex' ? 'ChatGPT / Codex' : 'Claude Desktop',
+    title: '受管配置备份恢复',
+    body: '<div class="loading-shell"><div class="skeleton skeleton-card"></div></div>',
+    footer: '<button class="button" data-action="close-drawer">关闭</button>',
+  });
+  try {
+    const listed = await api(`/admin/api/clients/backups?client=${encodeURIComponent(clientId)}`);
+    if (store.drawerSeq !== seq || elements.drawerLayer.hidden) return;
+    elements.drawerBody.innerHTML = renderBackupListBody(listed);
+  } catch (error) {
+    if (store.drawerSeq !== seq || elements.drawerLayer.hidden) return;
+    elements.drawerBody.innerHTML = `<div class="result-card error"><span class="result-icon">${icon('x')}</span>
+      <h3>无法读取备份列表</h3><p>${esc(errorMessage(error))}</p></div>`;
+  }
+}
+
+async function previewRestoreBackup(clientId, backupId) {
+  const seq = ++store.drawerSeq;
+  elements.drawerBody.innerHTML = '<div class="loading-shell"><div class="skeleton skeleton-card"></div></div>';
+  elements.drawerFooter.innerHTML = '<button class="button secondary" data-action="close-drawer">取消</button>';
+  try {
+    const preview = await post('/admin/api/clients/restore/preview', { client: clientId, backupId });
+    if (store.drawerSeq !== seq || elements.drawerLayer.hidden) return;
+    store.restorePreview = preview;
+    const { body, footer } = renderRestorePreviewParts(preview);
+    elements.drawerBody.innerHTML = body;
+    elements.drawerFooter.innerHTML = footer;
+  } catch (error) {
+    if (store.drawerSeq !== seq || elements.drawerLayer.hidden) return;
+    elements.drawerBody.innerHTML = `<div class="result-card error"><span class="result-icon">${icon('x')}</span>
+      <h3>无法预览备份</h3><p>${esc(error.code || '')} · ${esc(errorMessage(error))}</p></div>`;
+    elements.drawerFooter.innerHTML = `<button class="button secondary" data-action="open-client-backups" data-client="${esc(clientId)}">返回列表</button>
+      <button class="button" data-action="close-drawer">关闭</button>`;
+  }
+}
+
+async function submitRestoreBackup(clientId) {
+  if (!document.querySelector('#restoreConfirmed')?.checked) return;
+  const preview = store.restorePreview;
+  if (!preview || preview.client !== clientId) return;
+  const button = elements.drawerFooter.querySelector('[data-action="submit-client-restore"]');
+  if (button) {
+    button.disabled = true;
+    button.classList.add('loading');
+    button.innerHTML = `${icon('refresh')}恢复中`;
+  }
+  try {
+    const res = await post('/admin/api/clients/restore', {
+      client: clientId,
+      backupId: preview.backupId,
+      expectedCurrentHash: preview.currentHash,
+      confirm: true,
+    });
+    await loadState({ silent: true });
+    elements.drawerBody.innerHTML = `<div class="result-card"><span class="result-icon">${icon('check')}</span>
+      <h3>配置已恢复</h3>
+      <p>已从 <code>${esc(res.backupId)}</code> 恢复至 <code>${esc(res.restoredPath)}</code>${res.safetyBackupCreated ? '（恢复前已为原文件创建安全备份）' : ''}。</p></div>`;
+    elements.drawerFooter.innerHTML = '<button class="button" data-action="close-drawer">完成</button>';
+    showToast('配置已恢复', res.backupId);
+  } catch (error) {
+    const changed = error.code === 'CONFIG_FILE_CHANGED_SINCE_PREVIEW';
+    elements.drawerBody.innerHTML = `<div class="result-card error"><span class="result-icon">${icon('x')}</span>
+      <h3>${changed ? '配置文件已被外部修改' : '恢复未执行'}</h3>
+      <p>${esc(error.code || '')} · ${esc(errorMessage(error))}</p></div>`;
+    elements.drawerFooter.innerHTML = `
+      ${changed ? `<button class="button secondary" data-action="preview-client-restore" data-client="${esc(clientId)}" data-backup-id="${esc(preview.backupId)}">重新预览</button>` : ''}
+      <button class="button" data-action="close-drawer">关闭</button>`;
+  }
+}
+
 function handlePageClick(event) {
   const viewButton = event.target.closest('[data-view-target]');
   if (viewButton) {
@@ -1987,6 +2165,10 @@ function handlePageClick(event) {
   if (action === 'open-model') {
     openModelDrawer(button.dataset.provider, button.dataset.model, button.dataset.account, button.dataset.listModel);
   }
+  if (action === 'open-model-compare') openModelCompareDrawer();
+  if (action === 'open-client-backups') openClientBackupsDrawer(button.dataset.client);
+  if (action === 'clear-usage-history') clearHistoryRecords();
+  if (action === 'open-diagnostic-by-id') openDiagnosticById(button.dataset.requestId);
   if (action === 'open-smoke') openSmokeDrawer();
   if (action === 'go-clients') navigate('clients');
   if (action === 'go-diagnostics') navigate('diagnostics');
@@ -2060,6 +2242,9 @@ function handleDrawerClick(event) {
   }
   if (action === 'submit-client-config') submitClientConfiguration(button.dataset.client);
   if (action === 'restart-client-app') restartClientFromDrawer(button.dataset.client);
+  if (action === 'open-client-backups') openClientBackupsDrawer(button.dataset.client);
+  if (action === 'preview-client-restore') previewRestoreBackup(button.dataset.client, button.dataset.backupId);
+  if (action === 'submit-client-restore') submitRestoreBackup(button.dataset.client);
   if (action === 'copy-login-code') copyGithubLoginCode();
   if (action === 'copy-text') copyText(button.dataset.text || '');
   if (action === 'copy-current-log') copyText(JSON.stringify(store.currentLog || {}, null, 2));
@@ -2117,6 +2302,14 @@ function bindEvents() {
     if (event.target.id === 'trendModel') {
       store.trendModel = event.target.value;
       ensureOverviewUsage();
+      return;
+    }
+    if (event.target.id === 'historyEnabledToggle') {
+      updateHistorySettings({ enabled: event.target.checked });
+      return;
+    }
+    if (event.target.id === 'historyRetentionSelect') {
+      updateHistorySettings({ retentionDays: Number(event.target.value) });
       return;
     }
     if (event.target.id === 'addAccountProvider') {
@@ -2181,6 +2374,15 @@ function bindEvents() {
     }
   });
   elements.drawerLayer.addEventListener('change', async event => {
+    if (event.target.id === 'restoreConfirmed') {
+      const button = elements.drawerFooter.querySelector('[data-action="submit-client-restore"]');
+      if (button) button.disabled = !event.target.checked;
+    }
+    if (event.target.id === 'compareLeft' || event.target.id === 'compareRight') {
+      const left = document.querySelector('#compareLeft')?.value;
+      const right = document.querySelector('#compareRight')?.value;
+      if (left && right) openModelCompareDrawer(left, right);
+    }
     if (event.target.id === 'configConfirmed') {
       const button = elements.drawerFooter.querySelector('[data-action="submit-client-config"]');
       if (button) button.disabled = !event.target.checked;

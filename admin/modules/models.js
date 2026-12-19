@@ -243,3 +243,61 @@ export function renderModelDrawerParts({ model, provider, usage, account, exactM
     <button class="button" data-action="test-model" ${targetAttrs} ${wires.length ? '' : 'disabled'}>${icon('bolt')}测试推理</button>`;
   return { body, footer };
 }
+
+export function renderModelComparisonDrawer({
+  instances,
+  leftKey,
+  rightKey,
+  leftModels,
+  rightModels,
+}) {
+  const options = selected => instances.map(item =>
+    `<option value="${esc(item.key)}" ${item.key === selected ? 'selected' : ''}>${esc(item.label)}</option>`).join('');
+  const leftInst = instances.find(item => item.key === leftKey);
+  const rightInst = instances.find(item => item.key === rightKey);
+  const byId = list => new Map((list || []).map(item => [item.catalogModelId || item.id, item]));
+  const mapA = byId(leftModels);
+  const mapB = byId(rightModels);
+  const allIds = [...new Set([...mapA.keys(), ...mapB.keys()])].sort();
+  const fmtLimit = value => Number.isFinite(value) ? Number(value).toLocaleString('zh-CN') : '未知';
+  const fmtModel = model => {
+    if (!model) return '未提供';
+    const wires = modelSupportedWires(model).join(', ') || '无已实现协议';
+    const ctx = fmtLimit(model.capabilities?.limits?.max_context_window_tokens);
+    const out = fmtLimit(model.capabilities?.limits?.max_output_tokens);
+    return `${wires} · ctx ${ctx} / out ${out}`;
+  };
+  const common = allIds.filter(id => mapA.has(id) && mapB.has(id));
+  const onlyA = allIds.filter(id => mapA.has(id) && !mapB.has(id));
+  const onlyB = allIds.filter(id => !mapA.has(id) && mapB.has(id));
+  const rows = allIds.slice(0, 80).map(id => {
+    const a = mapA.get(id);
+    const b = mapB.get(id);
+    const tag = a && b ? '共有' : a ? '仅左侧' : '仅右侧';
+    return `<tr>
+      <td><div class="mono">${esc(id)}</div><small>${esc(tag)}</small></td>
+      <td>${esc(fmtModel(a))}</td>
+      <td>${esc(fmtModel(b))}</td>
+    </tr>`;
+  }).join('');
+
+  return `<div class="callout">${icon('info')}<span>只读对比两个账户实例的实时模型目录、协议与上下文上限；不会切换默认账户，也不会发起任何推理请求。缺失信息均标注「未知」。</span></div>
+    <section class="drawer-section" style="margin-top:16px">
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+        <label class="field"><span class="field-label">实例 A</span><select id="compareLeft">${options(leftKey)}</select></label>
+        <label class="field"><span class="field-label">实例 B</span><select id="compareRight">${options(rightKey)}</select></label>
+      </div>
+      <dl class="key-value-list" style="margin-top:12px">
+        ${logDetailRow('实例 A 状态 / 模型数', `${leftInst?.status || '未知'} · ${leftModels ? leftModels.length : '未知'}`)}
+        ${logDetailRow('实例 B 状态 / 模型数', `${rightInst?.status || '未知'} · ${rightModels ? rightModels.length : '未知'}`)}
+        ${logDetailRow('共有 / 仅 A / 仅 B', `${common.length} / ${onlyA.length} / ${onlyB.length}`)}
+      </dl>
+    </section>
+    <section class="drawer-section" style="margin-top:16px">
+      <p class="drawer-section-title">模型能力对比（最多展示前 80 项）</p>
+      ${rows ? `<div class="table-wrap"><table class="data-table">
+        <thead><tr><th>模型 ID</th><th>${esc(leftInst?.shortLabel || '实例 A')}</th><th>${esc(rightInst?.shortLabel || '实例 B')}</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table></div>` : emptyState('暂无可对比的模型目录', '请先为所选账户刷新实时目录。', '', true)}
+    </section>`;
+}

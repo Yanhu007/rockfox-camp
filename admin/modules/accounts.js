@@ -145,3 +145,33 @@ export function renderProviderAccountsView({
     ${unassignedRows}
   </div>`;
 }
+
+export function renderHealthAnalysisPanel(health) {
+  if (!health) return '';
+  const windowDesc = `观察窗口：近 ${health.windowMinutes} 分钟 · 报警门槛：至少 ${health.minSamples} 次样本（系统不会自动切换账户或发起计费请求）`;
+  if (!health.findings?.length) {
+    const label = health.status === 'insufficient_data'
+      ? `近期样本不足（当前 ${health.evaluatedRequests} 次推理），未触发异常告警。`
+      : `近 ${health.windowMinutes} 分钟内运行健康（已评估 ${health.evaluatedRequests} 次推理）。`;
+    return `<section class="panel home-section">
+      <header class="panel-header"><h2>运行健康分析</h2><span class="status-badge connected">${health.status === 'insufficient_data' ? '样本观察中' : '运行正常'}</span></header>
+      <div class="panel-body"><p style="margin:0;color:var(--muted);font-size:13px">${esc(label)} ${esc(windowDesc)}</p></div>
+    </section>`;
+  }
+  const items = health.findings.map(item => `
+    <div style="padding:12px 16px;border-top:1px solid var(--line);display:flex;flex-wrap:wrap;justify-content:space-between;gap:10px;align-items:flex-start">
+      <div style="min-width:0;flex:1 1 260px">
+        <strong style="font-size:14px">${esc(item.title)}</strong>
+        <p style="margin:4px 0;font-size:13px;color:var(--ink)">${esc(item.explanation)}</p>
+        <small style="display:block;color:var(--muted)">建议：${esc(item.suggestion)}</small>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        ${item.evidence?.latestRequestId ? `<button class="button small secondary" data-action="open-diagnostic-by-id" data-request-id="${esc(item.evidence.latestRequestId)}">查看证据</button>` : ''}
+        ${item.provider && item.account ? `<button class="button small secondary" data-action="refresh-provider" data-provider="${esc(item.provider)}" data-account="${esc(item.account)}">${icon('refresh')}刷新目录</button>` : ''}
+      </div>
+    </div>`).join('');
+  return `<section class="panel home-section">
+    <header class="panel-header"><h2>运行健康分析 · ${health.findings.length} 项发现</h2><small style="color:var(--muted)">${esc(windowDesc)}</small></header>
+    <div>${items}</div>
+  </section>`;
+}

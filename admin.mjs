@@ -6,12 +6,21 @@ import {
   configureClaude,
   configureCodex,
   fileContentHash,
+  listClientBackups,
   planClientConfiguration,
+  previewClientRestore,
+  restoreClientBackup,
 } from './clients.mjs';
 import { restartClientApp } from './clientApps.mjs';
 import { createAccountUsage } from './accountUsage.mjs';
 import { ProxyError } from './state.mjs';
 import { summarizeInferenceUsage } from './usage.mjs';
+import {
+  clearUsageHistory,
+  syncAndReadUsageHistory,
+  updateUsageHistorySettings,
+} from './usageHistory.mjs';
+import { analyzeRuntimeHealth } from './healthAnalysis.mjs';
 import { validateGithubAccount } from './githubAccounts.mjs';
 import {
   GATEWAY_WIRES,
@@ -1240,6 +1249,10 @@ export function createAdminConsole({
         .slice(0, 12),
       serverTime: new Date().toISOString(),
     };
+    summaries.health = analyzeRuntimeHealth({
+      records,
+      providers: summaries.providers,
+    });
     return summaries;
   };
 
@@ -1409,6 +1422,34 @@ export function createAdminConsole({
       });
       return;
     }
+    if (req.method === 'GET' && path === '/admin/api/usage/history') {
+      const days = Number(requestUrl.searchParams.get('days') || 90);
+      if (!Number.isInteger(days) || days < 1 || days > 365) throwAdmin('INVALID_HISTORY_DAYS');
+      const loaded = await usageRecords();
+      reply(res, 200, await syncAndReadUsageHistory(directory, loaded.records, { days }));
+      return;
+    }
+    if (req.method === 'POST' && path === '/admin/api/usage/history/settings') {
+      const body = await requestJson(req);
+      if (body.confirm !== true) throwAdmin('USAGE_HISTORY_CONFIRMATION_REQUIRED', 409);
+      reply(res, 200, await updateUsageHistorySettings(directory, {
+        enabled: body.enabled,
+        retentionDays: body.retentionDays,
+        maxBytes: body.maxBytes,
+      }));
+      return;
+    }
+    if (req.method === 'POST' && path === '/admin/api/usage/history/clear') {
+      const body = await requestJson(req);
+      if (body.confirm !== true) throwAdmin('USAGE_HISTORY_CONFIRMATION_REQUIRED', 409);
+      reply(res, 200, await clearUsageHistory(directory));
+      return;
+    }
+    if (req.method === 'GET' && path === '/admin/api/health-analysis') {
+      const current = await state(runtime);
+      reply(res, 200, current.health);
+      return;
+    }
     if (req.method === 'GET' && path === '/admin/api/quota') {
       const force = requestUrl.searchParams.get('refresh') === 'true';
       const account = requestUrl.searchParams.get('account') || undefined;
@@ -1502,6 +1543,61 @@ export function createAdminConsole({
       reply(res, 200, { outcome: 'success', client: body.client, ...restart });
       return;
     }
+    if (req.method === 'GET' && path === '/admin/api/clients/backups') {
+      const client = requestUrl.searchParams.get('client');
+      if (!['codex', 'claude'].includes(client)) throwAdmin('INVALID_CLIENT');
+      const listed = await listClientBackups({ client, home, platform, env });
+      reply(res, 200, {
+        client: listed.client,
+        targetPath: displayPath(listed.targetRawPath, home),
+        currentHash: listed.currentHash,
+        backups: listed.backups,
+      });
+      return;
+    }
+    if (req.method === 'POST' && path === '/admin/api/clients/restore/preview') {
+      const body = await requestJson(req);
+      if (!['codex', 'claude'].includes(body.client)) throwAdmin('INVALID_CLIENT');
+      const preview = await previewClientRestore({
+        client: body.client,
+        backupId: body.backupId,
+        home,
+        platform,
+        env,
+      });
+      reply(res, 200, {
+        outcome: 'preview',
+        client: preview.client,
+        backupId: preview.backupId,
+        targetPath: displayPath(preview.targetRawPath, home),
+        currentHash: preview.currentHash,
+        backupHash: preview.backupHash,
+        diffPreview: preview.diffPreview,
+        note: preview.note,
+      });
+      return;
+    }
+    if (req.method === 'POST' && path === '/admin/api/clients/restore') {
+      const body = await requestJson(req);
+      if (body.confirm !== true) throwAdmin('RESTORE_CONFIRMATION_REQUIRED', 409);
+      if (!['codex', 'claude'].includes(body.client)) throwAdmin('INVALID_CLIENT');
+      const restored = await restoreClientBackup({
+        client: body.client,
+        backupId: body.backupId,
+        expectedCurrentHash: body.expectedCurrentHash,
+        home,
+        platform,
+        env,
+      });
+      reply(res, 200, {
+        outcome: 'success',
+        client: restored.client,
+        backupId: restored.backupId,
+        restoredPath: displayPath(restored.restoredPath, home),
+        safetyBackupCreated: restored.safetyBackupCreated,
+      });
+      return;
+    }
     throwAdmin('ADMIN_ROUTE_NOT_FOUND', 404);
   };
 
@@ -1567,6 +1663,10 @@ export function createAdminConsole({
           INCOMPLETE_MODEL_CATALOG: '模型目录不完整或处于陈旧缓存状态，为保护现有客户端配置已取消写入，请先刷新确认目录完整后再重试。',
           CONFIG_FILE_CHANGED_SINCE_PREVIEW: '目标配置文件在预览后已被外部修改，请重新预览最新差异后再写入。',
           CLIENT_RESTART_CONFIRMATION_REQUIRED: '请先确认重启客户端应用。',
+          RESTORE_CONFIRMATION_REQUIRED: '请先确认恢复备份配置。',
+          BACKUP_NOT_FOUND: '未找到指定的备份文件。',
+          INVALID_BACKUP_ID: '无效的备份文件名。',
+          USAGE_HISTORY_CONFIRMATION_REQUIRED: '请确认变更本机长期用量设置。',
           VSCODE_MANUAL_SECRET_REQUIRED: 'VS Code 密钥必须通过原生 Secret Storage 配置。',
           COPILOT_QUOTA_HTTP_401: 'GitHub 凭据已失效，请重新登录 gh。',
           COPILOT_QUOTA_HTTP_403: '当前 GitHub 账户不能读取 Copilot 周期额度。',
