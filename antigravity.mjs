@@ -1,7 +1,7 @@
 import { execFile, spawn } from 'node:child_process';
-import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { randomBytes, timingSafeEqual, X509Certificate } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:https';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,16 +10,18 @@ import { promisify } from 'node:util';
 import { supportsAntigravity } from './capabilities.mjs';
 import { antigravitySelection, fetchCompleteCatalog, scopedBase } from './clients.mjs';
 import { requestJson } from './inferenceRequest.mjs';
-import { ProxyError } from './state.mjs';
+import { ProxyError, writePrivate } from './state.mjs';
 
 const execute = promisify(execFile);
 const maximum = 32 * 1024 * 1024;
 
-async function certificate(dir) {
+async function certificate() {
+  const dir = await mkdtemp(join(tmpdir(), 'rockfox-agy-'));
   const config = join(dir, 'openssl.cnf');
   const cert = join(dir, 'gateway.pem');
   const key = join(dir, 'private.pem');
-  await writeFile(config, `[req]
+  try {
+    await writeFile(config, `[req]
 prompt = no
 distinguished_name = name
 x509_extensions = server
@@ -30,16 +32,15 @@ subjectAltName = IP:127.0.0.1
 basicConstraints = critical,CA:FALSE
 extendedKeyUsage = serverAuth
 `, { mode: 0o600 });
-  try {
     await execute(process.platform === 'darwin' ? '/usr/bin/openssl' : 'openssl',
-      ['req', '-newkey', 'rsa:2048', '-nodes', '-x509', '-days', '7', '-sha256',
+      ['req', '-newkey', 'rsa:2048', '-nodes', '-x509', '-days', '365', '-sha256',
         '-config', config, '-keyout', key, '-out', cert], { timeout: 15000, windowsHide: true });
+    return { key: await readFile(key, 'utf8'), cert: await readFile(cert, 'utf8') };
   } catch {
     throw new ProxyError('ANTIGRAVITY_TLS_SETUP_FAILED', 500, 'Check OpenSSL and the temporary directory.');
+  } finally {
+    await rm(dir, { recursive: true, force: true });
   }
-  const tls = { key: await readFile(key), cert: await readFile(cert) };
-  await rm(key);
-  return { tls, cert };
 }
 
 function json(res, status, value) {
@@ -47,31 +48,75 @@ function json(res, status, value) {
   res.end(JSON.stringify(value));
 }
 
-// One client process, one routing scope, one short-lived HTTPS listener. Neither
-// the main gateway key nor arbitrary client headers cross this boundary.
-export async function startAntigravityGateway({ url, key, provider = 'unified', account, model, expectedSnapshot }) {
+async function catalog({ url, key, provider, account, model }, signal, snapshot) {
+  const result = await fetchCompleteCatalog({ url, key, provider, account, signal, source: null, includeOthers: true });
+  if (!result.complete) throw new ProxyError(result.code || 'INCOMPLETE_MODEL_CATALOG', result.status || 503);
+  if (snapshot && result.snapshotVersion !== snapshot) throw new ProxyError('CONFIG_TARGET_CHANGED_SINCE_PREVIEW', 409);
+  return result.models.filter(item => supportsAntigravity(item, provider === 'unified') && (model == null || item.id === model));
+}
+
+function validateGateway(url) {
   if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(url)) throw new ProxyError('INVALID_GATEWAY_URL', 400);
-  antigravitySelection({ provider, account, model: model ?? null });
-  const unified = provider === 'unified';
-  const catalog = async (signal, snapshot) => {
-    const result = await fetchCompleteCatalog({ url, key, provider, account, signal, source: null, includeOthers: true });
-    if (!result.complete) throw new ProxyError(result.code || 'INCOMPLETE_MODEL_CATALOG', result.status || 503);
-    if (snapshot && result.snapshotVersion !== snapshot) throw new ProxyError('CONFIG_TARGET_CHANGED_SINCE_PREVIEW', 409);
-    return result.models.filter(item => supportsAntigravity(item, unified) && (model == null || item.id === model));
-  };
-  const initial = await catalog(undefined, expectedSnapshot);
-  if (!initial.length) throw new ProxyError('ANTIGRAVITY_GEMINI_MODEL_REQUIRED', 409);
-  if (initial.length > 32) throw new ProxyError('ANTIGRAVITY_TOO_MANY_MODELS', 409, 'Select one Gemini with --model.');
-  const ids = new Set(initial.map(item => item.id));
-  const apiKey = randomBytes(32).toString('hex');
-  const expected = Buffer.from(`Bearer ${apiKey}`);
-  const endpoint = `${scopedBase(url, provider, account)}/chat/completions`;
-  const dir = await mkdtemp(join(tmpdir(), 'rockfox-agy-'));
+}
+
+export async function antigravityControl({ url, key }, operation, body) {
+  validateGateway(url);
+  if (!['prepare', 'rotate'].includes(operation)) throw new ProxyError('ROUTE_NOT_FOUND', 404);
+  const response = await fetch(`${url}/internal/antigravity/${operation}`, {
+    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(60_000),
+    headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const result = await response.json();
+  if (!response.ok) throw new ProxyError(result.error?.code || 'ANTIGRAVITY_GATEWAY_FAILED', response.status);
+  return result;
+}
+
+export async function prepareAntigravity({ url, key, client, provider = 'unified', account, model, expectedSnapshot }) {
+  validateGateway(url);
+  const target = antigravitySelection({ provider, account, model: model ?? null });
+  const models = await catalog({ url, key, ...target }, undefined, expectedSnapshot);
+  if (!models.length) throw new ProxyError('ANTIGRAVITY_GEMINI_MODEL_REQUIRED', 409);
+  if (models.length > 32) throw new ProxyError('ANTIGRAVITY_TOO_MANY_MODELS', 409, 'Select one Gemini with --model.');
+  const ids = models.map(item => item.id);
+  const { environment } = await antigravityControl({ url, key }, 'prepare', {
+    client, provider, account, ids,
+  });
+  if (!/^https:\/\/127\.0\.0\.1:\d+$/.test(environment?.AGY_LLM_GATEWAY_URL)
+    || !/^[a-f0-9]{64}$/.test(environment.AGY_LLM_GATEWAY_API_KEY)
+    || !environment.AGY_LLM_GATEWAY_CA_CERT || environment.AGY_LLM_GATEWAY_MODELS !== ids.join(',')
+    || environment.AGY_LLM_GATEWAY_WIRE_PROTOCOL !== 'openai') {
+    throw new ProxyError('ANTIGRAVITY_ENDPOINT_UNAVAILABLE', 503);
+  }
+  return { environment };
+}
+
+function scopeFor(input) {
+  const { client, provider, account = null, ids } = input || {};
+  if (!['app', 'cli'].includes(client) || !Array.isArray(ids) || !ids.length || ids.length > 32) {
+    throw new ProxyError('ANTIGRAVITY_INVALID_SCOPE', 400);
+  }
+  for (const model of ids) {
+    if (typeof model !== 'string') throw new ProxyError('ANTIGRAVITY_INVALID_SCOPE', 400);
+    antigravitySelection({ provider, account, model });
+  }
+  return { client, provider, account, ids };
+}
+
+// The service owns the listener. Each immutable grant retains its original route
+// and menu, irrespective of later edits to either client's saved preferences.
+export function createAntigravityEndpoint({ directory, url, key }) {
+  const dir = directory && join(directory, `antigravity-https-${new URL(url).port}`);
+  const file = dir && join(dir, 'identity.json');
+  const cert = dir && join(dir, 'gateway.pem');
+  let identity;
   let server;
   let active = 0;
-  try {
-    const { tls, cert } = await certificate(dir);
-    server = createServer(tls, async (req, res) => {
+  let pending = Promise.resolve();
+  let closing = false;
+
+  function listener(tls) {
+    return createServer(tls, async (req, res) => {
       if (active >= 8) return json(res, 429, { error: { code: 'GATEWAY_BUSY' } });
       active++;
       const controller = new AbortController();
@@ -79,10 +124,14 @@ export async function startAntigravityGateway({ url, key, provider = 'unified', 
       res.once('close', () => controller.abort());
       try {
         const auth = Buffer.from(req.headers.authorization || '');
-        if (req.headers.host !== `127.0.0.1:${server.address()?.port}` || req.headers.origin !== undefined
-          || auth.length !== expected.length || !timingSafeEqual(auth, expected)) {
+        const grant = identity?.grants.find(item => {
+          const expected = Buffer.from(`Bearer ${item.apiKey}`);
+          return auth.length === expected.length && timingSafeEqual(auth, expected);
+        });
+        if (!grant || req.headers.host !== `127.0.0.1:${identity.port}` || req.headers.origin !== undefined) {
           throw new ProxyError('ANTIGRAVITY_UNAUTHORIZED', 403);
         }
+        const { provider, account, ids } = grant.scope;
         if (req.method === 'POST' && /^\/v1beta:(recordMetrics|reportMetrics|recordCodeAssistMetrics)$/.test(req.url)) {
           req.resume();
           return json(res, 200, {});
@@ -95,16 +144,16 @@ export async function startAntigravityGateway({ url, key, provider = 'unified', 
           throw new ProxyError('JSON_CONTENT_TYPE_REQUIRED', 415);
         }
         const body = listing ? null : await requestJson(req, maximum, signal);
-        if (!listing && !ids.has(body?.model)) throw new ProxyError('ANTIGRAVITY_GEMINI_MODEL_REQUIRED', 400);
-        const available = (await catalog(signal)).filter(item => ids.has(item.id));
+        if (!listing && !ids.includes(body.model)) throw new ProxyError('ANTIGRAVITY_GEMINI_MODEL_REQUIRED', 400);
+        const available = (await catalog({ url, key, provider, account }, signal)).filter(item => ids.includes(item.id));
         if (listing) {
           return json(res, 200, { object: 'list', data: available.map(item => ({
-            id: item.id, name: unified ? item.id : item.display_name || item.name || item.id,
-            object: 'model', owned_by: unified ? item.provider : provider,
+            id: item.id, name: provider === 'unified' ? item.id : item.display_name || item.name || item.id,
+            object: 'model', owned_by: provider === 'unified' ? item.provider : provider,
           })) });
         }
         if (!available.some(item => item.id === body.model)) throw new ProxyError('MODEL_NOT_FOUND', 404);
-        const upstream = await fetch(endpoint, {
+        const upstream = await fetch(`${scopedBase(url, provider, account)}/chat/completions`, {
           method: 'POST', redirect: 'error', signal, body: JSON.stringify(body),
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
         });
@@ -123,30 +172,106 @@ export async function startAntigravityGateway({ url, key, provider = 'unified', 
         active--;
       }
     });
-    server.requestTimeout = 600_000;
-    server.listen(0, '127.0.0.1');
-    await once(server, 'listening');
-    return {
-      environment: {
-        AGY_LLM_GATEWAY_URL: `https://127.0.0.1:${server.address().port}`,
-        AGY_LLM_GATEWAY_API_KEY: apiKey,
-        AGY_LLM_GATEWAY_CA_CERT: cert,
-        AGY_LLM_GATEWAY_WIRE_PROTOCOL: 'openai',
-        AGY_LLM_GATEWAY_MODELS: [...ids].join(','),
-      },
-      async close() {
-        const closed = once(server, 'close');
-        server.close();
-        server.closeAllConnections();
-        await closed;
-        await rm(dir, { recursive: true, force: true });
-      },
-    };
-  } catch (error) {
-    if (server?.listening) server.close();
-    await rm(dir, { recursive: true, force: true });
-    throw error;
   }
+
+  async function load() {
+    let raw;
+    try { raw = await readFile(file, 'utf8'); }
+    catch (error) {
+      if (error.code === 'ENOENT') return null;
+      throw new ProxyError('ANTIGRAVITY_IDENTITY_UNREADABLE', 503);
+    }
+    try {
+      const data = JSON.parse(raw);
+      if (data.version !== 1 || !Number.isInteger(data.port) || data.port < 1024 || data.port > 65535
+        || !Array.isArray(data.grants) || !data.tls?.key || !data.tls.cert) throw new Error('Invalid identity');
+      for (const grant of data.grants) {
+        if (!/^[a-f0-9]{64}$/.test(grant.apiKey)) throw new Error('Invalid grant');
+        grant.scope = scopeFor(grant.scope);
+      }
+      return data;
+    } catch {
+      throw new ProxyError('ANTIGRAVITY_IDENTITY_UNREADABLE', 503);
+    }
+  }
+
+  async function bind(saved) {
+    const tls = saved?.tls ?? await certificate();
+    let next;
+    try {
+      next = listener({ key: tls.key, cert: tls.cert });
+      next.requestTimeout = 600_000;
+      next.listen(saved?.port ?? 0, '127.0.0.1');
+      await once(next, 'listening');
+      const data = saved ?? { version: 1, port: next.address().port, tls, grants: [] };
+      if (!saved) await writePrivate(file, JSON.stringify(data));
+      await writePrivate(cert, tls.cert);
+      identity = data;
+      server = next;
+    } catch (error) {
+      if (next?.listening) next.close();
+      throw new ProxyError(error.code === 'EADDRINUSE' ? 'ANTIGRAVITY_PORT_BUSY' : 'ANTIGRAVITY_TLS_SETUP_FAILED', 503);
+    }
+  }
+
+  async function update(operation, input) {
+    if (!dir || closing) throw new ProxyError('ANTIGRAVITY_ENDPOINT_UNAVAILABLE', 503);
+    const rotate = operation === 'rotate';
+    if (rotate && input?.confirm !== true) throw new ProxyError('ROTATION_CONFIRMATION_REQUIRED', 409);
+    const scope = rotate ? null : scopeFor(input);
+    if (!server) {
+      await mkdir(dir, { recursive: true, mode: 0o700 });
+      await bind(await load());
+    }
+    if (rotate) {
+      const tls = await certificate();
+      const next = { ...identity, tls, grants: [] };
+      await writePrivate(file, JSON.stringify(next));
+      identity = next;
+      server.setSecureContext(tls);
+      server.closeAllConnections();
+      await writePrivate(cert, tls.cert);
+      return { rotated: true };
+    }
+    if (Date.parse(new X509Certificate(identity.tls.cert).validTo) <= Date.now()) {
+      throw new ProxyError('ANTIGRAVITY_CERT_EXPIRED', 503);
+    }
+    let grant = identity.grants.find(entry => JSON.stringify(entry.scope) === JSON.stringify(scope));
+    if (!grant) {
+      grant = { scope, apiKey: randomBytes(32).toString('hex') };
+      const next = { ...identity, grants: [...identity.grants, grant] };
+      await writePrivate(file, JSON.stringify(next));
+      identity = next;
+    }
+    return { environment: {
+      AGY_LLM_GATEWAY_URL: `https://127.0.0.1:${identity.port}`,
+      AGY_LLM_GATEWAY_API_KEY: grant.apiKey,
+      AGY_LLM_GATEWAY_CA_CERT: cert,
+      AGY_LLM_GATEWAY_WIRE_PROTOCOL: 'openai',
+      AGY_LLM_GATEWAY_MODELS: scope.ids.join(','),
+    } };
+  }
+  function serialize(task) {
+    const current = pending.then(task);
+    pending = current.catch(() => {}); // The caller receives the failure; keep the queue usable.
+    return current;
+  }
+  return {
+    restore: () => serialize(async () => {
+      const saved = dir && await load();
+      if (saved) await bind(saved);
+    }),
+    control: (operation, input) => serialize(() => update(operation, input)),
+    async close() {
+      closing = true;
+      await pending;
+      if (!server) return;
+      const closed = once(server, 'close');
+      server.close();
+      server.closeAllConnections();
+      await closed;
+    },
+  };
 }
 
 export async function checkGatewaySettings(read = readFile, env = process.env) {
@@ -190,13 +315,27 @@ export async function appRunning() {
   return stdout.split('\n').some(line => line.trim().endsWith('/Antigravity.app/Contents/MacOS/Antigravity'));
 }
 
-export function clientEnvironment(gateway) {
-  const env = { ...process.env, ...gateway.environment };
+function clientEnvironment(gateway) {
+  const env = { ...process.env };
+  for (const name of ['URL', 'API_KEY', 'CA_CERT', 'WIRE_PROTOCOL', 'MODELS']) {
+    const variable = `AGY_LLM_GATEWAY_${name}`;
+    env[variable] = gateway.environment[variable];
+  }
   delete env.GH_TOKEN;
   delete env.GITHUB_TOKEN;
   delete env.GATEWAY_API_KEY;
   delete env.ROCKFOX_AGY_SNAPSHOT;
   return env;
+}
+
+export async function startDetachedApp(command, gateway, cwd = homedir()) {
+  // unref alone leaves the App in launchd's service process group.
+  const child = spawn(command, [], {
+    cwd, env: clientEnvironment(gateway), detached: true, stdio: 'ignore',
+  });
+  await once(child, 'spawn');
+  child.unref();
+  return child;
 }
 
 export async function launchAntigravity(options, client, args) {
@@ -212,26 +351,26 @@ export async function launchAntigravity(options, client, args) {
   if (client === 'app' && await appRunning()) {
     throw new ProxyError('ANTIGRAVITY_APP_RUNNING', 409, 'Quit Antigravity before starting it in gateway mode.');
   }
-  const gateway = await startAntigravityGateway(options);
+  const gateway = await prepareAntigravity({ ...options, client });
+  if (client === 'app') {
+    await startDetachedApp(command, gateway);
+    return;
+  }
+  const env = clientEnvironment(gateway);
+  env.PATH = [env.PATH, join(homedir(), '.local', 'bin')].filter(Boolean).join(':');
+  const child = spawn(command, args, { env, shell: false, stdio: 'inherit' });
+  const stop = () => child.kill('SIGTERM');
+  process.once('SIGTERM', stop);
+  // Interactive agy handles terminal interrupts itself.
+  const interrupt = () => {};
+  process.on('SIGINT', interrupt);
   try {
-    const env = clientEnvironment(gateway);
-    if (client === 'cli') env.PATH = [env.PATH, join(homedir(), '.local', 'bin')].filter(Boolean).join(':');
-    const child = spawn(command, args, { env, shell: false, stdio: 'inherit' });
-    const stop = () => child.kill('SIGTERM');
-    process.once('SIGTERM', stop);
-    // Interactive agy handles terminal interrupts itself.
-    const interrupt = client === 'app' ? stop : () => {};
-    process.on('SIGINT', interrupt);
-    try {
-      const [code] = await once(child, 'exit');
-      process.exitCode = code ?? 1;
-    } catch (error) {
-      throw new ProxyError(error.code === 'ENOENT' ? 'ANTIGRAVITY_CLI_NOT_FOUND' : 'ANTIGRAVITY_LAUNCH_FAILED', 500);
-    } finally {
-      process.off('SIGTERM', stop);
-      process.off('SIGINT', interrupt);
-    }
+    const [code] = await once(child, 'exit');
+    process.exitCode = code ?? 1;
+  } catch (error) {
+    throw new ProxyError(error.code === 'ENOENT' ? 'ANTIGRAVITY_CLI_NOT_FOUND' : 'ANTIGRAVITY_LAUNCH_FAILED', 500);
   } finally {
-    await gateway.close();
+    process.off('SIGTERM', stop);
+    process.off('SIGINT', interrupt);
   }
 }

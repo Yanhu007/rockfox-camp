@@ -2,7 +2,8 @@ import { createServer } from 'node:http';
 import { timingSafeEqual, randomUUID, createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { ProxyError } from './state.mjs';
-import { requestJson } from './inferenceRequest.mjs';
+import { requestJson, requestObject } from './inferenceRequest.mjs';
+import { createAntigravityEndpoint } from './antigravity.mjs';
 import { limitedJson } from './providers.mjs';
 import { upstreamRejection } from './upstreamErrors.mjs';
 import { adaptDesktopCache } from './claudeCompatibility.mjs';
@@ -100,6 +101,7 @@ export async function startGateway({
   let closing = false;
   let closePromise;
   let authority;
+  let antigravity;
   const admin = createAdminConsole({
     key, providers, directory, home, platform, env,
     maximum, timeoutMs, maximumConcurrent, accountUsage, antigravityLauncher,
@@ -252,7 +254,14 @@ export async function startGateway({
       if (beta && !isCatalog && !modelLookup && !path.startsWith('/v1/messages')) {
         throw new ProxyError('INVALID_BETA_QUERY', 400);
       }
-      if (path === '/health' && req.method === 'GET') {
+      if (req.method === 'POST' && ['/internal/antigravity/prepare', '/internal/antigravity/rotate'].includes(req.url)) {
+        if (req.headers.origin !== undefined || !req.headers['content-type']?.startsWith('application/json')) {
+          throw new ProxyError('ANTIGRAVITY_UNAUTHORIZED', 403);
+        }
+        action = 'antigravity-control';
+        const input = await requestObject(req, 16 * 1024, controller.signal);
+        reply(res, 200, await antigravity.control(req.url.split('/').at(-1), input));
+      } else if (path === '/health' && req.method === 'GET') {
         action = 'health';
         reply(res, 200, { status: 'ok', providers: knownProviders.filter(providerSupported) });
       } else if ((isCatalog || modelLookup) && req.method === 'GET') {
@@ -766,8 +775,16 @@ export async function startGateway({
     server.listen(port, '127.0.0.1', resolve);
   });
   authority = `127.0.0.1:${server.address().port}`;
+  const url = `http://${authority}`;
+  antigravity = createAntigravityEndpoint({ directory, url, key });
+  try {
+    await antigravity.restore();
+  } catch (error) {
+    // A broken optional listener must not take the other clients offline.
+    process.stderr.write(`${error instanceof ProxyError ? error.code : 'ANTIGRAVITY_RESTORE_FAILED'}\n`);
+  }
   return {
-    url: `http://${authority}`,
+    url,
     async close() {
       if (closePromise) return closePromise;
       closing = true;
@@ -777,7 +794,7 @@ export async function startGateway({
         server.closeAllConnections();
         await closed;
         await Promise.allSettled([...pending]);
-        await admin.close();
+        await Promise.all([admin.close(), antigravity.close()]);
       })();
       return closePromise;
     },

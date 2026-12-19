@@ -17,13 +17,13 @@ import { notifyClientRestartRequired, restartClientApp } from './clientApps.mjs'
 import { createCatalogSyncCoordinator } from './clientSync.mjs';
 import { supportsClaudeMessages, supportsCodexResponses } from './capabilities.mjs';
 import { PROVIDER_IDS, providerDefinition } from './providerRegistry.mjs';
-import { launchAntigravity } from './antigravity.mjs';
+import { antigravityControl, launchAntigravity } from './antigravity.mjs';
 
 const separator = process.argv[2] === 'antigravity' ? process.argv.indexOf('--', 2) : -1;
 const { values, positionals } = parseArgs({
   args: process.argv.slice(2, separator < 0 ? undefined : separator),
   allowPositionals: true,
-  options: { client: { type: 'string' }, port: { type: 'string', default: '18189' },
+  options: { client: { type: 'string' }, confirm: { type: 'boolean' }, port: { type: 'string', default: '18189' },
     provider: { type: 'string' }, model: { type: 'string' },
     wire: { type: 'string', default: 'responses' }, account: { type: 'string' } },
 });
@@ -43,6 +43,7 @@ Commands:
   models               Query the selected provider through the gateway
   smoke                Run a small nonstreaming request (--model required)
   antigravity          Launch Gemini via unified Gateway by default; --provider ID --account ACCOUNT to scope
+  rotate-antigravity   Replace the local TLS identity and revoke all Antigravity grants (--confirm)
   configure-codex      Back up Codex config and add/select a local provider
   configure-claude     Add/select a separate local Claude third-party profile
   export-claude        Write a private Claude Desktop gateway configuration
@@ -66,6 +67,12 @@ GitHub authentication: existing gh keychain login; injected tokens are ignored.`
     throw new ProxyError('INVALID_PROVIDER', 400);
   }
   const url = `http://127.0.0.1:${port}`;
+  if (command === 'rotate-antigravity') {
+    if (!values.confirm) throw new ProxyError('ROTATION_CONFIRMATION_REQUIRED', 409);
+    await antigravityControl({ url, key: await readGatewayKey() }, 'rotate', { confirm: true });
+    console.log('Antigravity credentials rotated. Relaunch connected clients to use the new credentials.');
+    return;
+  }
   if (command === 'antigravity') {
     antigravitySelection({ provider, account: values.account, model: values.model ?? null });
     if (positionals.length !== 1) throw new ProxyError('UNEXPECTED_ARGUMENT', 400, 'Pass agy options after --.');

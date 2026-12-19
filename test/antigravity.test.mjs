@@ -1,11 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { request } from 'node:https';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startGateway } from '../server.mjs';
-import { checkGatewaySettings, startAntigravityGateway } from '../antigravity.mjs';
+import { antigravityControl, checkGatewaySettings, prepareAntigravity, startDetachedApp } from '../antigravity.mjs';
 import { createAntigravityClients } from '../antigravityClients.mjs';
 import { listClientBackups, previewClientRestore, restoreClientBackup } from '../clients.mjs';
 import { ProxyError } from '../state.mjs';
@@ -25,8 +27,8 @@ async function fixture(t, unified = false) {
     { ...chat, id: 'gemini-alias', catalogModelId: 'another' },
     { ...chat, id: 'gemini-not-chat', supported_endpoints: ['/responses'] },
   ] };
-  const gateway = await startGateway({
-    key, home, directory: home, env: {}, port: 0, audit: async record => records.push(record),
+  const start = port => startGateway({
+    key, home, directory: home, env: {}, port, audit: async record => records.push(record),
     providers: {
       ...(unified ? {
         providerIds: () => ['msft-ghe', 'github-personal'],
@@ -50,18 +52,17 @@ async function fixture(t, unified = false) {
       },
     },
   });
+  let gateway = await start(0);
+  const port = Number(new URL(gateway.url).port);
   t.after(async () => { await gateway.close(); await rm(home, { recursive: true, force: true }); });
-  return { options: { key, url: gateway.url, provider: 'msft-ghe', account: 'demo' }, calls, records, state };
+  return { options: { key, url: gateway.url, provider: 'msft-ghe', account: 'demo', client: 'app' },
+    calls, records, state, home, stop: () => gateway.close(), restart: async () => { gateway = await start(port); } };
 }
 
-async function client(t, options) {
-  const gateway = await startAntigravityGateway(options);
+async function client(options) {
+  const gateway = await prepareAntigravity({ client: 'app', ...options });
   const env = gateway.environment;
   const ca = await readFile(env.AGY_LLM_GATEWAY_CA_CERT);
-  t.after(async () => {
-    await gateway.close();
-    await assert.rejects(readFile(env.AGY_LLM_GATEWAY_CA_CERT), { code: 'ENOENT' });
-  });
   assert.equal(env.AGY_LLM_GATEWAY_WIRE_PROTOCOL, 'openai');
   assert(!JSON.stringify(env).includes(options.key));
   const call = (path, body, headers) => new Promise((resolve, reject) => {
@@ -77,12 +78,12 @@ async function client(t, options) {
     req.on('error', reject);
     req.end(body ? JSON.stringify(body) : undefined);
   });
-  return { call, models: env.AGY_LLM_GATEWAY_MODELS.split(',') };
+  return { call, env, models: env.AGY_LLM_GATEWAY_MODELS.split(',') };
 }
 
 test('Antigravity HTTPS exposes only live Gemini chat models and keeps tool, stream and audit semantics', async t => {
   const { options, calls, records, state } = await fixture(t);
-  const { call, models } = await client(t, options);
+  const { call, models } = await client(options);
   const list = await call('/v1/models');
   assert.equal(list.status, 200);
   assert.deepEqual(models, ['gemini-test', 'gemini-fast']);
@@ -116,7 +117,7 @@ test('Antigravity HTTPS exposes only live Gemini chat models and keeps tool, str
 
 test('Antigravity defaults to unified and routes only exact, non-alias Gemini instances', async t => {
   const { options: { url, key }, calls, state } = await fixture(t, true);
-  const { call, models } = await client(t, { url, key });
+  const { call, models } = await client({ url, key });
   const ids = ['msft-ghe/demo/gemini-test', 'msft-ghe/other/gemini-test',
     'github-personal/demo/gemini-test', 'github-personal/other/gemini-test'];
   assert.deepEqual(models, ids);
@@ -127,11 +128,11 @@ test('Antigravity defaults to unified and routes only exact, non-alias Gemini in
   }
   for (const model of [ids[0], ids[3]]) assert.equal((await call(path, { model })).status, 200);
   assert.deepEqual(calls.map(c => [c.provider, c.account, c.body.model].join('/')), [ids[0], ids[3]]);
-  const pinned = await client(t, { url, key, provider: 'unified', model: ids[2] });
+  const pinned = await client({ url, key, provider: 'unified', model: ids[2] });
   assert.deepEqual(pinned.models, [ids[2]]);
   assert.equal((await pinned.call(path, { model: ids[0] })).status, 400);
-  await assert.rejects(startAntigravityGateway({ url, key, account: 'other' }), { code: 'AMBIGUOUS_PROVIDER_ACCOUNT' });
-  await assert.rejects(startAntigravityGateway({ url, key, model: 'gemini-test' }), { code: 'ANTIGRAVITY_GEMINI_MODEL_REQUIRED' });
+  await assert.rejects(prepareAntigravity({ url, key, account: 'other' }), { code: 'AMBIGUOUS_PROVIDER_ACCOUNT' });
+  await assert.rejects(prepareAntigravity({ url, key, model: 'gemini-test' }), { code: 'ANTIGRAVITY_GEMINI_MODEL_REQUIRED' });
   state.stale = true;
   assert.equal((await call(path, { model: ids[0] })).status, 503);
   assert.equal(calls.length, 2);
@@ -139,15 +140,69 @@ test('Antigravity defaults to unified and routes only exact, non-alias Gemini in
 
 test('Antigravity rejects missing targets and enforces explicit model pins', async t => {
   const { options, state } = await fixture(t);
-  await assert.rejects(startAntigravityGateway({ ...options, account: undefined }), { code: 'INVALID_GITHUB_ACCOUNT' });
-  await assert.rejects(startAntigravityGateway({ ...options, model: 'gpt-test' }),
+  await assert.rejects(prepareAntigravity({ ...options, account: undefined }), { code: 'INVALID_GITHUB_ACCOUNT' });
+  await assert.rejects(prepareAntigravity({ ...options, model: 'gpt-test' }),
     { code: 'ANTIGRAVITY_GEMINI_MODEL_REQUIRED' });
-  const { call, models } = await client(t, { ...options, model: 'gemini-fast' });
+  const { call, models } = await client({ ...options, model: 'gemini-fast' });
   assert.deepEqual(models, ['gemini-fast']);
   assert.equal((await call('/v1/chat/completions', { model: 'gemini-test' })).status, 400);
   state.stale = true;
-  await assert.rejects(startAntigravityGateway(options), { code: 'INCOMPLETE_MODEL_CATALOG' });
+  await assert.rejects(prepareAntigravity(options), { code: 'INCOMPLETE_MODEL_CATALOG' });
 });
+
+test('original clients reconnect after service restart without changing routes or credentials', async t => {
+  const { options, home, stop, restart, calls, records } = await fixture(t);
+  const [app, cli] = await Promise.all([
+    client({ ...options, model: 'gemini-test' }),
+    client({ ...options, client: 'cli', model: 'gemini-fast' }),
+  ]);
+  const url = app.env.AGY_LLM_GATEWAY_URL;
+  assert.equal(url, cli.env.AGY_LLM_GATEWAY_URL);
+  assert(app.env.AGY_LLM_GATEWAY_API_KEY !== cli.env.AGY_LLM_GATEWAY_API_KEY);
+  const dir = join(home, `antigravity-https-${new URL(options.url).port}`);
+  assert.equal((await stat(join(dir, 'identity.json'))).mode & 0o777, 0o600);
+  assert.equal((await app.call('/v1/models')).status, 200);
+  await assert.rejects(antigravityControl({ ...options, key: app.env.AGY_LLM_GATEWAY_API_KEY },
+    'rotate', { confirm: true }), { code: 'INVALID_LOCAL_KEY' });
+  await stop();
+  // A pooled connection can reset before a fresh socket sees ECONNREFUSED.
+  await assert.rejects(app.call('/v1/models'), error => ['ECONNRESET', 'ECONNREFUSED'].includes(error.code));
+  await restart();
+  const chat = '/v1/chat/completions';
+  assert.equal((await app.call(chat, { model: 'gemini-test' })).status, 200);
+  assert.equal((await cli.call(chat, { model: 'gemini-fast' })).status, 200);
+  assert.equal((await app.call(chat, { model: 'gemini-fast' })).status, 400);
+  assert.deepEqual(calls.map(c => [c.account, c.body.model]), [['demo', 'gemini-test'], ['demo', 'gemini-fast']]);
+  await assert.rejects(antigravityControl(options, 'rotate', {}), { code: 'ROTATION_CONFIRMATION_REQUIRED' });
+  await antigravityControl(options, 'rotate', { confirm: true });
+  const rotated = await client(options);
+  assert.equal(rotated.env.AGY_LLM_GATEWAY_URL, url);
+  assert.equal((await rotated.call('/v1/models')).status, 200);
+  assert.equal((await rotated.call('/v1/models', null, { Authorization: `Bearer ${app.env.AGY_LLM_GATEWAY_API_KEY}` })).status, 403);
+  await stop();
+  await restart();
+  assert.equal((await rotated.call('/v1/models')).status, 200);
+  assert.equal((await rotated.call('/v1/models', null, { Authorization: `Bearer ${cli.env.AGY_LLM_GATEWAY_API_KEY}` })).status, 403);
+  assert(!JSON.stringify(records).includes(app.env.AGY_LLM_GATEWAY_API_KEY));
+});
+
+test('desktop App runs outside the launcher process group and is not stopped with the gateway',
+  { skip: process.platform === 'win32' }, async t => {
+    const { home, options, stop } = await fixture(t);
+    const executable = join(home, 'fixture-app');
+    await writeFile(executable, '#!/bin/sh\nexec /bin/sleep 30\n', { mode: 0o700 });
+    const child = await startDetachedApp(executable, await prepareAntigravity(options), home);
+    try {
+      await stop();
+      const group = execFileSync('/bin/ps', ['-o', 'pgid=', '-p', String(child.pid)], { encoding: 'utf8' });
+      assert.equal(Number(group.trim()), child.pid);
+      assert.equal(child.exitCode, null);
+    } finally {
+      child.ref();
+      const exit = once(child, 'exit');
+      if (child.kill('SIGTERM')) await exit;
+    }
+  });
 
 test('Antigravity does not merge session access with managed settings or another gateway', async () => {
   for (const partial of [{ gateway: { url: 'https://example.org' } }, { gateway: { enabled: false } },

@@ -8,7 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import {
-  appExecutable, appRunning, checkGatewaySettings, clientEnvironment, startAntigravityGateway,
+  appExecutable, appRunning, checkGatewaySettings, prepareAntigravity, startDetachedApp,
 } from './antigravity.mjs';
 import { supportsAntigravity } from './capabilities.mjs';
 import { antigravitySelection, backup } from './clients.mjs';
@@ -88,11 +88,7 @@ async function restartIfRunning(restart) {
 }
 
 function nativeLauncher(home, platform) {
-  const sessions = new Set();
   let closing = false;
-  async function release(session) {
-    if (sessions.delete(session)) await session.close();
-  }
   return {
     async inspect(client) {
       if (home !== homedir() || platform !== process.platform) throw new ProxyError('ANTIGRAVITY_ISOLATED_HOME', 409);
@@ -114,29 +110,17 @@ function nativeLauncher(home, platform) {
         return 'terminal';
       }
       const command = await appExecutable();
-      const session = await startAntigravityGateway(options);
-      sessions.add(session);
-      try {
-        if (closing) throw new ProxyError('GATEWAY_ADMISSION_STOPPED', 503);
-        const restarted = await restartIfRunning(options.restart);
-        if (closing) throw new ProxyError('GATEWAY_ADMISSION_STOPPED', 503);
-        const child = spawn(command, [], { cwd: home, env: clientEnvironment(session), stdio: 'ignore' });
-        child.once('exit', () => {
-          release(session).catch(() => process.stderr.write('ANTIGRAVITY_SESSION_CLEANUP_FAILED\n'));
-        });
-        await once(child, 'spawn');
-        child.unref();
-        await delay(600);
-        if (child.exitCode !== null || child.signalCode) throw new ProxyError('ANTIGRAVITY_APP_EXITED', 409);
-        return restarted ? 'restarted' : 'started';
-      } catch (error) {
-        await release(session);
-        throw error;
-      }
+      const gateway = await prepareAntigravity(options);
+      if (closing) throw new ProxyError('GATEWAY_ADMISSION_STOPPED', 503);
+      const restarted = await restartIfRunning(options.restart);
+      if (closing) throw new ProxyError('GATEWAY_ADMISSION_STOPPED', 503);
+      const child = await startDetachedApp(command, gateway, home);
+      await delay(600);
+      if (child.exitCode !== null || child.signalCode) throw new ProxyError('ANTIGRAVITY_APP_EXITED', 409);
+      return restarted ? 'restarted' : 'started';
     },
     async close() {
       closing = true;
-      await Promise.all([...sessions].map(release));
     },
   };
 }

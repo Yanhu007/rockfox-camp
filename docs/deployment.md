@@ -102,9 +102,13 @@ node "$CLI" smoke --provider github-personal --account ACCOUNT --model MODEL_ID 
 
 Antigravity 使用 `openai` Enterprise Gateway，仅提供支持 Chat 的 Gemini。新配置默认使用「统一 Gateway」，按 `供应商/账户/原始模型ID` 区分同名模型，不展示默认别名。也可明确指定账户并使用原始 ID。若统一目录不完整，先刷新或手动指定健康账户，不自动回退。两种模式均需要 OpenSSL。不要把 `BASE` 或 `proxy.key` 填入 Google 个人密钥设置。网关模式与 Google 登录互斥，遇到托管冲突请联系管理员。后台不会代为退出 Google 登录。
 
-Antigravity 的「详情」显示各自的配置路径和目标。「仅保存」在 Rockfox 状态目录分别写入 `antigravity-app.json` 和 `antigravity-cli.json`，只保存供应商、账户和可选的模型 ID。替换前创建带时间戳的独立备份；「备份恢复」也能预览和恢复旧版 `.bak`。恢复不会重启客户端或修改 Google 设置。已配置后打开「配置」，不改选择即可「启动 App」「重启 App」或「新建会话」。打开抽屉不会自动启动或重启。后台启动的 App 依赖当前 Rockfox 进程，服务重启后要重新启动 App。也可展开[手动启动命令](../README.md#google-antigravity-app-and-cli)，沿用服务的 `COPILOT_PROXY_HOME`，在安装目录执行并保留终端。
+Antigravity 的「详情」显示各自的配置路径和目标。「仅保存」在 Rockfox 状态目录分别写入 `antigravity-app.json` 和 `antigravity-cli.json`，只保存供应商、账户和可选的模型 ID。替换前创建带时间戳的独立备份；「备份恢复」也能预览和恢复旧版 `.bak`。恢复不会重启客户端或修改 Google 设置。已配置后打开「配置」，不改选择即可「启动 App」「重启 App」或「新建会话」。打开抽屉不会自动启动或重启。也可使用[手动启动命令](../README.md#google-antigravity-app-and-cli)，沿用服务的 `COPILOT_PROXY_HOME`。桌面版启动后可关闭启动终端，交互式 CLI 保留自己的终端。
 
-验收时分别在 App 和 CLI 选择 Gemini，新建会话并核对实际回复、诊断中的供应商、账户、模型与终态。命令生成或模型可见不代表推理成功。退出客户端即可关闭临时 HTTPS 入口，正常启动不继承本次环境；不需要恢复系统证书或代理。
+**首次升级注意：** 旧版本启动的 App 可能仍和 LaunchAgent 同属一个进程组，旧的临时地址也无法复用。升级前请先保存工作、正常退出旧 App，更新服务后从 Rockfox 重新启动一次。此后 App 独立运行，关闭客户端不会停止 HTTPS 入口。保持网关状态目录和 HTTP 端口不变，服务重启后即可复用原来的 HTTPS 地址和授权。中断的请求不会自动重放，待服务恢复后重试即可。
+
+首次使用时网关在 `antigravity-https-<HTTP端口>/` 创建私有身份文件和一年有效的本机证书。此目录含私钥和授权，必须随状态私下备份，不能上传或设置系统信任。若日志提示 `ANTIGRAVITY_PORT_BUSY`，释放原 HTTPS 端口后重启服务，不能静默改端口。证书到期或需要撤销旧授权时，运行 `node "$CLI" rotate-antigravity --port 18189 --confirm`。此操作会在原端口换证并撤销全部 Antigravity 密钥，需从 Rockfox 重新启动相应客户端，不影响其他客户端或网关主密钥。
+
+验收时分别在 App 和 CLI 选择 Gemini，新建会话并核对实际回复、诊断中的供应商、账户、模型与终态。重启网关后用原客户端再次请求，确认进程和所选账户不变。命令生成或模型可见不代表推理成功。
 
 若选统一入口，OpenAI 基础地址使用 `http://127.0.0.1:18189/v1`，模型改用 `供应商/账户/原始模型ID`。不要把完整 ID 与固定账户地址混用。
 

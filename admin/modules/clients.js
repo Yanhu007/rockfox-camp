@@ -66,7 +66,7 @@ export function antigravityGuide({ targets, target, plan, loading, error, gatewa
     && plan.previous.account === target.account && plan.previous.model === model;
   const hint = plan.issue ? errorMessage({ code: plan.issue }) : plan.running
     ? `App 正在运行。重启会关闭现有窗口，请先保存工作。${unchanged ? '' : '也可以仅保存配置。'}`
-    : app ? '启动桌面应用后，请保持 Rockfox 服务运行。' : '在新终端启动 agy，不关闭或重启已有会话。';
+    : app ? 'App 独立运行。网关重启期间请求可能失败，服务恢复后可直接重试。' : '在新终端启动 agy，不关闭或重启已有会话。';
   const args = `--port ${new URL(gateway.url).port} --provider ${target.provider}`
     + (target.account ? ` --account ${target.account}` : '')
     + (model ? ` --model ${model}` : '');

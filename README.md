@@ -674,12 +674,23 @@ Do not override managed settings. Rockfox does not sign you out. CLI quick
 launch requires a graphical session, Terminal on macOS or `x-terminal-emulator`
 on Linux, and an `agy` version supporting `--no-server`.
 
-Keep Rockfox running and any launcher terminal open. A per-process HTTPS listener on `127.0.0.1` provides
-`GET /v1/models` and `POST /v1/chat/completions`. The model menu is fixed at
-launch (pin one with `--model` if more than 32 qualify); requests recheck the
-account catalog and fail closed on stale or unavailable models. Relaunch to
-add new models or renew the seven-day certificate. Normal client exit closes
-the listener. Starting the client normally does not inherit this session.
+Rockfox owns one loopback HTTPS listener for `GET /v1/models` and
+`POST /v1/chat/completions`. The App launches in a separate process group;
+only interactive `agy` needs its terminal. The first launch creates a private
+identity under `antigravity-https-<port>` in the gateway state directory.
+Restart Rockfox with the same state directory and HTTP port to restore the
+same HTTPS address, certificate and scoped credentials. In-flight requests
+can fail; retry after service recovery. Client exit does not stop the listener.
+
+The model menu is fixed at launch (pin one with `--model` if more than 32
+qualify). Requests recheck the live catalog and reject stale or missing
+models. Changing a saved selection does not reroute an existing client.
+To replace the one-year TLS certificate and revoke **all** Antigravity
+credentials, run `node cli.mjs rotate-antigravity --port 18189 --confirm`
+against the running service, then relaunch those clients from Rockfox.
+Keep the identity directory private; do not share it or install the certificate
+system-wide. Before upgrading from a per-process listener, save your work
+and quit the old App once, then relaunch it from the updated gateway.
 Verify **Enterprise Gateway** in the client, select Gemini, start a new
 conversation and match the answer to a successful Chat request in **请求诊断**.
 
