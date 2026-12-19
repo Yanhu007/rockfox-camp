@@ -1582,20 +1582,17 @@ button[disabled] {
   height: 40px;
   flex: 0 0 40px;
   place-items: center;
-  color: white;
-  background: #17211f;
-  border-radius: 11px;
-  font-size: 12px;
-  font-weight: 750;
+  color: #111;
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 10px;
 }
 
-.client-logo.claude {
-  color: #763d25;
-  background: #f0d6c8;
-}
-
-.client-logo.vscode {
-  background: #237fb8;
+.client-logo svg {
+  width: 28px;
+  height: 28px;
+  fill: currentColor;
+  stroke: none;
 }
 
 .client-heading {
@@ -3780,12 +3777,8 @@ button[disabled] {
   border-radius: 3px;
 }
 
-.provider-logo,
-.client-logo {
-  border-radius: 4px;
-}
-
 .provider-logo {
+  border-radius: 4px;
   background: #20241f;
 }
 

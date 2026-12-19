@@ -74,6 +74,13 @@ async function check(browser, viewport) {
           Math.round(row.querySelector(selector).getBoundingClientRect().left))));
       assert.equal(columns.length, 5);
       for (const positions of columns) assert.deepEqual(positions, columns[0]);
+      const marks = await page.locator('.client-logo svg use').evaluateAll(icons => icons.map(icon => {
+        const { width, height } = icon.getBBox();
+        return width > 0 && height > 0 ? icon.getAttribute('href') : null;
+      }));
+      assert.equal(marks.length, columns.length);
+      assert(marks.every(mark => mark?.startsWith('#icon-client-')));
+      assert.equal(new Set(marks).size, 4); // Antigravity App and CLI share the same mark.
       const checkActions = async () => {
         const rows = await page.locator('.client-quick-row').evaluateAll(items => items.map(item => ({
           client: item.querySelector('[data-action="client-details"]').dataset.client,

@@ -28,9 +28,9 @@ export function renderClientRows(entries) {
   return entries.map(client => {
     const id = esc(client.id);
     const guide = client.actions.includes('guide');
-    const logo = { codex: 'CX', claude: 'C', 'antigravity-app': 'AG' }[client.id] || icon('code');
+    const logo = id.startsWith('antigravity-') ? 'antigravity' : id;
     return `<section class="client-quick-row">
-      <span class="client-logo ${id}">${logo}</span>
+      <span class="client-logo">${icon(`client-${logo}`)}</span>
       <div class="client-config-title"><h2>${esc(client.name)}</h2>
         <p>${esc(clientDescription(client))}</p></div>
       <span class="client-state" data-state="${esc(client.status)}">${clientStatus(client)}</span>
