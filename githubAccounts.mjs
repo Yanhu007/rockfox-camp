@@ -525,6 +525,7 @@ export function createProviderAccountManager(directory, options = {}) {
       },
       stdio: ['pipe', 'pipe', 'pipe'],
     });
+    const useProviderLoginUrl = providerId === 'github-emu' && typeof provider.loginUrl === 'string' && provider.loginUrl;
     const flow = {
       id: randomUUID(),
       providerId,
@@ -535,7 +536,9 @@ export function createProviderAccountManager(directory, options = {}) {
       code: null,
       codeCopied: false,
       codeCopyAttempted: false,
-      verificationUrl: `https://${provider.host}/login/device`,
+      verificationUrl: useProviderLoginUrl
+        ? provider.loginUrl
+        : `https://${provider.host}/login/device`,
       startedAt: new Date().toISOString(),
       completedAt: null,
       addedAccounts: [],
@@ -558,8 +561,10 @@ export function createProviderAccountManager(directory, options = {}) {
         flow.code = code.toUpperCase();
         flow.status = 'waiting';
       }
-      const verificationUrl = verificationUrlFromOutput(flow.output, provider.host);
-      if (verificationUrl) flow.verificationUrl = verificationUrl;
+      if (!useProviderLoginUrl) {
+        const verificationUrl = verificationUrlFromOutput(flow.output, provider.host);
+        if (verificationUrl) flow.verificationUrl = verificationUrl;
+      }
       if (flow.code && !flow.codeCopyAttempted) {
         flow.codeCopyAttempted = true;
         const codeToCopy = flow.code;

@@ -164,6 +164,7 @@ test('GitHub account login is scoped to the selected provider host and classifie
 test('github.com login uses the explicitly selected Provider when automatic metadata is ambiguous', async t => {
   const path = await directory(t);
   let loggedIn = false;
+  const openedUrls = [];
   const child = new EventEmitter();
   child.stdout = new EventEmitter();
   child.stderr = new EventEmitter();
@@ -174,18 +175,28 @@ test('github.com login uses the explicitly selected Provider when automatic meta
       'github.com': loggedIn ? [{ login: 'yanhu_microsoft' }] : [],
     }),
     classify: async () => 'github-personal',
-    launchBrowser: async () => true,
+    launchBrowser: async url => {
+      openedUrls.push(url);
+      return true;
+    },
     spawn: () => child,
   });
-  await manager.startLogin('github-emu');
+  const expectedEmuUrl = 'https://github.com/enterprises/microsoft/sso?return_to=https://github.com/login/device';
+  const started = await manager.startLogin('github-emu');
+  assert.equal(started.verificationUrl, expectedEmuUrl);
   child.stderr.emit('data', '! One-time code (ABCD-1234) copied to clipboard\n');
   child.stderr.emit(
     'data',
     'Open this URL to continue in your web browser: https://github.com/login/device\n',
   );
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(manager.loginStatus('github-emu').verificationUrl, expectedEmuUrl);
+  assert.deepEqual(openedUrls, [expectedEmuUrl]);
   loggedIn = true;
   child.emit('close', 0);
-  await new Promise(resolve => setTimeout(resolve, 10));
+  for (let i = 0; i < 20 && manager.loginStatus('github-emu').status !== 'complete'; i++) {
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
   const state = await manager.accounts('github-emu');
   assert.equal(state.defaultAccount, 'yanhu_microsoft');
   assert.deepEqual(state.accounts.map(account => account.login), ['yanhu_microsoft']);
