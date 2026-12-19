@@ -113,13 +113,20 @@ async function inspectMacApp(entry, home) {
   const result = { status: 'installed', path: entry.app, version };
   if (entry.minimum && !compatibleVersion(version, entry.minimum)) return { ...result, status: 'incompatible' };
   if (entry.id === 'antigravity-app') await appExecutable();
-  const { stdout } = await execute('/bin/ps', ['-U', String(process.getuid()), '-o', 'lstart=,comm='],
+  const { stdout } = await execute('/bin/ps', ['-U', String(process.getuid()), '-o', 'lstart=,pid=,comm='],
     { timeout: 5000, env: { LC_ALL: 'C' } });
   const prefix = `${entry.app}/Contents/MacOS/`;
-  const times = stdout.split('\n').filter(line => line.slice(24).trimStart().startsWith(prefix))
-    .map(line => Date.parse(line.slice(0, 24)));
-  result.running = times.length > 0;
-  if (times.length && times.every(Number.isFinite)) result.startedAt = Math.min(...times);
+  result.running = false;
+  for (const line of stdout.split('\n')) {
+    const match = /^\s*(\d+)\s+(.+)$/.exec(line.slice(24));
+    if (!match?.[2].startsWith(prefix)) continue;
+    result.running = true;
+    const startedAt = Date.parse(line.slice(0, 24));
+    if (Number.isFinite(startedAt) && (!result.startedAt || startedAt < result.startedAt)) {
+      result.startedAt = startedAt;
+      result.pid = Number(match[1]);
+    }
+  }
   return result;
 }
 

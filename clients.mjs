@@ -961,7 +961,7 @@ export async function fetchCompleteCatalog({
   }
 }
 
-async function syncCodexCatalog({ url, home, changedKeys, getCatalog }) {
+async function syncCodexCatalog({ url, home, changedKeys, getCatalog, beforeCodexSync }) {
   const codexDir = join(home, '.codex');
   const configPath = join(codexDir, 'config.toml');
   let text;
@@ -1002,6 +1002,7 @@ async function syncCodexCatalog({ url, home, changedKeys, getCatalog }) {
     const { action: _action, ...rest } = decision;
     return rest;
   }
+  await beforeCodexSync?.();
   if (await readFile(configPath, 'utf8') !== text) {
     return { client: 'codex', updated: false, skipped: true, reason: 'config_changed' };
   }
@@ -1088,9 +1089,10 @@ export async function syncClientModelCatalogs({
   env = process.env,
   changedKeys = null,
   getCatalog,
+  beforeCodexSync,
 }) {
   const settled = await Promise.allSettled([
-    syncCodexCatalog({ url, home, changedKeys, getCatalog }),
+    syncCodexCatalog({ url, home, changedKeys, getCatalog, beforeCodexSync }),
     syncVSCodeCatalog({ url, home, platform, env, changedKeys, getCatalog }),
     inspectClaudeSync({ url, home, platform, env }),
   ]);

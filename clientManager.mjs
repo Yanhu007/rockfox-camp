@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -121,6 +121,24 @@ export function createClientManager({
   function members() {
     return data.members.filter(id => byId.has(id)).map(summarize);
   }
+  // Keep the first observed managed configuration for this process, not the
+  // most recent edit. A successful launch request alone is not a new process.
+  function restartRequired(id, installation, settings) {
+    const { running, startedAt, pid = null } = installation;
+    if (!running || !Number.isFinite(startedAt)) return false;
+    const digest = createHash('sha256').update(JSON.stringify(settings)).digest('hex');
+    return serial(async () => {
+      if (inspections.get(id) !== installation) return false;
+      const baseline = data.restartBaselines?.[id];
+      // Linux derives start time from whole seconds of elapsed time.
+      const tolerance = platform === 'linux' && pid ? 1000 : 0;
+      if (baseline?.pid === pid && Math.abs(baseline.startedAt - startedAt) <= tolerance) {
+        return baseline.digest !== digest;
+      }
+      await persist({ ...data, restartBaselines: { ...data.restartBaselines, [id]: { pid, startedAt, digest } } });
+      return false;
+    });
+  }
   function launchErrors(id, result) {
     const errors = { ...data.launchErrors };
     if (result?.outcome === 'launch_failed') errors[id] = result.code || 'CLIENT_OPEN_FAILED';
@@ -180,7 +198,7 @@ export function createClientManager({
     }
   }
   return {
-    initialize, members, membership, clearLaunchError,
+    initialize, members, membership, clearLaunchError, restartRequired,
     currentJob: () => data.job,
     catalog({ q = '', kind = '', cursor = '0', all = 'false' }) {
       if (!/^\d{1,8}$/.test(cursor) || q.length > 128) throw new ProxyError('INVALID_CLIENT_QUERY', 400);

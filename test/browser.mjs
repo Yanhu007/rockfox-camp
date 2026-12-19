@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -258,6 +258,14 @@ async function check(browser, viewport) {
         return route.fulfill({ json: { restarted: true } });
       });
       codexStartedAt = Date.now() - 60000;
+      const initialInsights = page.waitForResponse(response => response.url().endsWith('/clients/insights'));
+      await refresh.click();
+      const baseline = await (await initialInsights).json();
+      assert.equal(baseline.results.find(row => row.id === 'codex').restartRequired, false);
+      const switched = originalConfig.replace(/^(model = "github-personal\/)(alice|bob)\//m,
+        (_, prefix, account) => `${prefix}${account === 'alice' ? 'bob' : 'alice'}/`);
+      assert.notEqual(switched, originalConfig);
+      await writeFile(configFile, switched);
       await refresh.click();
       await codexRow.getByText('待重启', { exact: true }).waitFor();
       const restart = codexRow.getByRole('button', { name: '重启', exact: true });
@@ -274,7 +282,14 @@ async function check(browser, viewport) {
       await page.getByRole('button', { name: '确认重启' }).click();
       await codexRow.locator('.client-quick-actions > button[data-run="open"]').waitFor();
       assert.deepEqual(restarts, [{ client: 'codex', confirm: true }]);
-      assert.equal(await readFile(configFile, 'utf8'), originalConfig);
+      assert.equal(await readFile(configFile, 'utf8'), switched);
+      const rewritten = new Date(codexStartedAt + 3000);
+      await utimes(configFile, rewritten, rewritten);
+      const nextInsights = page.waitForResponse(response => response.url().endsWith('/clients/insights'));
+      await refresh.click();
+      const afterRestart = await (await nextInsights).json();
+      assert.equal(afterRestart.results.find(row => row.id === 'codex').restartRequired, false);
+      await writeFile(configFile, originalConfig);
       codexStartedAt = undefined;
       await refresh.click();
       await codexRow.getByRole('button', { name: '启动', exact: true }).waitFor();

@@ -125,6 +125,7 @@ GitHub authentication: existing gh keychain login; injected tokens are ignored.`
       runSync: effectiveKeys => syncClientModelCatalogs({
         url: gateway.url,
         changedKeys: effectiveKeys,
+        beforeCodexSync: gateway.beforeCodexSync,
         getCatalog: fetchLocalCatalog,
       }),
       onUpdated: async result => {

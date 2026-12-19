@@ -808,6 +808,7 @@ export async function startGateway({
   }
   return {
     url,
+    beforeCodexSync: () => admin.beforeCodexSync(url),
     async close() {
       if (closePromise) return closePromise;
       closing = true;

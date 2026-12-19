@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { request as httpRequest } from 'node:http';
@@ -539,6 +539,52 @@ test('rotated and current logs count the newest terminal once without collapsing
   assert.equal(logs.data.filter(record => record.id === first.id).length, 1);
 });
 
+test('Codex restart status follows managed content, not startup rewrites or unrelated preferences', async t => {
+  let startedAt = Date.now() - 60000;
+  const f = await fixture(t, { detect: async () => ({ status: 'installed', running: true, startedAt }) });
+  const { configureCodex, syncClientModelCatalogs } = await import('../clients.mjs');
+  const options = { home: f.home, key: clientKey(key, 'codex'), url: f.gateway.url, provider: 'github',
+    providerAccount: 'octocat', model: 'gpt-admin-test', catalog: await f.providers.models('github') };
+  const { path, catalogPath } = await configureCodex(options);
+  const original = await readFile(path, 'utf8');
+  const inspect = () => clientPost(f, 'inspect', { client: 'codex' });
+  const pending = async () => {
+    const { results } = await (await f.admin('/admin/api/clients/insights')).json();
+    const item = results.find(row => row.id === 'codex');
+    assert(!item.issue, item.issue);
+    return item.restartRequired;
+  };
+  await inspect();
+  assert.equal(await pending(), false);
+  await writeFile(path, original);
+  await writeFile(path, `${original}\n[unrelated]\npreference = true\n`);
+  assert.equal(await pending(), false);
+  const edited = original.replace('model = "gpt-admin-test"', 'model = "gpt-next"');
+  const next = { id: 'gpt-next', supported_endpoints: ['/responses'] };
+  f.providers.models = async () => [...options.catalog, next];
+  await writeFile(path, edited);
+  await utimes(path, new Date(0), new Date(0));
+  assert.equal(await pending(), true);
+  assert.equal(await pending(), true);
+  await writeFile(path, original);
+  assert.equal(await pending(), false);
+  // A catalog update can arrive before the first UI refresh of a new process.
+  startedAt = Date.now() - 30000;
+  const sync = await syncClientModelCatalogs({ ...options, platform: 'darwin', env: {},
+    beforeCodexSync: f.gateway.beforeCodexSync, getCatalog: async () => ({ complete: true, models: await f.providers.models() }) });
+  assert(sync.updatedClients.includes('codex'));
+  assert.equal(await pending(), true);
+  startedAt = Date.now() - 10000;
+  await inspect();
+  assert.equal(await pending(), false);
+  const rewritten = new Date(startedAt + 3000);
+  await utimes(path, rewritten, rewritten);
+  await utimes(catalogPath, rewritten, rewritten);
+  assert.equal(await pending(), false);
+  const persisted = await readFile(join(f.directory, 'client-hub.json'), 'utf8');
+  assert(!persisted.includes(options.key) && !persisted.includes(options.model));
+});
+
 test('client insights count only authenticated integration traffic and current compatible models', async t => {
   let startedAt = Date.now() - 60000;
   const f = await fixture(t, { detect: async () => ({ status: 'installed', running: true, startedAt }) });
@@ -595,7 +641,7 @@ test('client insights count only authenticated integration traffic and current c
       assert.equal(item.health.successRate, 100);
       continue;
     }
-    assert.equal(item.restartRequired, true);
+    assert.equal(item.restartRequired, false);
     assert.equal(item.health.requests, 2);
     assert.equal(item.health.successRate, 50);
     assert.deepEqual(item.health.failures, { quota: 1 });

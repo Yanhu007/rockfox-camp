@@ -1,11 +1,12 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { access, readFile, stat } from 'node:fs/promises';
+import { access, readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import {
   configureClaude,
   configureClaudePath,
   configureCodex,
+  fileContentHash,
   parseGatewayTarget,
   supportsVSCodeModel,
   vscodeModelsPath,
@@ -320,6 +321,7 @@ function parseCodex(text, url, key) {
     && /^[ \t]*requires_openai_auth[ \t]*=[ \t]*false[ \t]*(?:#.*)?$/m.test(active)
     && /^[ \t]*supports_websockets[ \t]*=[ \t]*false[ \t]*(?:#.*)?$/m.test(active);
   return { ...info, selected, attributed, valid,
+    catalog: /^[ \t]*model_catalog_json\s*=\s*["']([^"'\r\n]+)["']/m.exec(top)?.[1]?.replaceAll('\\\\', '\\') || null,
     model: /^[ \t]*model\s*=\s*["']([^"'\r\n]+)["']/m.exec(top)?.[1] || null };
 }
 
@@ -464,11 +466,12 @@ async function inspectClients({ directory, home, platform, env, url, m365Support
   return {
     clients,
     vscodeBindings: vscode.bindings || [],
-    configFiles: {
-      codex: [codexPath, ...(codex.selected ? [join(home, '.codex', `rockfox-${codex.selected}-models.json`)] : [])],
-      claude: [claudePath, ...(claude.activeId ? [join(claudePath, '..', `${claude.activeId}.json`)] : [])],
-      'antigravity-app': directory ? [join(directory, 'antigravity-app.json')] : [],
+    restartSettings: {
+      codex: [codex.selected, codex.endpoint, codex.model, codex.attributed, codex.valid, codex.catalog],
+      claude: [claude.activeId, claude.endpoint, claude.attributed, claude.valid],
     },
+    managedCatalog: codex.selected && codex.catalog === join(home, '.codex', `rockfox-${codex.selected}-models.json`)
+      ? codex.catalog : null,
     m365AccountConfigured: m365Account.configured,
     m365AccountError: m365Account.error,
     serviceInstalled: platform === 'darwin' ? service : null,
@@ -1184,6 +1187,7 @@ export function createAdminConsole({
 
   const configureClient = async (runtime, body, prepared) => {
     if (body.confirm !== true) throwAdmin('CONFIGURATION_CONFIRMATION_REQUIRED', 409);
+    if (!prepared) await observeBeforeWrite(runtime, body.client);
     const { plan, options } = prepared ?? await prepareConfiguration(runtime, body);
     const { client, provider, providerAccount, model } = options;
     if (!body.expectedHashes?.selection) throwAdmin('CONFIG_PREVIEW_REQUIRED', 409);
@@ -1217,6 +1221,27 @@ export function createAdminConsole({
       ...saved.filter(item => item.saved).map(item => `antigravity-${item.client}`),
     ];
   });
+  async function observeSettings(id, installation, inspection, saved) {
+    if (!installation.running || !Number.isFinite(installation.startedAt)) return false;
+    if (id === 'antigravity-app') return hub.restartRequired(id, installation, saved ?? null);
+    const settings = inspection.restartSettings[id];
+    if (!settings) return false;
+    const catalog = id === 'codex' && inspection.managedCatalog
+      ? await fileContentHash(inspection.managedCatalog) : null;
+    return hub.restartRequired(id, installation, [...settings, catalog]);
+  }
+  async function observeBeforeWrite(runtime, id) {
+    if (!['codex', 'claude', 'antigravity-app'].includes(id)) return;
+    const { installation } = await hub.inspect(id);
+    if (!installation.running || !Number.isFinite(installation.startedAt)) return;
+    if (id === 'antigravity-app') {
+      const app = (await antigravity.state()).find(row => row.client === 'app');
+      if (app.error) throwAdmin(app.error, 409);
+      await observeSettings(id, installation, null, app.saved);
+    } else {
+      await observeSettings(id, installation, await inspectLocalClients(runtime));
+    }
+  }
   const connecting = new Set();
   async function connectionPlan(runtime, body) {
     const { client } = body;
@@ -1291,6 +1316,7 @@ export function createAdminConsole({
     if (connecting.has(client)) throwAdmin('CLIENT_INSTALL_BUSY', 409);
     connecting.add(client);
     try {
+      await observeBeforeWrite(runtime, client);
       const { summary, prepared, session, proof } = await connectionPlan(runtime, body);
       if (summary.selectModel) throwAdmin('ANTIGRAVITY_MODEL_REQUIRED', 409);
       if (summary.revision !== revision) throwAdmin('CONFIG_TARGET_CHANGED_SINCE_PREVIEW', 409);
@@ -1388,16 +1414,7 @@ export function createAdminConsole({
       results.push(result);
       if (!saved && info?.status !== 'configured') continue;
       try {
-        if (installation.running && Number.isFinite(installation.startedAt)) {
-          for (const [index, file] of (inspection.configFiles[id] || []).entries()) {
-            try {
-              if ((await stat(file)).mtimeMs > installation.startedAt + 1000) result.restartRequired = true;
-            } catch (error) {
-              if (error.code === 'ENOENT' && id === 'codex' && index === 1) continue;
-              throw new ProxyError('CLIENT_STATE_CHANGED', 409);
-            }
-          }
-        }
+        result.restartRequired = await observeSettings(id, installation, inspection, saved);
         if (!saved) {
           Object.assign(result, await desktopAvailability(inspection, id, models));
         } else {
@@ -1792,6 +1809,7 @@ export function createAdminConsole({
     if (req.method === 'POST' && path === '/admin/api/antigravity/configure') {
       await initializeHub(runtime);
       const body = await requestJson(req);
+      if (body.client === 'app' && body.confirm === true) await observeBeforeWrite(runtime, 'antigravity-app');
       const result = await antigravity.configure(runtime, body);
       await hub.membership(`antigravity-${body.client}`, true, result);
       reply(res, 200, result);
@@ -1905,6 +1923,7 @@ export function createAdminConsole({
     if (req.method === 'POST' && path === '/admin/api/clients/restore') {
       const body = await requestJson(req);
       if (body.confirm !== true) throwAdmin('RESTORE_CONFIRMATION_REQUIRED', 409);
+      await observeBeforeWrite(runtime, body.client);
       const restored = await restoreClientBackup({
         client: body.client,
         backupId: body.backupId,
@@ -1929,6 +1948,10 @@ export function createAdminConsole({
 
   return {
     close: () => Promise.all([antigravity.close(), hub.close()]),
+    async beforeCodexSync(url) {
+      await initializeHub({ url });
+      await observeBeforeWrite({ url }, 'codex');
+    },
     record(record) {
       remember(record);
     },

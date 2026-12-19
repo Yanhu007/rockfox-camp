@@ -83,6 +83,29 @@ test('large catalog searches metadata only and never repopulates deliberately re
   assert.deepEqual(reopened.members(), []);
 });
 
+test('restart evidence survives a gateway restart but not a new app process', async t => {
+  let pid = 42;
+  const startedAt = Date.now() - 60000;
+  const options = { ...await fixture(t), detect: async () => ({ status: 'installed', running: true, pid, startedAt }) };
+  const id = 'codex';
+  const first = createClientManager(options);
+  await first.initialize(() => [id]);
+  const { installation } = await first.inspect(id);
+  assert.equal(await first.restartRequired(id, installation, ['previous']), false);
+  assert.equal(await first.restartRequired(id, installation, ['current']), true);
+  await first.close();
+
+  const restored = createClientManager(options);
+  await restored.initialize(() => []);
+  const same = await restored.inspect(id);
+  assert.equal(await restored.restartRequired(id, same.installation, ['current']), true);
+  pid++;
+  const next = await restored.inspect(id);
+  assert.equal(await restored.restartRequired(id, next.installation, ['current']), false);
+  assert.equal(await restored.restartRequired(id, next.installation, ['previous']), true);
+  await restored.close();
+});
+
 test('quick open never starts an exited app or launches a removed member', async t => {
   const calls = [];
   let running = true;
