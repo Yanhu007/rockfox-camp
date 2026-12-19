@@ -21,7 +21,7 @@ npm run build
 npm pack --dry-run
 ```
 
-`npm ci` 按锁文件安装，不能用 `--ignore-scripts` 的结果宣称原生 Broker 可用。`prepack` 会调用构建，但不会运行测试。[构建脚本](../build.mjs)检查根目录 `.mjs`、后台入口语法和必需资源，不生成 `dist/`。
+`npm ci` 按锁文件安装，不能用 `--ignore-scripts` 的结果宣称原生 Broker 可用。`prepack` 会调用构建，但不会运行测试。[构建脚本](../build.mjs)检查根目录 `.mjs`、`admin/app.js`、列出的 `admin/modules/*.js` 的语法及必需资源，不生成 `dist/`，不验证浏览器能否加载模块。需要机器读取归档清单时用 `npm pack --dry-run --json --foreground-scripts=false`，避免构建输出混入 JSON。
 
 Windows 的文件权限应按 ACL 验收，不能用 POSIX 权限位代替。现有测试包含 POSIX 模式断言；如失败应如实记录并处理，不把失败隐藏为通过。模拟 Broker 测试通过不代表真实 Windows 登录成功。
 
@@ -53,6 +53,8 @@ PKG="$OUT/verify/node_modules/rockfox-ms-llm-gateway"
 ```
 
 `test/` 不在安装包内，自动化测试从源码运行。上述检查只验证独立安装、CLI 帮助、语法和资源存在性。Windows 使用同一份 `.tgz` 和独立前缀，摘要用 `Get-FileHash -Algorithm SHA256` 核对。源码的 `package-lock.json` 不随包交付，安装时仍需解析传递依赖并为目标平台安装原生模块，不要分发已安装的 `node_modules`。
+
+**后台验收另行执行。** 从安装包的 `server.mjs` 导入 `startGateway`，注入临时 `home`、`directory`、`env`、`port: 0` 和模拟供应商。逐页核对七页的标题和关键操作、模块加载与运行错误，特别是 `/admin/shared/capabilities.mjs`（来自包根目录）及 `/admin/modules/` 的脚本。按[界面与回归判据](engineering-handbook.md#测试规范)记录浏览器、视口、交互方式和未验证范围。仅有资源 HTTP 200、历史截图或测试总数，不能作为整套功能通过的依据。
 
 ## 交付与撤回
 

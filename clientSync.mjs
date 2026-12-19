@@ -1,3 +1,14 @@
+export function catalogPageError(page, version) {
+  if (!Array.isArray(page?.data) || typeof page.has_more !== 'boolean'
+    || typeof page.partial !== 'boolean' || typeof page.stale !== 'boolean'
+    || (page.errors !== undefined && !Array.isArray(page.errors))
+    || page.data.some(item => typeof item?.id !== 'string' || !item.id.trim())) return 'invalid_catalog_payload';
+  if (typeof page.snapshot_version !== 'string' || !page.snapshot_version.trim()
+    || (version !== null && page.snapshot_version !== version)) return 'snapshot_changed';
+  if (page.has_more && (!page.data.length || page.last_id !== page.data.at(-1).id)) return 'invalid_cursor';
+  return null;
+}
+
 export function normalizeCatalogForSync(raw) {
   if (Array.isArray(raw)) {
     return { complete: true, models: raw, reason: null, errors: [] };

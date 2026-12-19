@@ -598,6 +598,23 @@ test('syncClientModelCatalogs skips incomplete/stale catalogs and preserves mult
   assert.equal(await readFile(vscodePath, 'utf8'), initialVscode);
 });
 
+test('missing page versions and non-progressing cursors never reach sync', async () => {
+  for (const fault of ['first', 'last', 'cursor']) {
+    let first = true;
+    const result = await fetchCompleteCatalog({
+      url: 'http://127.0.0.1', key: 'fixture', provider: 'unified',
+      fetchImpl: async () => {
+        const id = first ? 'first' : 'last';
+        const page = { data: [{ id }], last_id: fault === 'cursor' ? 'wrong' : id,
+          has_more: first, partial: false, stale: false, snapshot_version: fault === id ? undefined : 'v1' };
+        first = false;
+        return Response.json(page);
+      },
+    });
+    assert.equal(result.complete, false, fault);
+  }
+});
+
 test('fetchCompleteCatalog reads all pages, checks snapshot_version, and rejects partial or broken pagination', async () => {
   const all = Array.from({ length: 1001 }, (_, idx) => ({
     id: `model-${String(idx + 1).padStart(4, '0')}`,

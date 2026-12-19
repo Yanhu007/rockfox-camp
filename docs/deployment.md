@@ -59,7 +59,9 @@ node "$CLI" serve --port 18189
 | GitHub | `node "$CLI" login-github --provider github-personal`，按实际目标替换为 `github-emu`、`microsoft-ghe` 或 `msft-ghe` |
 | M365，仅 Windows | `node "$CLI" login-m365`，在系统 Broker 中完成登录 |
 
-不要把一次性代码、密钥、账户绑定、完整配置或备份粘贴到工单、聊天或仓库。组织策略拒绝时先确认授权，不要自动改用其他身份。
+**账户操作会影响本机。** 选定供应商或点击「更新认证」即启动授权。GitHub 流程尝试先复制一次性代码，再打开验证页；EMU 使用注册表中的 Microsoft 企业 SSO 入口，Personal 使用普通设备验证页。自动复制失败可手动复制。验证页打开不代表授权成功，完成后核对主机、账户和实际目录。确认「删除账户」会让本机 `gh` 退出指定主机上的该账户，可能影响共用该登录的工具；M365 移除的是网关绑定。
+
+不要把一次性代码、剪贴板内容、密钥、账户绑定、完整配置或备份粘贴到工单、聊天或仓库。组织策略拒绝时先确认授权，不要自动改用其他身份。
 
 ## 验收
 
@@ -68,7 +70,7 @@ node "$CLI" serve --port 18189
 | 层次 | 操作 | 通过条件 |
 |---|---|---|
 | 服务 | 查看启动输出、系统信息和本机监听地址；用本机密钥请求 `GET /health` | 仅监听 `127.0.0.1`，返回 `status: ok` 和支持的供应商。只证明网关可达 |
-| 目录 | 运行下方 `models`，核对账户、原始 ID、`supported_endpoints`；统一目录另查 `partial`、`errors`、`has_more` | 目标账户可见所需模型。目录可能命中缓存，不能替代推理 |
+| 目录 | 运行下方 `models`，核对账户、原始 ID、`supported_endpoints`、`partial`、`errors`、`stale`、`has_more` 和 `snapshot_version` | `models` 只展示一页。需要翻页时按 `last_id` 传 `after_id`，各页版本一致并核齐预期账户后再用于配置；目录可读不能替代推理 |
 | 推理 | 经授权后用合成输入运行 `smoke`，会实际访问上游、可能消耗额度 | 返回 `outcome: success`，请求诊断中账户、协议、模型和终态相符。CLI `smoke` 只验证非流式文本 |
 | 客户端 | 选用目标模型，新建本机会话并发送无敏感信息的短消息 | 客户端收到有效结果，按时间、账户、模型和请求 ID 核对终态；流式还需完整结束 |
 
@@ -88,7 +90,7 @@ node "$CLI" models --provider github-personal --account ACCOUNT --port 18189
 node "$CLI" smoke --provider github-personal --account ACCOUNT --model MODEL_ID --wire responses --port 18189
 ```
 
-**客户端配置**：先保存工作并确认备份。macOS 上应用 Codex 或 Claude 配置可能触发重启。以下 `BASE` 表示 `http://127.0.0.1:18189/providers/{provider}/accounts/{account}`，使用该账户目录中的原始模型 ID。
+**客户端配置**：先保存工作并独立备份。后台先「预览变更」，默认仅写入，重启需另选；出现 `CONFIG_FILE_CHANGED_SINCE_PREVIEW` 时重新核对差异。CLI `configure-codex` / `configure-claude` 写入后仍会尝试重启，不等同于后台默认行为。以下 `BASE` 表示 `http://127.0.0.1:18189/providers/{provider}/accounts/{account}`，使用该账户目录中的原始模型 ID。
 
 | 客户端 | 接入方式 |
 |---|---|
@@ -121,7 +123,9 @@ launchctl print "gui/$(id -u)/com.kosmos.copilot-llm-proxy"
 | `401 INVALID_LOCAL_KEY` | 客户端指向的端口、状态目录和原生密钥引用。不要先更换上游账户 |
 | `403` | 看 `phase` 和错误码，区分本机来源校验、账户权限和组织策略 |
 | `429` | `GATEWAY_BUSY` 检查本机并发；`UPSTREAM_REJECTED` 检查上游限流或配额 |
-| 模型缺失、刷新后仍是旧结果 | 核对精确账户、协议、缓存时间、分页和跳过的账户。当前自动同步不能保证保留部分目录中缺失的条目 |
+| 终端有账户，持久服务却显示空列表 | 比较服务与终端的用户、PATH、`gh` 路径及版本。旧版 `gh` 不认识 `--no-refresh` 时网关会重试；先查主机级 `hostError`，不要直接删除账户 |
+| 模型缺失、刷新后仍是旧结果 | 检查 `refresh.ok`、`lastSuccessAt`、`lastAttemptAt` 和错误。标明部分或陈旧的目录会阻止相关写入；账户异常消失却可能未标明部分。若受管目录意外缩小，停止该同步实例，核对原文件和预期账户后再恢复 |
+| 长期趋势与账单不一致 | 汇总在读取时增量处理近期日志，轮转前未读取的历史可能缺失。旧版累计可能重复；清空会保留设置和清理时间，不重放清理前记录，不删除 `gateway.log` |
 | `AUDIT_WRITE_FAILED` | 查看进程标准错误，检查状态目录权限及磁盘空间；恢复写入后重启并确认新终态已落盘 |
 
 ## 升级与回滚
@@ -129,4 +133,5 @@ launchctl print "gui/$(id -u)/com.kosmos.copilot-llm-proxy"
 1. **升级前**记录旧版本、安装路径、端口、运行方式和上一个可用安装包。停止该实例，私下备份账户状态、密钥及受影响的客户端文件，保留原权限。
 2. **升级**核对新包摘要，沿用相同前缀执行对应的 `npm install --prefix`，恢复启动并逐层验收。不要为更新代码重新登录、轮换密钥或覆盖用户偏好。
 3. **回滚**若启动、目标推理或客户端验收失败，停止新实例，将旧包安装回原前缀。先核对状态格式兼容性；仅在必要时按迁移说明恢复对应备份。重新启动并复验。
-4. **客户端单独恢复**：关闭相关客户端，Codex 恢复原供应商、模型和目录选择，Claude 选回原配置，VS Code 只恢复受影响的模型组。整文件恢复会覆盖备份之后的其他修改，先对比再操作。
+4. **客户端单独恢复**：关闭相关客户端。后台「备份恢复」核对当前文件与备份版本后先备份，再恢复 Codex 的受管选择（需要时补回生成的供应商段），或切换 Claude 已存在的配置项。不恢复配套模型目录或 profile 文件。不能识别的格式请手动核对，不要整文件覆盖其他编辑。VS Code 只手动恢复受影响的模型组。
+5. **长期趋势回滚**：新版 `usage-daily.json` 使用 v2 增量游标。降级前单独保留此文件；不要用旧版读写新版汇总，避免重放日志或丢失清理边界。

@@ -79,7 +79,8 @@ export function renderUsageHistoryPanel({ history, loading, error }) {
   </tr>`).join('');
   return `<section class="usage-local-section">
     <header class="usage-section-heading">
-      <div><h2>本机长期按日趋势</h2><p>仅存储本机脱敏按日聚合计数（按请求 ID 去重），未记录的日期不会补零。</p></div>
+      <div><h2>本机长期按日趋势</h2><p>按 UTC 日汇总全部账户。读取时从近期日志增量更新，未覆盖的日期不补零。</p>
+      ${history.legacyCounts ? '<p>包含旧版汇总，历史可能重复，未回填旧日志。</p>' : ''}</div>
       <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
         <label style="display:inline-flex;align-items:center;gap:6px;font-size:13px">
           <input id="historyEnabledToggle" type="checkbox" ${history.enabled ? 'checked' : ''}>启用长期汇总

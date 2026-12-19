@@ -113,6 +113,7 @@ export async function startGateway({
     }
   };
   const controllers = new Set();
+  const knownAccounts = new Map();
   const pending = new Set();
   let active = 0;
   let closing = false;
@@ -294,7 +295,7 @@ export async function startGateway({
         if (provider) assertProviderSupported(provider);
         const owners = provider ? [provider] : knownProviders.filter(providerSupported);
         const discoveryErrors = [];
-        const versionParts = [`v:${providers.catalogVersion?.() ?? 0}`];
+        const versionParts = [];
         let scopedCatalogMeta = null;
         const ownerLists = await Promise.all(owners.map(async owner => {
           if (!provider && (typeof providers.providerAccountList === 'function'
@@ -315,6 +316,29 @@ export async function startGateway({
                 return [];
               }
               throw error;
+            }
+            const expected = knownAccounts.get(owner) || new Map();
+            knownAccounts.set(owner, expected);
+            for (const item of Object.values(providers.catalogSnapshot?.() || {})) {
+              if (item.provider === owner && item.account) expected.set(item.account.toLowerCase(), item.account);
+            }
+            const current = new Set();
+            for (const account of accountState.accounts) {
+              const name = account.login || account.id;
+              current.add(name.toLowerCase());
+              expected.set(name.toLowerCase(), name);
+              if (account.state !== undefined && account.state !== 'success') {
+                discoveryErrors.push({ provider: owner, providerAccount: name, code: 'ACCOUNT_UNAVAILABLE', status: 503 });
+              }
+            }
+            for (const [key, name] of expected) {
+              if (current.has(key)) continue;
+              if (providers.wasAccountRemoved?.(owner, name)) expected.delete(key);
+              else discoveryErrors.push({ provider: owner, providerAccount: name, code: 'ACCOUNT_DISCOVERY_INCOMPLETE', status: 503 });
+            }
+            if (accountState.hostError || accountState.error || accountState.unassignedAccounts?.length) {
+              discoveryErrors.push({ provider: owner, providerAccount: null,
+                code: accountState.hostError || accountState.error || 'ACCOUNT_CLASSIFICATION_REQUIRED', status: 503 });
             }
             const usableAccounts = accountState.accounts.filter(account =>
               account.state === undefined || account.state === 'success');
@@ -482,7 +506,7 @@ export async function startGateway({
           return;
         }
         const snapshotVersion = createHash('sha256')
-          .update(`${versionParts.sort().join('|')}|${all.map(item => item.id).join(',')}`)
+          .update(JSON.stringify([versionParts.sort(), all]))
           .digest('hex')
           .slice(0, 16);
         const cursor = query.get('after_id') ?? query.get('before_id');

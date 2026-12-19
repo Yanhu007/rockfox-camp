@@ -464,7 +464,7 @@ async function loadUsageHistory(force = false) {
   store.usageHistoryError = null;
   if (store.view === 'usage' && store.usageTab === 'history') renderCurrent();
   try {
-    store.usageHistory = await api('/admin/api/usage/history?days=90');
+    store.usageHistory = await api('/admin/api/usage/history?days=365');
     return store.usageHistory;
   } catch (error) {
     store.usageHistoryError = error;
@@ -487,9 +487,10 @@ async function updateHistorySettings(changes) {
 }
 
 async function clearHistoryRecords() {
+  if (!window.confirm('清空本机长期汇总？已有审计日志不删除，也不再回填到长期趋势。')) return;
   try {
     store.usageHistory = await post('/admin/api/usage/history/clear', { confirm: true });
-    showToast('长期用量记录已清空', '已删除本机按日聚合文件。');
+    showToast('长期用量记录已清空', '已保留汇总设置和清理时间。');
     if (store.view === 'usage' && store.usageTab === 'history') renderCurrent();
   } catch (error) {
     showToast('清空失败', errorMessage(error), true);
@@ -2159,6 +2160,7 @@ async function submitRestoreBackup(clientId) {
       client: clientId,
       backupId: preview.backupId,
       expectedCurrentHash: preview.currentHash,
+      expectedBackupHash: preview.backupHash,
       confirm: true,
     });
     await loadState({ silent: true });

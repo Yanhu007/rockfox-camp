@@ -82,6 +82,7 @@ export function createProviders(directory, options = {}) {
     onCatalogChange: options.onCatalogChange || null,
   });
   let m365LoginFlow;
+  const removedAccounts = new Set();
   let lastLegacyGithubLoginProvider = 'github-personal';
 
   const canonicalProvider = async (provider, account, signal) => {
@@ -333,15 +334,20 @@ export function createProviders(directory, options = {}) {
       if (injectedTokens || legacyGithub) throw new ProxyError('GITHUB_ACCOUNT_MANAGER_UNAVAILABLE', 503);
       return githubAccounts.startLogin(provider, signal, options);
     },
+    wasAccountRemoved(provider, account) {
+      return removedAccounts.has(`${provider}:${account.toLowerCase()}`);
+    },
     async removeProviderAccount(provider, account, signal) {
       if (provider === 'm365') {
         assertM365Supported(platform);
         const removed = await removeM365Account(directory, validateProviderAccount('m365', account));
+        removedAccounts.add(`m365:${removed.toLowerCase()}`);
         await catalogService.deleteEntry('m365', removed);
         return removed;
       }
       if (injectedTokens || legacyGithub) throw new ProxyError('GITHUB_ACCOUNT_MANAGER_UNAVAILABLE', 503);
       const removed = await githubAccounts.removeAccount(provider, account, signal);
+      removedAccounts.add(`${provider}:${removed.toLowerCase()}`);
       await catalogService.deleteEntry(provider, removed);
       return removed;
     },
@@ -517,6 +523,7 @@ export function createProviders(directory, options = {}) {
       const providerInfo = definition(candidate);
       if (cacheEnabled) {
         const resolved = await resolveAccount(candidate, account, signal);
+        if (resolved.account) removedAccounts.delete(`${resolved.provider}:${resolved.account.toLowerCase()}`);
         metadata.providerId = resolved.provider;
         metadata.providerAccount = resolved.account || null;
         if (providerInfo.kind === 'github' || resolved.provider === 'github') {

@@ -3,10 +3,12 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash, randomUUID } from 'node:crypto';
+import { constants } from 'node:fs';
 import { writePrivate, ProxyError } from './state.mjs';
 import { validateGithubAccount } from './githubAccounts.mjs';
 import { isProviderId, validateProviderAccount } from './providerRegistry.mjs';
 import {
+  catalogPageError,
   decideCodexSync,
   decideVSCodeSync,
   normalizeCatalogForSync,
@@ -15,14 +17,17 @@ import {
 export { normalizeCatalogForSync };
 
 async function backup(path) {
-  try {
-    const target = `${path}.backup-${Date.now()}`;
-    await copyFile(path, target);
+  for (let stamp = Date.now(); ; stamp++) {
+    const target = `${path}.backup-${stamp}`;
+    try {
+      await copyFile(path, target, constants.COPYFILE_EXCL);
+    } catch (error) {
+      if (error.code === 'EEXIST') continue;
+      if (error.code === 'ENOENT') return undefined;
+      throw error;
+    }
     await chmod(target, 0o600);
     return target;
-  } catch (error) {
-    if (error.code === 'ENOENT') return undefined;
-    throw error;
   }
 }
 
@@ -299,10 +304,65 @@ export async function planClientConfiguration({
   throw new ProxyError('INVALID_CLIENT', 400);
 }
 
-function sanitizeClientConfigText(text) {
-  return String(text || '')
-    .replace(/(Authorization\s*=\s*")Bearer\s+[^"]+(")/gi, '$1Bearer <REDACTED>$2')
-    .replace(/("inferenceGatewayApiKey"\s*:\s*")[^"]+(")/gi, '$1<REDACTED>$2');
+function codexRestorePlan(current, saved) {
+  const split = text => {
+    const boundary = text.search(/^[ \t]*\[/m);
+    const top = boundary < 0 ? text : text.slice(0, boundary);
+    if (/"""|'''/.test(top)) throw new ProxyError('UNSUPPORTED_RESTORE_FORMAT', 409);
+    return [top, text.slice(top.length)];
+  };
+  const [source, sections] = split(saved);
+  let [top, rest] = split(current);
+  const lines = [];
+  let provider;
+  for (const field of ['model_provider', 'model', 'model_catalog_json']) {
+    const pattern = new RegExp(`^[ \\t]*${field}[ \\t]*=.*$`, 'gm');
+    const matches = source.match(pattern) || [];
+    if (matches.length !== 1 || (top.match(pattern) || []).length > 1) {
+      throw new ProxyError('UNSUPPORTED_RESTORE_FORMAT', 409);
+    }
+    let value;
+    try { value = JSON.parse(matches[0].slice(matches[0].indexOf('=') + 1)); }
+    catch { throw new ProxyError('UNSUPPORTED_RESTORE_FORMAT', 409); }
+    if (typeof value !== 'string' || !value) throw new ProxyError('UNSUPPORTED_RESTORE_FORMAT', 409);
+    if (field === 'model_provider') {
+      if (!/^copilot_local_[\w-]+$/.test(value)) throw new ProxyError('UNMANAGED_BACKUP', 409);
+      provider = value;
+    }
+    const line = `${field} = ${JSON.stringify(value)}`;
+    top = top.match(pattern) ? top.replace(pattern, () => line) : `${line}\n${top}`;
+    lines.push(field === 'model_catalog_json' ? `${field} = "<REDACTED>"` : line);
+  }
+  // Keep existing provider credentials and extensions. Recreate a missing
+  // gateway section only from the exact fields emitted by configureCodex.
+  const header = `[model_providers.${provider}]`;
+  const section = text => text.split(/(?=^[ \t]*\[)/m)
+    .find(part => part.split(/\r?\n/, 1)[0].trim() === header);
+  if (!section(rest)) {
+    const block = section(sections);
+    const fields = block?.trim().split(/\r?\n/).slice(1) || [];
+    const keys = ['name', 'base_url', 'wire_api', 'requires_openai_auth', 'supports_websockets', 'http_headers'];
+    if (fields.length !== keys.length || !keys.every((key, i) => fields[i].startsWith(`${key} = `))) {
+      throw new ProxyError('UNSUPPORTED_RESTORE_FORMAT', 409);
+    }
+    rest += `\n${header}\n${fields.join('\n')}\n`;
+  }
+  return { content: top + rest, diffPreview: lines.join('\n') };
+}
+
+async function claudeRestorePlan(current, saved, dir) {
+  let meta, target;
+  try {
+    meta = JSON.parse(current);
+    target = JSON.parse(saved)?.appliedId;
+  } catch { throw new ProxyError('INVALID_CLAUDE_CONFIG_LIBRARY', 409); }
+  if (meta?.hybridPointer || !Array.isArray(meta?.entries) || typeof target !== 'string'
+    || (target && (!/^[\w-]+$/.test(target) || !meta.entries.some(entry => entry.id === target)
+      || await fileContentHash(join(dir, `${target}.json`)) === 'MISSING'))) {
+    throw new ProxyError('CLAUDE_RESTORE_PROFILE_UNAVAILABLE', 409);
+  }
+  return { content: JSON.stringify({ ...meta, appliedId: target }, null, 2),
+    diffPreview: JSON.stringify({ appliedId: target }, null, 2) };
 }
 
 function managedTargetForRestore(client, home, platform, env) {
@@ -362,7 +422,7 @@ export async function listClientBackups({
   };
 }
 
-export async function previewClientRestore({
+async function restorePlan({
   client, backupId, home = homedir(), platform = process.platform, env = process.env,
 }) {
   const spec = managedTargetForRestore(client, home, platform, env);
@@ -377,41 +437,47 @@ export async function previewClientRestore({
     if (error.code === 'ENOENT') throw new ProxyError('BACKUP_NOT_FOUND', 404);
     throw error;
   }
-  const currentHash = await fileContentHash(spec.targetPath);
-  const backupHash = await fileContentHash(backupPath);
+  let current = '';
+  let currentHash = 'MISSING';
+  try {
+    current = await readFile(spec.targetPath, 'utf8');
+    currentHash = createHash('sha256').update(current).digest('hex').slice(0, 16);
+  } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  const backupHash = createHash('sha256').update(backupContent).digest('hex').slice(0, 16);
+  const plan = client === 'codex' ? codexRestorePlan(current, backupContent)
+    : await claudeRestorePlan(current, backupContent, spec.dir);
   return {
+    ...plan,
     client,
     backupId,
     targetRawPath: spec.targetPath,
     currentHash,
     backupHash,
-    diffPreview: sanitizeClientConfigText(backupContent),
-    note: '恢复前会先为当前配置再创建一份私有备份；预览内容已自动脱敏，不会显示本机密钥，且不修改无关文件。',
+    note: client === 'codex' ? '仅恢复网关模型、供应商和目录选择，缺少时补回受管供应商段。保留其他设置，写前备份。'
+      : '只切换现有配置库中的选中项，不替换其他配置或条目。写前备份。',
   };
 }
 
+export async function previewClientRestore(options) {
+  const { content, ...preview } = await restorePlan(options);
+  return preview;
+}
+
 export async function restoreClientBackup({
-  client, backupId, expectedCurrentHash, home = homedir(), platform = process.platform, env = process.env,
+  client, backupId, expectedCurrentHash, expectedBackupHash, home = homedir(), platform = process.platform, env = process.env,
 }) {
   const spec = managedTargetForRestore(client, home, platform, env);
-  if (typeof backupId !== 'string' || !spec.pattern.test(backupId)) {
-    throw new ProxyError('INVALID_BACKUP_ID', 400);
-  }
-  const backupPath = join(spec.dir, backupId);
-  let backupContent;
-  try {
-    backupContent = await readFile(backupPath, 'utf8');
-  } catch (error) {
-    if (error.code === 'ENOENT') throw new ProxyError('BACKUP_NOT_FOUND', 404);
-    throw error;
-  }
-  const currentHash = await fileContentHash(spec.targetPath);
-  if (expectedCurrentHash && currentHash !== expectedCurrentHash) {
+  if (!expectedCurrentHash || !expectedBackupHash) throw new ProxyError('RESTORE_PREVIEW_REQUIRED', 409);
+  const plan = await restorePlan({ client, backupId, home, platform, env });
+  if (plan.currentHash !== expectedCurrentHash || plan.backupHash !== expectedBackupHash) {
     throw new ProxyError('CONFIG_FILE_CHANGED_SINCE_PREVIEW', 409);
   }
-  await mkdir(spec.dir, { recursive: true, mode: 0o700 });
   const safetyBackup = await backup(spec.targetPath);
-  await writePrivate(spec.targetPath, backupContent);
+  if (await fileContentHash(spec.targetPath) !== expectedCurrentHash
+    || await fileContentHash(join(spec.dir, backupId)) !== expectedBackupHash) {
+    throw new ProxyError('CONFIG_FILE_CHANGED_SINCE_PREVIEW', 409);
+  }
+  await writePrivate(spec.targetPath, plan.content);
   return {
     client,
     backupId,
@@ -712,7 +778,8 @@ export async function fetchCompleteCatalog({
         models: [],
       };
     }
-    if (!Array.isArray(payload?.data)) {
+    const pageError = catalogPageError(payload, snapshotVersion);
+    if (pageError) {
       return {
         ok: false,
         complete: false,
@@ -721,7 +788,7 @@ export async function fetchCompleteCatalog({
         hasMore: false,
         pages,
         requestId,
-        reason: 'invalid_catalog_payload',
+        reason: pageError,
         snapshotVersion,
         errors: [],
         models: [],
@@ -737,25 +804,11 @@ export async function fetchCompleteCatalog({
         lastAttemptAt: payload.last_attempt_at || null,
         refreshError: payload.refresh_error || null,
       };
-    } else if (snapshotVersion && pageVersion && pageVersion !== snapshotVersion) {
-      return {
-        ok: false,
-        complete: false,
-        partial: false,
-        stale: false,
-        hasMore: Boolean(payload.has_more),
-        pages,
-        requestId,
-        reason: 'snapshot_changed',
-        snapshotVersion,
-        errors: [],
-        models: [],
-      };
     }
 
     const errors = Array.isArray(payload.errors) ? payload.errors : [];
     const partial = Boolean(payload.partial || errors.length > 0);
-    const stale = Boolean(payload.stale || errors.some(item => item?.stale));
+    const stale = Boolean(payload.stale || payload.refresh_error || errors.some(item => item?.stale));
     if (partial || stale) {
       return {
         ok: true,
@@ -867,7 +920,8 @@ async function syncCodexCatalog({ url, home, changedKeys, getCatalog }) {
   const targetLabel = target.account ? `${target.provider}/${target.account}` : target.provider;
   const rawCatalog = await getCatalog(target.provider, target.account);
   let currentContent = '';
-  try { currentContent = await readFile(catalogPath, 'utf8'); } catch {}
+  try { currentContent = await readFile(catalogPath, 'utf8'); }
+  catch (error) { if (error.code !== 'ENOENT') throw error; }
   const decision = decideCodexSync({
     targetLabel,
     rawCatalog,
@@ -877,6 +931,9 @@ async function syncCodexCatalog({ url, home, changedKeys, getCatalog }) {
   if (decision.action !== 'write') {
     const { action: _action, ...rest } = decision;
     return rest;
+  }
+  if (await readFile(configPath, 'utf8') !== text) {
+    return { client: 'codex', updated: false, skipped: true, reason: 'config_changed' };
   }
   await writePrivate(catalogPath, decision.serialized);
   return {
@@ -925,6 +982,9 @@ async function syncVSCodeCatalog({ url, home, platform, env, changedKeys, getCat
   if (decision.action !== 'write') {
     const { action: _action, ...rest } = decision;
     return rest;
+  }
+  if (await readFile(vscodePath, 'utf8') !== raw) {
+    return { client: 'vscode', updated: false, skipped: true, reason: 'config_changed' };
   }
   const saved = await backup(vscodePath);
   await writePrivate(vscodePath, decision.serialized);

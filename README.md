@@ -116,6 +116,8 @@ package.
 | `.../m365-account.json` | Legacy/default M365 binding kept for migration compatibility; no access token |
 | `.../claude-m365-gateway.json` | Export for Claude's official configuration window; contains local key |
 | `.../gateway.log`, `.../gateway.log.1` | Current and previous bounded structured outcome logs |
+| `.../model-catalog-cache.json` | Per-account catalog snapshots, refresh times and error state |
+| `.../usage-daily.json` | Local UTC daily aggregates, deduplication identifiers and retention settings |
 | `.../service.stdout.log`, `.../service.stderr.log` | LaunchAgent startup and safe operational failures |
 | `~/.codex/config.toml` | Codex selections plus existing provider/MCP/plugin configuration |
 | `~/.codex/config.toml.backup-<timestamp>` | Private pre-change Codex configuration |
@@ -211,7 +213,8 @@ While `serve` is running, open the URL printed by the CLI:
 Admin console: http://127.0.0.1:18189/admin
 ```
 
-The overview reports the last 24 hours across all accounts. The trend chart
+The overview shows one-hour client metrics and a 24-hour token trend across
+accounts. The trend chart
 filters by exact model ID across accounts without changing the overview totals.
 Cache hit rate is the share of input tokens served from cache, weighted by
 input volume. Missing cache data is excluded and shown as `—`. Model
@@ -237,16 +240,16 @@ personal, and select an independent default for each Provider. `gh` remains the
 only GitHub credential store. `provider-accounts.json` contains host/account
 classification and defaults, never an OAuth token.
 
-An Admin login starts `gh auth login --hostname <provider-host> --web
---git-protocol https`. For the two GHE Providers, the host is fixed. For EMU and
-Personal, both use `github.com`, while authenticated `/user` metadata
-(`plan.name == "emu_user"`) determines the Provider; an unclassifiable account
-is shown explicitly and must be assigned before routing. The console displays
-both the one-time Device Code and its verified `https://<host>/login/device`
-URL, copies the code to the clipboard as soon as `gh` returns it, and opens the
-verification page in the user's browser. Manual copy/open buttons remain
-available when browser clipboard or popup permissions block the automatic
-action. The real token is written only by `gh` to the operating-system Keychain.
+Selecting **添加账户** and a Provider, or choosing **更新认证**, starts
+`gh auth login --hostname <provider-host> --web --git-protocol https` for
+GitHub. Both EMU and Personal use `github.com`. EMU opens the Microsoft
+enterprise SSO URL from `provider.loginUrl`, returning to `/login/device`;
+Personal and the fixed GHE hosts use their device verification pages.
+The gateway attempts to copy the one-time code before opening the browser.
+Manual copy/open buttons remain available. Check the actual signed-in account
+after authorization. The **默认** badge selects that Provider's unscoped
+route, not an explicitly bound client. Confirming **删除账户** logs that
+account out of the local `gh` host, which can affect other tools using `gh`.
 The same flow can be launched for `microsoft-ghe`, `msft-ghe`, `github-emu`, or
 `github-personal` from the CLI:
 
@@ -310,9 +313,11 @@ images, response text or M365 broker binding IDs.
 
 Model discovery and synthetic tests continue through the production gateway
 routes, so the same admission, model-protocol validation, upstream result
-classification and audit behavior applies. Codex and Claude configuration
-actions require an explicit confirmation, validate a live provider/model and
-preserve the existing backup behavior. VS Code remains a manual native
+classification and audit behavior applies. The console previews Codex and
+Claude changes before confirmation and leaves restart unchecked by default.
+CLI configuration commands still attempt restart. Backup restore checks both
+file versions and restores managed Codex selections or Claude's active profile,
+not unrelated settings. Do not share previews. VS Code remains a manual native
 configuration flow because its credential belongs in the application's Secret
 Storage; the console does not write plaintext keys or fabricate secret
 references. Microsoft login and operating-system service loading remain
@@ -336,13 +341,21 @@ The console's **Usage & quota** view separates three sources:
    Messages usage from completed requests. Responses streams are sampled at
    `response.completed`; Messages streams merge `message_start` and
    `message_delta`; Chat usage is captured when the upstream supplies it.
-   Missing usage is reported as unknown, never as zero.
+   The summary and model totals show `—` when there are no measured requests.
+   Check sample counts before interpreting zero values in protocol or time buckets.
 3. **GitHub official billing** queries AI-credit and premium-request reports for
    the signed-in user or a selected organization. A 403 or 404 is retained as an
    explicit permission/not-found state and is never rendered as an empty bill.
 
-The audit sink stores only normalized model, protocol, duration, first-token and
-numeric usage metadata. It does not store prompts, tool arguments, images,
+**长期趋势** is a second view of gateway data, not a fourth billing source.
+Reading it aggregates recent logs on demand (enabled by default, 90 days,
+512 KiB target). Version 2 tracks a timestamp and same-millisecond identifiers
+across reads. Older counts are retained, not retroactively corrected. Clearing
+the aggregates preserves settings and a cutoff, not the old counts. It does
+not delete audit logs. Logs rotated out before ingestion cannot be recovered.
+
+The audit sink stores terminal metadata including account, model, protocol,
+duration, first-token and numeric usage. It does not store prompts, tool arguments, images,
 response text, OAuth tokens, upstream bearer tokens or raw account-entitlement
 documents. Opening a model detail view reuses the live catalog already loaded by
 the console; it adds no second catalog request.
@@ -385,12 +398,12 @@ compaction and token counting are forwarded, **not emulated**; upstream may reje
 them. Images, tools, tool results, reasoning, prompt-cache fields, SSE and usage
 stay in their original protocol. There is no lossy Chat-to-Messages or
 Chat-to-Responses conversion, WebSocket upgrade, server-side conversation store,
-or claim that every model supports every endpoint. Mixed discovery skips
-Provider instances that have no logged-in account or whose account is explicitly
-blocked by Copilot policy/authentication, and returns `partial: true` plus a
-deidentified `errors` list for those instances. Unexpected 5xx and malformed
-catalog failures still fail the mixed request explicitly; scoped discovery
-remains independent.
+or claim that every model supports every endpoint. Mixed discovery can return
+`partial: true` with account-specific `errors` for rejected or stale catalogs.
+Treat errors as private. Accounts filtered out before discovery may be absent
+without a partial marker. Verify expected accounts, `stale`, `has_more` and a
+consistent `snapshot_version` before replacing a client inventory. Scoped
+discovery remains independent.
 
 Requests have a ten-minute total deadline, a 32 MiB request/JSON/event bound and
 an eight-request concurrency limit. Disconnect/shutdown aborts in-flight HTTP.

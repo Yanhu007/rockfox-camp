@@ -114,8 +114,32 @@ async function fixture(t) {
     ...options,
     headers: { Cookie: cookie, ...options.headers },
   });
-  return { gateway, admin, landing, cookie, records, calls, directory, home };
+  return { gateway, admin, landing, cookie, records, calls, directory, home, providers };
 }
+
+test('unified sync keeps both accounts when one goes offline or disappears', async t => {
+  const f = await fixture(t);
+  const { configureCodex, fetchCompleteCatalog, syncClientModelCatalogs } = await import('../clients.mjs');
+  const url = f.gateway.url;
+  const getCatalog = provider => fetchCompleteCatalog({ url, provider, key });
+  const first = await getCatalog('unified');
+  const { catalogPath } = await configureCodex({ home: f.home, url, key, provider: 'unified',
+    model: 'github/octocat/gpt-admin-test', catalog: first.models });
+  const before = await readFile(catalogPath, 'utf8');
+  const original = await f.providers.githubAccountList();
+  for (const missing of [false, true]) {
+    f.providers.githubAccountList = async () => ({
+      ...original, accounts: missing ? original.accounts.slice(0, 1)
+        : [original.accounts[0], { ...original.accounts[1], state: 'error' }],
+    });
+    const result = await syncClientModelCatalogs({ url, home: f.home, env: {}, platform: 'darwin', getCatalog });
+    assert.deepEqual(result.updatedClients, []);
+    assert.equal(result.restartRequired, false);
+    assert.equal(await readFile(catalogPath, 'utf8'), before);
+    const page = await (await f.admin('/admin/api/models?provider=unified')).json();
+    assert.equal(page.partial, true);
+  }
+});
 
 test('admin console is same-origin, cookie-gated and never exposes the gateway key', async t => {
   const f = await fixture(t);

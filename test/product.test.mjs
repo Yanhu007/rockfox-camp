@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import {
   clearUsageHistory,
   syncAndReadUsageHistory,
@@ -11,6 +11,55 @@ import {
 import { analyzeRuntimeHealth } from '../healthAnalysis.mjs';
 import { startGateway } from '../server.mjs';
 import { createAudit } from '../state.mjs';
+import { configureClaude, previewClientRestore, restoreClientBackup } from '../clients.mjs';
+
+test('daily history remains idempotent across busy days, overlapping reads and clear', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'rf-replay-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const now = Date.now();
+  const rows = Array.from({ length: 2001 }, (_, i) => ({ id: `req-${i}`,
+    timestamp: new Date(now - 3000 + Math.floor(i / 2)).toISOString(),
+    action: 'responses', outcome: 'success', usage: { totalTokens: 1 } }));
+  await updateUsageHistorySettings(dir, { maxBytes: 16384 });
+  const load = records => syncAndReadUsageHistory(dir, records, { now });
+  await load(rows);
+  for (const snapshot of await Promise.all([load(rows), load(rows.slice(-50))])) {
+    assert.equal(snapshot.totals.requests, rows.length);
+    assert.equal(snapshot.totals.totalTokens, rows.length);
+    assert(snapshot.storageBytes <= 16384);
+  }
+  await clearUsageHistory(dir);
+  assert.equal((await load(rows)).totals.requests, 0);
+  const later = Date.now() + 1000;
+  const fresh = await syncAndReadUsageHistory(dir, [{ ...rows[0], id: 'new',
+    timestamp: new Date(later).toISOString() }], { now: later });
+  assert.equal(fresh.totals.requests, 1);
+  assert.equal(fresh.maxBytes, 16384);
+});
+
+test('Claude restore switches only the selected profile and checks both versions', async t => {
+  const home = await mkdtemp(join(tmpdir(), 'rf-claude-restore-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const options = { home, directory: home, env: {}, platform: 'darwin', client: 'claude',
+    provider: 'github', url: 'http://127.0.0.1:18189', key: 'mock' };
+  const first = await configureClaude(options);
+  const old = JSON.parse(await readFile(first.metaPath, 'utf8'));
+  await writeFile(first.metaPath, JSON.stringify({ ...old, preference: 'not-in-preview' }));
+  const next = await configureClaude(options);
+  const backupId = basename(next.backup);
+  const preview = await previewClientRestore({ ...options, backupId });
+  assert(!preview.diffPreview.includes('not-in-preview'));
+  const restore = { ...options, backupId, expectedCurrentHash: preview.currentHash, expectedBackupHash: preview.backupHash };
+  const original = await readFile(next.backup, 'utf8');
+  await writeFile(next.backup, `${original}\n`);
+  await assert.rejects(restoreClientBackup(restore), { code: 'CONFIG_FILE_CHANGED_SINCE_PREVIEW' });
+  await writeFile(next.backup, original);
+  await restoreClientBackup(restore);
+  const restored = JSON.parse(await readFile(next.metaPath, 'utf8'));
+  assert.equal(restored.appliedId, old.appliedId);
+  assert.equal(restored.entries.length, 2);
+  assert.equal(restored.preference, 'not-in-preview');
+});
 
 test('E2: usageHistory deduplicates across restarts/rotations, does not zero-fill gaps, and supports clear & settings', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'rf-e2-history-'));
@@ -190,7 +239,7 @@ test('E3: admin backup listing, sanitized restore preview, path-traversal guard,
     method: 'POST',
     headers: { Origin: gateway.url, 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      client: 'codex', backupId, expectedCurrentHash: preview.currentHash, confirm: true,
+      client: 'codex', backupId, expectedCurrentHash: preview.currentHash, expectedBackupHash: preview.backupHash, confirm: true,
     }),
   });
   assert.equal(conflict.status, 409);
@@ -206,10 +255,11 @@ test('E3: admin backup listing, sanitized restore preview, path-traversal guard,
     method: 'POST',
     headers: { Origin: gateway.url, 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      client: 'codex', backupId, expectedCurrentHash: preview2.currentHash, confirm: true,
+      client: 'codex', backupId, expectedCurrentHash: preview2.currentHash, expectedBackupHash: preview2.backupHash, confirm: true,
     }),
   })).json();
   assert.equal(restored.outcome, 'success');
   assert.equal(restored.safetyBackupCreated, true);
+  assert((await readFile(codexPath, 'utf8')).includes('# external edit'));
   assert((await readFile(codexPath, 'utf8')).includes('model = "gpt-first"'));
 });

@@ -21,6 +21,7 @@ import {
   updateUsageHistorySettings,
 } from './usageHistory.mjs';
 import { analyzeRuntimeHealth } from './healthAnalysis.mjs';
+import { catalogPageError } from './clientSync.mjs';
 import { validateGithubAccount } from './githubAccounts.mjs';
 import {
   GATEWAY_WIRES,
@@ -891,7 +892,6 @@ export function createAdminConsole({
     let afterId = null;
     let pages = 0;
     let firstPage = null;
-    let lastPage = null;
     let snapshotVersion = null;
     const maxPages = 20;
 
@@ -902,15 +902,21 @@ export function createAdminConsole({
       if (afterId) query.set('after_id', afterId);
       const page = await fetchGateway(runtime, `${basePath}?${query}`, undefined,
         signal, providerAccount, provider);
-      if (!Array.isArray(page?.data)) throwAdmin('INVALID_MODEL_CATALOG', 502);
+      const problem = catalogPageError(page, snapshotVersion);
+      if (problem === 'snapshot_changed') throwAdmin('CATALOG_SNAPSHOT_CHANGED', 503);
+      if (problem === 'invalid_cursor') throwAdmin('INVALID_MODEL_CURSOR', 502);
+      if (problem) throwAdmin('INVALID_MODEL_CATALOG', 502);
       if (pages === 1) {
-        firstPage = page;
-        snapshotVersion = typeof page.snapshot_version === 'string' ? page.snapshot_version : null;
-      } else if (snapshotVersion && typeof page.snapshot_version === 'string'
-        && page.snapshot_version !== snapshotVersion) {
-        throwAdmin('CATALOG_SNAPSHOT_CHANGED', 503);
+        firstPage = { ...page, errors: [] };
+        snapshotVersion = page.snapshot_version;
       }
-      lastPage = page;
+      firstPage.partial ||= page.partial || Boolean(page.errors?.length);
+      firstPage.stale ||= page.stale || Boolean(page.refresh_error) || Boolean(page.errors?.some(item => item?.stale));
+      if (page.refresh_error) firstPage.refresh_error = page.refresh_error;
+      for (const error of page.errors || []) {
+        if (!firstPage.errors.some(e => e.provider === error.provider
+          && e.providerAccount === error.providerAccount && e.code === error.code)) firstPage.errors.push(error);
+      }
       for (const item of page.data) {
         if (typeof item?.id === 'string' && seenIds.has(item.id)) {
           throwAdmin('INVALID_MODEL_CATALOG', 502);
@@ -934,7 +940,7 @@ export function createAdminConsole({
       first_id: allModels[0]?.id ?? null,
       last_id: allModels.at(-1)?.id ?? null,
       pages,
-      snapshot_version: snapshotVersion || lastPage?.snapshot_version || null,
+      snapshot_version: snapshotVersion,
     };
   };
 
@@ -1616,6 +1622,7 @@ export function createAdminConsole({
         client: body.client,
         backupId: body.backupId,
         expectedCurrentHash: body.expectedCurrentHash,
+        expectedBackupHash: body.expectedBackupHash,
         home,
         platform,
         env,
@@ -1695,6 +1702,10 @@ export function createAdminConsole({
           CONFIG_FILE_CHANGED_SINCE_PREVIEW: '目标配置文件在预览后已被外部修改，请重新预览最新差异后再写入。',
           CLIENT_RESTART_CONFIRMATION_REQUIRED: '请先确认重启客户端应用。',
           RESTORE_CONFIRMATION_REQUIRED: '请先确认恢复备份配置。',
+          RESTORE_PREVIEW_REQUIRED: '请重新预览当前文件和备份后再确认。',
+          UNSUPPORTED_RESTORE_FORMAT: '不能可靠识别受管配置，请手动核对备份。',
+          UNMANAGED_BACKUP: '这不是网关受管配置，请手动核对备份。',
+          CLAUDE_RESTORE_PROFILE_UNAVAILABLE: '原配置项已不存在或当前配置库不支持切换。',
           BACKUP_NOT_FOUND: '未找到指定的备份文件。',
           INVALID_BACKUP_ID: '无效的备份文件名。',
           USAGE_HISTORY_CONFIRMATION_REQUIRED: '请确认变更本机长期用量设置。',

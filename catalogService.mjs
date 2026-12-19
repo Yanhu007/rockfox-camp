@@ -141,6 +141,8 @@ export function createCatalogService({
     async deleteEntry(providerId, accountName) {
       await ensureLoaded();
       const key = catalogKey(providerId, accountName);
+      attemptSeq.set(key, (attemptSeq.get(key) || 0) + 1);
+      inFlight.delete(key);
       if (!entries.delete(key)) return false;
       version++;
       await persist();
@@ -293,7 +295,9 @@ export function createCatalogService({
           }
           throw error;
         }
-      })().finally(() => { inFlight.delete(key); });
+      })().finally(() => {
+        if (inFlight.get(key) === run) inFlight.delete(key);
+      });
       inFlight.set(key, run);
       const result = await waitWithSignal(run, signal);
       metadata.catalogSource = result.source;

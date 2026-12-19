@@ -87,7 +87,7 @@ export function renderRestorePreviewParts(preview) {
       </dl>
     </section>
     <section class="drawer-section" style="margin-top:14px">
-      <p class="drawer-section-title">脱敏备份内容预览</p>
+      <p class="drawer-section-title">将恢复的受管字段</p>
       ${codeBlock(preview.diffPreview)}
     </section>
     <label class="field" style="margin-top:16px">
