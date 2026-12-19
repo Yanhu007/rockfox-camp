@@ -68,24 +68,10 @@ export function wireForEndpoint(endpoint) {
 export function modelSupportedWires(model) {
   const endpoints = Array.isArray(model?.supported_endpoints) ? model.supported_endpoints : [];
   const category = model?.category || classifyModelCategory(model);
-  const wires = [];
-  if (endpoints.includes('/responses')) wires.push('responses');
-  if (endpoints.includes('/v1/messages')) wires.push('messages');
-  if (endpoints.includes('/chat/completions')) wires.push('chat');
-  if (category === 'embedding'
-    || model?.capabilities?.type === 'embeddings'
-    || endpoints.includes('/embeddings')
-    || endpoints.includes('/v1/embeddings')) {
-    wires.push('embeddings');
-  }
-  if (endpoints.includes('/v1/images/generations')
-    || category === 'image'
-    || model?.capabilities?.type === 'image') {
-    wires.push('images');
-  }
-  if (endpoints.includes('/v1/decisions')) wires.push('decisions');
-  if (endpoints.includes('/v1/systemone')) wires.push('systemone');
-  return [...new Set(wires)];
+  const wires = new Set(endpoints.map(wireForEndpoint));
+  if (!endpoints.length && category === 'embedding') wires.add('embeddings');
+  if (!endpoints.length && category === 'image') wires.add('images');
+  return GATEWAY_WIRES.filter(wire => wires.has(wire));
 }
 
 export function supportsWire(model, wire) {
@@ -93,15 +79,13 @@ export function supportsWire(model, wire) {
 }
 
 export function supportsCodexResponses(model) {
-  return Boolean(Array.isArray(model?.supported_endpoints)
-    && model.supported_endpoints.includes('/responses'));
+  return supportsWire(model, 'responses');
 }
 
 export function supportsClaudeMessages(model) {
   return Boolean(model
     && /^claude-/i.test(model.catalogModelId || model.id || '')
-    && Array.isArray(model.supported_endpoints)
-    && model.supported_endpoints.includes('/v1/messages'));
+    && supportsWire(model, 'messages'));
 }
 
 export function modelCategoryLabel(category) {
@@ -116,6 +100,7 @@ export function modelCategoryLabel(category) {
 
 export function modelProtocolSummary(model, category = model?.category || classifyModelCategory(model)) {
   const endpoints = Array.isArray(model?.supported_endpoints) ? model.supported_endpoints : [];
+  if (!modelSupportedWires(model).length) return '暂不对外提供';
   const protocols = endpoints.filter(wireForEndpoint).map(endpointLabel);
   if (category === 'chat') return protocols.join(' · ');
   if (category === 'embedding') return '/v1/embeddings';

@@ -14,6 +14,7 @@ import {
 } from './clients.mjs';
 import { notifyClientRestartRequired, restartClientApp } from './clientApps.mjs';
 import { createCatalogSyncCoordinator } from './clientSync.mjs';
+import { supportsClaudeMessages, supportsCodexResponses } from './capabilities.mjs';
 import { PROVIDER_IDS, providerDefinition } from './providerRegistry.mjs';
 
 const { values, positionals } = parseArgs({
@@ -121,15 +122,18 @@ GitHub authentication: existing gh keychain login; injected tokens are ignored.`
         }
       },
       onSkipped: async skipped => {
-        await audit({
-          action: 'client-sync',
-          outcome: 'skipped',
-          phase: 'catalog',
-          code: skipped[0]?.reason || 'INCOMPLETE_MODEL_CATALOG',
-          status: 200,
-          requestSource: 'admin',
-          clients: skipped.map(item => item.client),
-        });
+        for (const item of skipped) {
+          for (const detail of item.skippedTargets || [item]) {
+            await audit({ action: 'client-sync', outcome: 'skipped', phase: 'catalog',
+              code: detail.reason, status: 200, requestSource: 'admin', clients: [item.client], target: detail.target });
+          }
+        }
+      },
+      onFailed: async failures => {
+        for (const item of failures) {
+          await audit({ action: 'client-sync', outcome: 'failure', phase: 'sync',
+            code: item.reason, status: 500, requestSource: 'admin', clients: [item.client] });
+        }
       },
     });
     providers.setCatalogChangeListener(({ changedKeys }) => {
@@ -213,9 +217,9 @@ GitHub authentication: existing gh keychain login; injected tokens are ignored.`
     }
     const responsesModels = catalog.models.filter(item =>
       (!item.isDefaultAlias || provider !== 'unified')
-      && item.supported_endpoints?.includes('/responses'));
+      && supportsCodexResponses(item));
     const chosen = values.model
-      ? catalog.models.find(item => item.id === values.model && item.supported_endpoints?.includes('/responses'))
+      ? responsesModels.find(item => item.id === values.model)
       : responsesModels[0];
     if (!chosen) {
       throw new ProxyError(values.model ? 'LIVE_RESPONSES_MODEL_REQUIRED' : 'MODEL_REQUIRED', 400);
@@ -237,8 +241,7 @@ GitHub authentication: existing gh keychain login; injected tokens are ignored.`
     }
     const hasClaude = catalog.models.some(item =>
       (!item.isDefaultAlias || provider !== 'unified')
-      && /^claude-/i.test(item.catalogModelId || item.id)
-      && item.supported_endpoints?.includes('/v1/messages'));
+      && supportsClaudeMessages(item));
     if (!hasClaude) throw new ProxyError('LIVE_CLAUDE_MESSAGES_MODEL_REQUIRED', 400);
     console.log(JSON.stringify(await exportClaude({
       ...state, url, provider,
@@ -255,8 +258,7 @@ GitHub authentication: existing gh keychain login; injected tokens are ignored.`
     }
     const hasClaude = catalog.models.some(item =>
       (!item.isDefaultAlias || provider !== 'unified')
-      && /^claude-/i.test(item.catalogModelId || item.id)
-      && item.supported_endpoints?.includes('/v1/messages'));
+      && supportsClaudeMessages(item));
     if (!hasClaude) throw new ProxyError('LIVE_CLAUDE_MESSAGES_MODEL_REQUIRED', 400);
     const claudeResult = await configureClaude({
       ...state, url, provider,

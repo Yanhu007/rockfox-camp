@@ -6,6 +6,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import { writePrivate, ProxyError } from './state.mjs';
 import { validateGithubAccount } from './githubAccounts.mjs';
+import { supportsCodexResponses, supportsWire, wireForEndpoint } from './capabilities.mjs';
 import { isProviderId, validateProviderAccount } from './providerRegistry.mjs';
 import {
   catalogPageError,
@@ -56,8 +57,7 @@ export function buildCodexModelCatalog(models, provider) {
   const entries = (Array.isArray(models) ? models : []).filter(model =>
     typeof model?.id === 'string'
     && (!model.isDefaultAlias || provider !== 'unified')
-    && Array.isArray(model.supported_endpoints)
-    && model.supported_endpoints.includes('/responses'));
+    && supportsCodexResponses(model));
   return {
     models: entries.map((model, index) => {
       const baseName = model.display_name || model.name || model.catalogModelId || model.id;
@@ -644,8 +644,7 @@ function buildVSCodeModelEntries(models, templateUrl, target, existingModels) {
     .filter(model => typeof model?.id === 'string'
       && (!model.isDefaultAlias || target.provider !== 'unified')
       && (!target.claudeOnly || /^claude-/i.test(model.catalogModelId || model.id))
-      && Array.isArray(model.supported_endpoints)
-      && model.supported_endpoints.includes(target.endpoint))
+      && supportsWire(model, wireForEndpoint(target.endpoint)))
     .map(model => {
       const prior = existingById.get(model.id);
       const contextWindow = model.capabilities?.limits?.max_context_window_tokens
@@ -1035,12 +1034,15 @@ export async function syncClientModelCatalogs({
   changedKeys = null,
   getCatalog,
 }) {
-  const [codex, vscode, claude] = await Promise.all([
+  const settled = await Promise.allSettled([
     syncCodexCatalog({ url, home, changedKeys, getCatalog }),
     syncVSCodeCatalog({ url, home, platform, env, changedKeys, getCatalog }),
     inspectClaudeSync({ url, home, platform, env }),
   ]);
-  const results = [codex, vscode, claude];
+  const results = settled.map((result, index) => result.status === 'fulfilled' ? result.value : {
+    client: ['codex', 'vscode', 'claude'][index], failed: true, updated: false,
+    reason: result.reason instanceof ProxyError ? result.reason.code : 'CLIENT_SYNC_FAILED',
+  });
   return {
     syncedAt: new Date().toISOString(),
     updatedClients: results.filter(item => item.updated).map(item => item.client),

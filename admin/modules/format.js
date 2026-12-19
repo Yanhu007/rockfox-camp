@@ -14,6 +14,8 @@ export const ERROR_LABELS = {
   ADMIN_CSRF_ORIGIN_REQUIRED: '管理操作缺少同源请求标识。',
   GITHUB_LOGIN_REQUIRED: 'GitHub 尚未通过 gh 登录。',
   GITHUB_LOGIN_IN_PROGRESS: '该 GitHub 域已有登录流程正在进行。',
+  GITHUB_LOGIN_ACCOUNT_MISMATCH: '本次授权身份与所选账户不一致，请核对 gh 的实际登录账户。',
+  GITHUB_LOGIN_VERIFICATION_FAILED: '未能确认授权身份，请核对实际登录账户后重试。',
   GITHUB_ACCOUNT_CLASSIFICATION_REQUIRED: '请将该 github.com 账户明确归入 EMU 或 Personal Provider。',
   GITHUB_ACCOUNT_NOT_FOUND: '所选账户不属于当前 Provider。',
   PROVIDER_ACCOUNT_NOT_FOUND: '所选账户不属于当前 Provider。',

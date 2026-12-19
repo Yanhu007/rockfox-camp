@@ -2,7 +2,6 @@ import {
   ERROR_LABELS,
   VIEW_META,
   actionLabel,
-  capabilityLabel,
   codeBlock,
   emptyState,
   errorMessage,
@@ -17,7 +16,6 @@ import {
   formatUptime,
   icon,
   logDetailRow,
-  modelLimit,
   outcomeLabel,
   overviewMetric,
   pageHeader,
@@ -25,21 +23,15 @@ import {
   rangeLabel,
   relativeTime,
   statusBadge,
-  statusLabel,
 } from './modules/format.js';
 import {
-  WIRE_LABELS,
-  classifyModelCategory as modelCategoryOf,
-  endpointLabel,
-  modelCategoryLabel,
-  modelProtocolSummary,
-  modelSupportedWires as modelWires,
   preferredModel,
+  smokeFormParts,
   renderModelComparisonDrawer,
   renderModelDrawerParts,
   renderModelTableContent,
-  wireForEndpoint,
 } from './modules/models.js';
+import { supportsClaudeMessages, supportsCodexResponses } from '/admin/shared/capabilities.mjs';
 import {
   accountStatus,
   accountSummaryFromProviders,
@@ -72,6 +64,7 @@ const store = {
   selectedProvider: 'unified',
   modelSearch: '',
   modelCategories: new Set(['chat', 'embedding', 'image', 'decision']),
+  collapsedGroups: new Set(),
   wireFilter: 'all',
   modelLayout: 'table',
   diagnosticSearch: '',
@@ -617,9 +610,22 @@ function renderCurrent() {
     diagnostics: renderDiagnostics,
     settings: renderSettings,
   };
-  const scroll = elements.page.scrollTop;
+  const page = elements.page;
+  const active = document.activeElement;
+  const preserve = page.dataset.view === store.view && page.contains(active);
+  const scroll = page.scrollTop;
+  page.dataset.view = store.view;
   elements.page.innerHTML = renderers[store.view]();
   elements.page.scrollTop = scroll;
+  if (preserve && active !== page) {
+    const replacement = active.id ? document.getElementById(active.id)
+      : [...page.querySelectorAll('[data-action]')].find(el =>
+        el.dataset.action === active.dataset.action && JSON.stringify(el.dataset) === JSON.stringify(active.dataset));
+    replacement?.focus({ preventScroll: true });
+    if (replacement && active.selectionStart != null && replacement.setSelectionRange) {
+      replacement.setSelectionRange(active.selectionStart, active.selectionEnd);
+    }
+  }
 }
 
 function accountSummary() {
@@ -821,6 +827,11 @@ function renderModels() {
 }
 
 function renderModelTable() {
+  // Toggle events are asynchronous. Capture the current DOM before replacing it.
+  for (const group of elements.page.querySelectorAll('.catalog-group[data-group]')) {
+    if (group.open) store.collapsedGroups.delete(group.dataset.group);
+    else store.collapsedGroups.add(group.dataset.group);
+  }
   const key = modelCacheKey();
   return renderModelTableContent({
     loading: store.loadingModels.has(key),
@@ -829,6 +840,7 @@ function renderModelTable() {
     selectedProvider: store.selectedProvider,
     selectedAccount: selectedProviderAccount(),
     catalogResult: store.modelCatalogs[key],
+    collapsedGroups: store.collapsedGroups,
     search: store.modelSearch,
     categories: store.modelCategories,
     wireFilter: store.wireFilter,
@@ -1508,14 +1520,6 @@ async function requestLoginFlow(session, method) {
   session.timer = setTimeout(() => requestLoginFlow(session, 'GET'), pollMs);
 }
 
-function startGithubLogin() {
-  const session = store.loginSession;
-  if (!ownsLoginDrawer(session) || session.revision) return;
-  session.revision = 0;
-  elements.drawerFooter.innerHTML = '<button class="button" disabled>启动中…</button>';
-  requestLoginFlow(session, 'POST');
-}
-
 async function copyGithubLoginCode() {
   const code = store.loginSession?.flow?.code;
   if (!code) return;
@@ -1578,58 +1582,13 @@ async function openSmokeDrawer(options = {}) {
 }
 
 function renderSmokeForm(provider, selectedModel, providerRows = smokeProviders(), account = selectedProviderAccount(provider)) {
-  const models = (store.models[modelCacheKey(provider, account || undefined)] || []).filter(item =>
-    (!item.isDefaultAlias || provider !== 'unified') && modelWires(item).length > 0);
-  if (!models.length) {
-    elements.drawerBody.innerHTML = emptyState('没有可测试的模型', '当前实时目录未声明 Gateway 已实现的推理协议。', '', true);
-    elements.drawerFooter.innerHTML = '<button class="button" data-action="close-drawer">关闭</button>';
-    return;
-  }
-  const model = selectedModel ? models.find(item => item.id === selectedModel) : preferredModel(models);
-  if (!model || (account && !providerAccountState(provider).accounts?.some(item => accountValue(item) === account))) {
-    elements.drawerBody.innerHTML = emptyState('所选目标已不可用', '请刷新目录并重新选择账户与模型。', '', true);
-    elements.drawerFooter.innerHTML = '<button class="button" data-action="close-drawer">关闭</button>';
-    return;
-  }
-  const wires = modelWires(model);
-  const preferredWire = wires[0];
-  const providerAccounts = provider === 'unified' ? [] : (providerAccountState(provider).accounts || []);
-  const wireLabels = [
-    ['responses', 'OpenAI Responses (/v1/responses)'],
-    ['messages', 'Anthropic Messages (/v1/messages)'],
-    ['chat', 'Chat Completions (/v1/chat/completions)'],
-    ['embeddings', 'Embedding (/v1/embeddings)'],
-    ['images', 'Image Gen (/v1/images/generations)'],
-    ['decisions', 'Decision (/v1/decisions)'],
-    ['systemone', 'Decision · SystemOne (/v1/systemone)'],
-  ];
-  elements.drawerBody.innerHTML = `<div class="callout">${icon('info')}<span>测试会发送最小合成请求（Chat / Embedding / Image Gen / Decision），并仅确认上游是否返回有效结果；选择账户仅影响本次测试，不修改供应商默认账户。</span></div>
-    <section class="drawer-section" style="margin-top:20px">
-      <p class="drawer-section-title">测试目标</p>
-      <label class="field"><span class="field-label">接入范围</span>
-        <select id="smokeProvider" data-account="${esc(account || '')}">${providerRows.map(item =>
-          `<option value="${item.id}" ${item.id === provider ? 'selected' : ''}>${esc(item.name)}</option>`).join('')}</select>
-      </label>
-      ${providerAccounts.length ? `<label class="field"><span class="field-label">目标账户<small>本次测试精确实例</small></span>
-        <select id="smokeAccount">${providerAccounts.map(item => {
-          const val = accountValue(item);
-          return `<option value="${esc(val)}" ${val === account ? 'selected' : ''}>${esc(item.label || val)}${item.isDefault ? '（默认）' : ''}</option>`;
-        }).join('')}</select>
-      </label>` : ''}
-      <label class="field"><span class="field-label">实时模型<small>精确 ID</small></span>
-        <select id="smokeModel">${models.map(item =>
-          `<option value="${esc(item.id)}" ${item.id === model?.id ? 'selected' : ''}>${esc(item.display_name || item.id)} — ${esc(item.id)}</option>`).join('')}</select>
-        <span class="field-note">模型来自当前账户目录，不创建别名或自动切换供应商。</span>
-      </label>
-      <label class="field"><span class="field-label">请求协议</span>
-        <select id="smokeWire">
-          ${wireLabels.map(([id, text]) =>
-            `<option value="${id}" ${preferredWire === id ? 'selected' : ''} ${wires.includes(id) ? '' : 'disabled'}>${text}</option>`).join('')}
-        </select>
-      </label>
-    </section>`;
-  elements.drawerFooter.innerHTML = `<button class="button secondary" data-action="close-drawer">取消</button>
-    <button class="button" data-action="submit-smoke">${icon('bolt')}运行测试</button>`;
+  const { body, footer } = smokeFormParts({
+    provider, selectedModel, providerRows, account, accountValue,
+    catalog: store.models[modelCacheKey(provider, account || undefined)] || [],
+    providerAccounts: provider === 'unified' ? [] : (providerAccountState(provider).accounts || []),
+  });
+  elements.drawerBody.innerHTML = body;
+  elements.drawerFooter.innerHTML = footer;
 }
 
 async function submitSmoke() {
@@ -1765,7 +1724,7 @@ function renderCodexConfiguration(client, provider, account = selectedProviderAc
   const effectiveAccount = provider === 'unified' ? '' : (account || selectedProviderAccount(provider) || '');
   const models = (store.models[modelCacheKey(provider, effectiveAccount || undefined)] || []).filter(model =>
     (!model.isDefaultAlias || provider !== 'unified')
-    && Array.isArray(model.supported_endpoints) && model.supported_endpoints.includes('/responses'));
+    && supportsCodexResponses(model));
   const preferred = selectedModel ? models.find(item => item.id === selectedModel) : preferredModel(models);
   const accounts = provider === 'unified' ? [] : (providerAccountState(provider).accounts || []);
   if ((selectedModel && !preferred) || (effectiveAccount && !accounts.some(item => accountValue(item) === effectiveAccount))) {
@@ -1801,9 +1760,7 @@ function renderClaudeConfiguration(client, provider, account = selectedProviderA
   const effectiveAccount = provider === 'unified' ? '' : (account || selectedProviderAccount(provider) || '');
   const claudeModels = (store.models[modelCacheKey(provider, effectiveAccount || undefined)] || []).filter(model =>
     (!model.isDefaultAlias || provider !== 'unified')
-    && /^claude-/i.test(model.catalogModelId || model.id)
-    && Array.isArray(model.supported_endpoints)
-    && model.supported_endpoints.includes('/v1/messages'));
+    && supportsClaudeMessages(model));
   const accounts = provider === 'unified' ? [] : (providerAccountState(provider).accounts || []);
   if (effectiveAccount && !accounts.some(item => accountValue(item) === effectiveAccount)) {
     elements.drawerBody.innerHTML = emptyState('所选账户已不可用', '请刷新账户后重新选择。', '', true);
@@ -2312,7 +2269,6 @@ function handleDrawerClick(event) {
   const action = button.dataset.action;
   if (action === 'close-drawer') closeDrawer();
   if (action === 'submit-smoke') submitSmoke();
-  if (action === 'start-github-login') startGithubLogin();
   if (action === 'cancel-github-login') requestLoginFlow(store.loginSession, 'DELETE');
   if (action === 'confirm-remove-account') submitRemoveAccount(button.dataset.provider, button.dataset.account);
   if (action === 'test-model') {

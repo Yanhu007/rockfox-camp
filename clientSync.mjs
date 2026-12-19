@@ -153,7 +153,7 @@ export function decideVSCodeSync({ groups, groupTargets, catalogsByKey, buildEnt
   };
 }
 
-export function createCatalogSyncCoordinator({ runSync, onUpdated, onSkipped }) {
+export function createCatalogSyncCoordinator({ runSync, onUpdated, onSkipped, onFailed }) {
   const pendingChangedKeys = new Set();
   let hadSkippedTargets = false;
   let running = false;
@@ -169,17 +169,21 @@ export function createCatalogSyncCoordinator({ runSync, onUpdated, onSkipped }) 
         const batch = new Set(pendingChangedKeys);
         pendingChangedKeys.clear();
         const effectiveKeys = hadSkippedTargets ? null : batch;
-        const result = await runSync(effectiveKeys);
-        const skipped = (result?.results || []).filter(item => item.skipped);
-        hadSkippedTargets = skipped.length > 0;
-        if (result?.updatedClients?.length) {
-          await onUpdated?.(result);
-        } else if (skipped.length) {
-          await onSkipped?.(skipped, result);
+        try {
+          const result = await runSync(effectiveKeys);
+          const skipped = result.results.filter(item => item.skipped);
+          const failed = result.results.filter(item => item.failed);
+          hadSkippedTargets = skipped.length > 0 || failed.length > 0;
+          if (result.updatedClients?.length) await onUpdated?.(result);
+          if (skipped.length) await onSkipped?.(skipped, result);
+          if (failed.length) await onFailed?.(failed);
+        } catch {
+          hadSkippedTargets = true;
+          if (onFailed) await onFailed([{ client: 'queue', reason: 'CLIENT_SYNC_FAILED' }]);
+          else process.stderr.write('CLIENT_SYNC_FAILED\n');
         }
       }
-    } catch {}
-    finally {
+    } finally {
       running = false;
       idleResolve?.();
       idleResolve = null;
@@ -189,7 +193,7 @@ export function createCatalogSyncCoordinator({ runSync, onUpdated, onSkipped }) 
   return {
     enqueue(changedKeys) {
       for (const key of changedKeys || []) pendingChangedKeys.add(key);
-      void drain();
+      void drain().catch(() => process.stderr.write('CLIENT_SYNC_REPORT_FAILED\n'));
     },
     whenIdle() {
       return idlePromise;

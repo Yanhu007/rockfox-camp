@@ -5,6 +5,8 @@ import {
   modelCategoryLabel,
   modelProtocolSummary,
   modelSupportedWires,
+  supportsClaudeMessages,
+  supportsCodexResponses,
   wireForEndpoint,
 } from '/admin/shared/capabilities.mjs';
 import {
@@ -20,16 +22,6 @@ import {
   ERROR_LABELS,
 } from './format.js';
 
-export {
-  WIRE_LABELS,
-  classifyModelCategory,
-  endpointLabel,
-  modelCategoryLabel,
-  modelProtocolSummary,
-  modelSupportedWires,
-  wireForEndpoint,
-};
-
 export function preferredModel(models) {
   const preferredIds = [
     'gpt-6.1-sol',
@@ -42,10 +34,47 @@ export function preferredModel(models) {
     const match = models.find(model => model.id === id);
     if (match) return match;
   }
-  return models.find(model =>
-    Array.isArray(model.supported_endpoints)
-      && model.supported_endpoints.includes('/responses'))
-    || models[0];
+  return models.find(supportsCodexResponses) || models[0];
+}
+
+export function smokeFormParts({ provider, selectedModel, providerRows, account, accountValue, catalog, providerAccounts }) {
+  const models = catalog.filter(item =>
+    (!item.isDefaultAlias || provider !== 'unified') && modelSupportedWires(item).length);
+  const model = selectedModel ? models.find(item => item.id === selectedModel) : preferredModel(models);
+  if (!model || (account && !providerAccounts.some(item => accountValue(item) === account))) {
+    return {
+      body: emptyState(selectedModel || account ? '所选目标已不可用' : '没有可测试的模型',
+        '请刷新目录并重新选择账户与模型。', '', true),
+      footer: '<button class="button" data-action="close-drawer">关闭</button>',
+    };
+  }
+  const wires = modelSupportedWires(model);
+  const body = `<div class="callout">${icon('info')}<span>测试发送最小合成请求，可能消耗额度。选择账户只影响本次测试。</span></div>
+    <section class="drawer-section" style="margin-top:20px">
+      <p class="drawer-section-title">测试目标</p>
+      <label class="field"><span class="field-label">接入范围</span>
+        <select id="smokeProvider" data-account="${esc(account || '')}">${providerRows.map(item =>
+          `<option value="${esc(item.id)}" ${item.id === provider ? 'selected' : ''}>${esc(item.name)}</option>`).join('')}</select>
+      </label>
+      ${providerAccounts.length ? `<label class="field"><span class="field-label">目标账户<small>本次测试精确实例</small></span>
+        <select id="smokeAccount">${providerAccounts.map(item => {
+          const val = accountValue(item);
+          return `<option value="${esc(val)}" ${val === account ? 'selected' : ''}>${esc(item.label || val)}${item.isDefault ? '（默认）' : ''}</option>`;
+        }).join('')}</select>
+      </label>` : ''}
+      <label class="field"><span class="field-label">实时模型<small>精确 ID</small></span>
+        <select id="smokeModel">${models.map(item =>
+          `<option value="${esc(item.id)}" ${item.id === model.id ? 'selected' : ''}>${esc(item.display_name || item.id)} — ${esc(item.id)}</option>`).join('')}</select>
+        <span class="field-note">模型来自当前账户目录，不创建别名或自动切换供应商。</span>
+      </label>
+      <label class="field"><span class="field-label">请求协议</span>
+        <select id="smokeWire">${WIRE_LABELS.map(([id, text]) =>
+          `<option value="${id}" ${wires[0] === id ? 'selected' : ''} ${wires.includes(id) ? '' : 'disabled'}>${text}</option>`).join('')}</select>
+      </label>
+    </section>`;
+  const footer = `<button class="button secondary" data-action="close-drawer">取消</button>
+    <button class="button" data-action="submit-smoke">${icon('bolt')}运行测试</button>`;
+  return { body, footer };
 }
 
 export function filterModels(models, { search, categories, wireFilter }) {
@@ -100,6 +129,7 @@ export function renderModelTableContent({
   selectedProvider,
   selectedAccount,
   catalogResult,
+  collapsedGroups,
   search,
   categories,
   wireFilter,
@@ -133,7 +163,8 @@ export function renderModelTableContent({
       <thead><tr><th>模型</th><th>类别</th><th>协议 / 端点</th><th>操作</th></tr></thead>
       <tbody>${rows.map(row => renderCatalogRow(row, { selectedProvider, selectedAccount })).join('')}</tbody>
     </table>`;
-    return unified ? `<details class="catalog-group" open>
+    const group = first.group || first.provider;
+    return unified ? `<details class="catalog-group" data-group="${esc(group)}" ${collapsedGroups?.has(group) ? '' : 'open'}>
       <summary>${esc(label)} <span>${rows.length} 个模型</span></summary>${table}
     </details>` : table;
   }).join('');
@@ -169,11 +200,11 @@ export function renderModelDrawerParts({ model, provider, usage, account, exactM
     && (!model.providerAccount || item.providerAccount === model.providerAccount)
     && (!model.githubAccount || item.githubAccount === model.githubAccount));
   const policyState = model.policy?.state || '未声明';
-  const category = model?.category || classifyModelCategory(model);
   const declaredEndpoints = [...endpoints];
-  if (category === 'embedding' && !declaredEndpoints.some(ep => ep === '/embeddings' || ep === '/v1/embeddings')) {
+  const wires = modelSupportedWires(model);
+  if (wires.includes('embeddings') && !declaredEndpoints.some(ep => ep === '/embeddings' || ep === '/v1/embeddings')) {
     declaredEndpoints.push('/v1/embeddings');
-  } else if (category === 'image' && !declaredEndpoints.includes('/v1/images/generations')) {
+  } else if (wires.includes('images') && !declaredEndpoints.includes('/v1/images/generations')) {
     declaredEndpoints.push('/v1/images/generations');
   }
   const endpointRows = declaredEndpoints.map(endpoint => ({
@@ -232,9 +263,8 @@ export function renderModelDrawerParts({ model, provider, usage, account, exactM
     </section>
     ${model.warning_message ? `<div class="callout warning">${icon('alert')}<span>${esc(model.warning_message)}</span></div>` : ''}
   `;
-  const wires = modelSupportedWires(model);
-  const canCodex = wires.includes('responses');
-  const canClaude = /^claude-/i.test(exactModelId) && wires.includes('messages');
+  const canCodex = supportsCodexResponses(model);
+  const canClaude = supportsClaudeMessages(model);
   const targetAttrs = `data-provider="${esc(provider)}" data-account="${esc(account)}" data-model="${esc(exactModelId)}"`;
   const footer = `
     <button class="button secondary" data-action="copy-text" data-text="${esc(model.id)}">${icon('copy')}复制模型 ID</button>

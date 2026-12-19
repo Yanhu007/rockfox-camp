@@ -626,14 +626,16 @@ export function createProviderAccountManager(directory, options = {}) {
           !before.has(account.login.toLowerCase()));
         flow.addedAccounts = added.map(account => account.login);
         if (targetAccount) {
-          const matched = host.accounts.find(account =>
-            account.login.toLowerCase() === targetAccount.toLowerCase());
-          if (matched) {
-            flow.updatedAccount = matched.login;
-            if (provider.host === HOST) await setAssignment(providerId, matched.login);
+          const signedIn = /logged in as\s+([\w.@-]+)/i.exec(flow.output)?.[1];
+          if (!signedIn || signedIn.toLowerCase() !== targetAccount.toLowerCase()) {
+            throw new ProxyError(signedIn ? 'GITHUB_LOGIN_ACCOUNT_MISMATCH' : 'GITHUB_LOGIN_VERIFICATION_FAILED', 409);
           }
+          const matched = host.accounts.find(account =>
+            account.login.toLowerCase() === targetAccount.toLowerCase() && account.state === 'success');
+          if (!matched || matched.providerId !== providerId) throw new ProxyError('GITHUB_LOGIN_VERIFICATION_FAILED', 409);
+          flow.updatedAccount = matched.login;
         }
-        if (provider.host === HOST) {
+        if (!targetAccount && provider.host === HOST) {
           for (const account of added) await setAssignment(providerId, account.login);
         }
         flow.status = 'complete';

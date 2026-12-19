@@ -37,6 +37,15 @@ async function check(browser, viewport) {
     await page.getByRole('heading', { level: 1, name: heading, exact: true }).waitFor();
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), view);
     if (view !== 'models') continue;
+    const groups = page.locator('.catalog-group');
+    await groups.first().locator('summary').click();
+    const search = page.locator('#modelSearch');
+    await search.fill('long-model');
+    assert.equal(await groups.first().evaluate(el => el.open), false);
+    await page.locator('[data-action="refresh-provider"]').click();
+    await groups.first().waitFor();
+    assert.equal(await groups.first().evaluate(el => el.open), false);
+    assert.equal(await search.inputValue(), 'long-model');
     const target = page.locator('[data-action="test-model"][data-account="bob"]');
     await target.click();
     await page.locator('#smokeModel').waitFor();

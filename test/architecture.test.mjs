@@ -42,6 +42,32 @@ test('capabilities.mjs is single source of truth for all 7 gateway wires and ws:
   assert.equal(supportsCodexResponses(claude), false);
 });
 
+test('an edit-only image model cannot be used for generation', () => {
+  const model = { category: 'image', capabilities: { type: 'image' }, supported_endpoints: ['/v1/images/edits'] };
+  assert.equal(supportsWire(model, 'images'), false);
+});
+
+test('coordinator reports mixed results and retries all targets after a failed run', async () => {
+  const events = [];
+  let n = 0;
+  const queue = createCatalogSyncCoordinator({
+    runSync: async keys => {
+      if (++n === 1) return { updatedClients: ['codex'], results: [{ client: 'vscode', skipped: true, reason: 'partial' }] };
+      if (n === 2) throw new Error('simulated failure');
+      events.push(keys);
+      return { results: [] };
+    },
+    onSkipped: items => events.push(items[0].reason),
+    onUpdated: () => events.push('updated'),
+    onFailed: items => events.push(items[0].reason),
+  });
+  for (let i = 0; i < 3; i++) {
+    queue.enqueue(['demo']);
+    await queue.whenIdle();
+  }
+  assert.deepEqual(events, ['updated', 'partial', 'CLIENT_SYNC_FAILED', null]);
+});
+
 test('clientSync pure decision functions work without filesystem and coordinator re-evaluates skipped targets on recovery', async () => {
   const skipStale = decideCodexSync({
     targetLabel: 'github-personal/alice',

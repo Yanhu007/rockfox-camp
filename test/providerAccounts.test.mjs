@@ -697,9 +697,16 @@ test('device login copies one-time code to clipboard BEFORE launching browser, i
     'open:https://msft.ghe.com/login/device',
   ]);
 
+  children[0].stderr.emit('data', '✓ Logged in as yanhu\n');
   children[0].emit('close', 0);
   await new Promise(resolve => setTimeout(resolve, 25));
   const done = manager.loginStatus('msft-ghe');
   assert.equal(done.status, 'complete');
   assert.equal(done.updatedAccount, 'yanhu');
+  await manager.startLogin('msft-ghe', undefined, { account: 'yanhu' });
+  children[1].stderr.emit('data', '✓ Logged in as different-user\n');
+  children[1].emit('close', 0);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(manager.loginStatus('msft-ghe').error, 'GITHUB_LOGIN_ACCOUNT_MISMATCH');
+  assert.equal(manager.loginStatus('msft-ghe').updatedAccount, null);
 });
