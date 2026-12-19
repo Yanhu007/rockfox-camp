@@ -74,12 +74,13 @@ export function renderClientRows(entries, providerName) {
     const { installation, lastCall } = client;
     const missing = installation.status === 'missing';
     const available = installation.status === 'installed';
-    const run = client.sessionClient === 'cli' ? 'session' : installation.running ? 'open' : 'start';
+    const pendingRestart = available && installation.running && client.restartRequired && !client.issue && !client.launchError;
+    const run = client.sessionClient === 'cli' ? 'session' : pendingRestart ? 'restart' : installation.running ? 'open' : 'start';
     const runLabel = missing ? '安装' : client.launchError && run !== 'open' ? '重试启动'
-      : { open: '打开', start: '启动', session: '新建会话' }[run];
+      : { open: '打开', restart: '重启', start: '启动', session: '新建会话' }[run];
     const attention = !available && installation.status !== 'unknown' ? client.installationLabel
       : client.issue ? (client.issue === 'MODEL_NOT_FOUND' ? '模型不可用' : '需检查')
-        : client.launchError ? '启动失败' : client.restartRequired ? '待重启' : '';
+        : client.launchError ? '启动失败' : pendingRestart ? '待重启' : '';
     const state = attention ? 'attention'
       : client.status !== 'configured' ? client.status
         : lastCall ? (lastCall.outcome === 'success' ? 'success' : 'failed') : 'configured';
@@ -98,15 +99,16 @@ export function renderClientRows(entries, providerName) {
         <p class="client-meta">${esc(metadata.join(' · '))}</p></div>
       <span class="client-state" data-state="${esc(state)}">${esc(label)}</span>
       <div class="client-quick-actions">
-        <button class="button small" data-action="${missing ? 'hub-resume' : 'client-run'}" data-run="${run}" data-client="${id}"
+        <button class="button small" data-action="${missing ? 'hub-resume' : pendingRestart ? 'client-restart' : 'client-run'}" data-run="${run}" data-client="${id}"
           ${missing || (available && (run === 'open' || (client.status === 'configured' && !client.issue))) ? '' : 'disabled'}>${runLabel}</button>
         <button class="button small secondary" data-action="${guide ? 'client-guide' : 'configure-client'}" data-client="${id}">${guide ? '配置指引' : '配置'}</button>
         <details class="connection-more" name="client-actions">
           <summary aria-label="${esc(client.name)} 的更多操作" title="更多操作">•••</summary>
           <div>
+            ${pendingRestart ? `<button data-action="client-run" data-run="open" data-client="${id}">打开</button>` : ''}
             <button data-action="client-details" data-client="${id}">查看详情</button>
-            ${attention || client.status !== 'configured' || client.attributed === false
-              ? `<button data-action="hub-repair" data-client="${id}">${client.restartRequired ? '预览并重启' : '检查并修复'}</button>` : ''}
+            ${(attention && !pendingRestart) || client.status !== 'configured' || client.attributed === false
+              ? `<button data-action="hub-repair" data-client="${id}">检查并修复</button>` : ''}
             <button data-action="client-diagnostics" data-request-id="${esc(lastCall?.id)}">${lastCall ? '查看本次诊断' : '查看请求诊断'}</button>
             ${guide ? '' : `<button data-action="open-client-backups" data-client="${id}">备份恢复</button>`}
             <hr class="connection-more-sep">

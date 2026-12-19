@@ -24,6 +24,7 @@ const launches = [];
 let appRunning = false;
 let cliInstalled = false;
 let codexInstalled = false;
+let codexStartedAt;
 let largeCatalog = false;
 let hasClaude = false;
 const opened = [];
@@ -53,7 +54,8 @@ const gateway = await startGateway({ port: 0, key: 'fixture', home: join(root, '
     arch: 'arm64',
     detect: async entry => ({ status: (entry.id === 'antigravity-cli' && !cliInstalled)
       || (entry.id === 'codex' && !codexInstalled) ? 'missing' : 'installed',
-      running: entry.id === 'vscode' }),
+      running: entry.id === 'vscode' || (entry.id === 'codex' && Boolean(codexStartedAt)),
+      startedAt: entry.id === 'codex' ? codexStartedAt : undefined }),
     open: async (entry, { running }) => opened.push([entry.id, running]),
     resolve: async () => ({ version: '1.6.1', revision: 'fixture', platform: 'darwin-arm64',
       target: '~/.local/bin/agy', url: 'https://example.invalid/fixture' }),
@@ -248,6 +250,34 @@ async function check(browser, viewport) {
       await page.keyboard.press('Escape');
       const configFile = join(root, 'home', '.codex', 'config.toml');
       const originalConfig = await readFile(configFile, 'utf8');
+      const codexRow = page.locator('.client-quick-row[data-client="codex"]');
+      const restarts = [];
+      await page.route('**/admin/api/clients/restart', route => {
+        restarts.push(route.request().postDataJSON());
+        codexStartedAt = Date.now();
+        return route.fulfill({ json: { restarted: true } });
+      });
+      codexStartedAt = Date.now() - 60000;
+      await refresh.click();
+      await codexRow.getByText('待重启', { exact: true }).waitFor();
+      const restart = codexRow.getByRole('button', { name: '重启', exact: true });
+      await restart.click();
+      await page.getByRole('button', { name: '取消', exact: true }).click();
+      assert.equal(restarts.length, 0);
+      await codexRow.locator('summary').click();
+      const openedCodex = page.waitForResponse(response => response.url().endsWith('/admin/api/clients/run'));
+      await codexRow.getByRole('button', { name: '打开', exact: true }).click();
+      assert.equal((await (await openedCodex).json()).outcome, 'opened');
+      assert.deepEqual(opened.at(-1), ['codex', true]);
+      assert.equal(restarts.length, 0);
+      await restart.click();
+      await page.getByRole('button', { name: '确认重启' }).click();
+      await codexRow.locator('.client-quick-actions > button[data-run="open"]').waitFor();
+      assert.deepEqual(restarts, [{ client: 'codex', confirm: true }]);
+      assert.equal(await readFile(configFile, 'utf8'), originalConfig);
+      codexStartedAt = undefined;
+      await refresh.click();
+      await codexRow.getByRole('button', { name: '启动', exact: true }).waitFor();
       const scopedConfig = `model_provider = "copilot_local_github_personal_bob"
 model = "long-model-identifier-for-mobile-layout"
 [model_providers.copilot_local_github_personal_bob]

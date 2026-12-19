@@ -1931,6 +1931,18 @@ async function submitClientConfiguration(clientId) {
   }
 }
 
+function confirmClientRestart(clientId) {
+  if (clientId === 'antigravity-app') return openAntigravityGuide('app');
+  const client = store.snapshot.clients.find(item => item.id === clientId);
+  openDrawer({
+    eyebrow: client.name,
+    title: `重启 ${client.name}？`,
+    body: '<p>重启会关闭当前窗口并加载最新配置。请先保存工作。</p>',
+    footer: `<button class="button secondary" data-action="close-drawer">取消</button>
+      <button class="button" data-action="restart-client-app" data-client="${esc(clientId)}">确认重启</button>`,
+  });
+}
+
 async function restartClientFromDrawer(clientId) {
   const button = elements.drawerFooter.querySelector('[data-action="restart-client-app"]');
   if (button) {
@@ -1943,7 +1955,8 @@ async function restartClientFromDrawer(clientId) {
     const clientName = clientId === 'codex' ? 'ChatGPT / Codex' : 'Claude Desktop';
     showToast(res.restarted ? '客户端已重启' : '未执行自动重启',
       res.restarted ? `${clientName} 已重新启动。` : `${clientName} 需手动重启（${res.reason || '未运行'}）。`);
-    closeDrawer();
+    if (button?.isConnected) closeDrawer();
+    if (res.restarted) await loadState({ silent: true, clientRefresh: button });
   } catch (error) {
     showToast('重启失败', errorMessage(error), true);
     if (button) {
@@ -2075,7 +2088,7 @@ function openAntigravityGuide(client) {
       } else {
         showToast('Google Antigravity', messages[result.outcome]);
       }
-      await loadState({ silent: true });
+      await loadState({ silent: true, clientRefresh: result.outcome === 'restarted' ? elements.refresh : undefined });
     } catch (error) {
       if (seq !== store.drawerSeq) return;
       Object.assign(state, { saving: false, error: errorMessage(error), plan: null });
@@ -2420,6 +2433,7 @@ function handlePageClick(event) {
   if (action === 'hub-catalog') return clientHub.catalog();
   if (action === 'hub-refresh') return loadState({ silent: true, clientRefresh: button });
   if (action === 'hub-repair') return clientHub.inspect(button.dataset.client, true);
+  if (action === 'client-restart') return confirmClientRestart(button.dataset.client);
   if (action === 'client-run') return clientHub.run(button);
   if (action === 'client-remove') return clientHub.remove(button.dataset.client);
   if (action === 'client-diagnostics') {
