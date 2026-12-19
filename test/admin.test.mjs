@@ -512,3 +512,187 @@ test('admin restores recent persisted terminal outcomes after a process restart'
   assert.equal(github.status, 'connected');
   assert.equal(github.modelCount, 2);
 });
+
+test('admin surfaces stale refresh failures, blocks incomplete configure, enforces wire parity, and classifies 429 separately', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'copilot-admin-m1-'));
+  const directory = join(root, 'state');
+  const home = join(root, 'home');
+  await mkdir(directory, { recursive: true });
+  const audit = await createAudit(directory);
+  const oldSuccessAt = '2026-12-18T05:00:00.000Z';
+  let staleMode = false;
+  let sendStatus = 200;
+
+  const catalogModels = [
+    ...Array.from({ length: 1001 }, (_, idx) => ({
+      id: `gpt-page-${String(idx + 1).padStart(4, '0')}`,
+      display_name: `GPT Page ${idx + 1}`,
+      supported_endpoints: ['/responses'],
+      owned_by: 'github',
+    })),
+    {
+      id: 'text-embed-test',
+      display_name: 'Text Embed Test',
+      capabilities: { type: 'embeddings' },
+      supported_endpoints: [],
+      owned_by: 'github',
+    },
+    {
+      id: 'ws-only-test',
+      display_name: 'WS Only Test',
+      supported_endpoints: ['ws:/responses'],
+      owned_by: 'github',
+    },
+  ];
+
+  const providers = {
+    isSupported: provider => provider === 'github',
+    catalogVersion: () => (staleMode ? 2 : 1),
+    catalogSnapshot: () => ({
+      'github:octocat': {
+        provider: 'github',
+        account: 'octocat',
+        checkedAt: oldSuccessAt,
+        lastSuccessAt: oldSuccessAt,
+        lastAttemptAt: staleMode ? '2026-12-18T06:00:00.000Z' : oldSuccessAt,
+        modelCount: catalogModels.length,
+        error: staleMode ? 'CATALOG_HTTP_503' : null,
+        status: staleMode ? 503 : 200,
+        stale: staleMode,
+      },
+    }),
+    refreshCatalog: async () => ({
+      ok: !staleMode,
+      attemptedAt: '2026-12-18T06:00:00.000Z',
+      succeeded: staleMode ? 0 : 1,
+      failed: staleMode ? 1 : 0,
+      results: [{
+        provider: 'github',
+        account: 'octocat',
+        ok: !staleMode,
+        stale: staleMode,
+        error: staleMode ? 'CATALOG_HTTP_503' : null,
+        status: staleMode ? 503 : 200,
+        lastSuccessAt: oldSuccessAt,
+      }],
+    }),
+    githubAccount: async account => account || 'octocat',
+    githubAccountList: async () => ({
+      host: 'github.com',
+      activeAccount: 'octocat',
+      defaultAccount: 'octocat',
+      accounts: [{ login: 'octocat', active: true, state: 'success', isDefault: true }],
+    }),
+    models: async (_provider, _signal, _account, metadata = {}) => {
+      metadata.providerAccount = 'octocat';
+      metadata.catalogSource = staleMode ? 'stale-cache' : 'live';
+      metadata.catalogStale = staleMode;
+      metadata.lastSuccessAt = oldSuccessAt;
+      metadata.lastAttemptAt = staleMode ? '2026-12-18T06:00:00.000Z' : oldSuccessAt;
+      if (staleMode) {
+        metadata.catalogError = 'CATALOG_HTTP_503';
+        metadata.catalogErrorStatus = 503;
+      }
+      return catalogModels;
+    },
+    send: async (_provider, endpoint) => {
+      if (sendStatus === 429) {
+        return Response.json({ error: { message: 'rate limited' } }, { status: 429 });
+      }
+      if (endpoint === '/embeddings') {
+        return Response.json({ data: [{ embedding: [0.1, 0.2] }] });
+      }
+      return Response.json({
+        output: [{ content: [{ type: 'output_text', text: 'OK' }] }],
+      });
+    },
+  };
+
+  const gateway = await startGateway({
+    key, directory, home, platform: 'darwin', port: 0, audit, providers,
+  });
+  t.after(async () => {
+    await gateway.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  const landing = await fetch(`${gateway.url}/admin`);
+  const cookie = landing.headers.get('set-cookie')?.split(';', 1)[0];
+  assert(cookie);
+  const admin = (path, options = {}) => fetch(`${gateway.url}${path}`, {
+    ...options,
+    headers: { Cookie: cookie, ...options.headers },
+  });
+
+  // R3: Admin model discovery reads all >1000 models across pages.
+  const fullCatalog = await (await admin('/admin/api/models?provider=github&account=octocat')).json();
+  assert.equal(fullCatalog.data.length, 1003);
+  assert.equal(fullCatalog.pages, 2);
+  assert.equal(fullCatalog.stale, false);
+
+  // R5: Embedding model succeeds via embeddings wire; ws:/responses-only model rejects HTTP responses wire.
+  const embedSmoke = await admin('/admin/api/smoke', {
+    method: 'POST',
+    headers: { Origin: gateway.url, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      provider: 'github', providerAccount: 'octocat',
+      model: 'text-embed-test', wire: 'embeddings', confirm: true,
+    }),
+  });
+  assert.equal(embedSmoke.status, 200);
+  const embedBody = await embedSmoke.json();
+  assert.equal(embedBody.outcome, 'success');
+  assert(embedBody.requestId);
+
+  const wsSmoke = await admin('/admin/api/smoke', {
+    method: 'POST',
+    headers: { Origin: gateway.url, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      provider: 'github', providerAccount: 'octocat',
+      model: 'ws-only-test', wire: 'responses', confirm: true,
+    }),
+  });
+  assert.equal(wsSmoke.status, 409);
+  assert.equal((await wsSmoke.json()).error.code, 'MODEL_WIRE_NOT_SUPPORTED');
+
+  // R2 + R1: Stale refresh reports refresh.ok=false, preserves old lastSuccessAt, and blocks configure.
+  staleMode = true;
+  const staleRes = await (await admin('/admin/api/models?provider=github&account=octocat&refresh=true')).json();
+  assert.equal(staleRes.stale, true);
+  assert.equal(staleRes.refresh.ok, false);
+  assert.equal(staleRes.refresh.error, 'CATALOG_HTTP_503');
+  assert.equal(staleRes.lastSuccessAt, oldSuccessAt);
+
+  const blockedConfigure = await admin('/admin/api/configure', {
+    method: 'POST',
+    headers: { Origin: gateway.url, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      client: 'codex', provider: 'github', providerAccount: 'octocat',
+      model: 'gpt-page-0001', confirm: true,
+    }),
+  });
+  assert.equal(blockedConfigure.status, 503);
+  assert.equal((await blockedConfigure.json()).error.code, 'INCOMPLETE_MODEL_CATALOG');
+
+  // R6: Upstream 429 classifies account inference as rate_limited, not connection/auth error.
+  staleMode = false;
+  sendStatus = 429;
+  const rateLimitedSmoke = await admin('/admin/api/smoke', {
+    method: 'POST',
+    headers: { Origin: gateway.url, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      provider: 'github', providerAccount: 'octocat',
+      model: 'gpt-page-0001', wire: 'responses', confirm: true,
+    }),
+  });
+  assert.equal(rateLimitedSmoke.status, 429);
+  const limitedState = await (await admin('/admin/api/state')).json();
+  const octocat = limitedState.providers.find(p => p.id === 'github').accounts[0];
+  assert.equal(octocat.auth.state, 'ready');
+  assert.equal(octocat.inference.category, 'rate_limited');
+  assert.equal(octocat.overallState, 'rate_limited');
+
+  // R4: Usage API exposes historyWindow metadata.
+  const usageRes = await (await admin('/admin/api/usage?range=24h')).json();
+  assert.equal(typeof usageRes.historyWindow.limit, 'number');
+  assert.equal(usageRes.historyWindow.truncated, false);
+});

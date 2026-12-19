@@ -23,6 +23,11 @@ const ERROR_LABELS = {
   INVALID_LOCAL_KEY: '本机密钥无效。',
   MODEL_NOT_FOUND: '所选模型不在实时目录中。',
   MODEL_WIRE_NOT_SUPPORTED: '所选模型不支持这个协议。',
+  INCOMPLETE_MODEL_CATALOG: '模型目录不完整或处于陈旧缓存状态，为保护现有客户端配置已取消写入，请刷新确认目录完整后再重试。',
+  CATALOG_STALE: '目录刷新失败，当前展示的是上次成功缓存。',
+  CATALOG_SNAPSHOT_CHANGED: '读取分页目录期间快照发生变化，请重试。',
+  CATALOG_PAGINATION_LIMIT_EXCEEDED: '模型目录分页超出安全上限。',
+  CONCURRENCY_LIMIT_EXCEEDED: '本机并发请求已达上限，请稍后再试。',
   LIVE_RESPONSES_MODEL_REQUIRED: 'Codex 需要支持 Responses 的实时模型。',
   LIVE_CLAUDE_MESSAGES_MODEL_REQUIRED: '当前供应商没有支持 Anthropic Messages（/v1/messages）的可用 Claude 模型，无法配置 Claude Desktop / Claude Code。',
   CODEX_PROVIDER_ALREADY_CONFIGURED: 'Codex 已存在本地 Gateway 配置，可先检查当前选择。',
@@ -189,6 +194,10 @@ function statusLabel(status) {
     unverified: '待验证',
     unsupported: '当前平台不支持',
     not_configured: '未配置',
+    stale: '目录陈旧',
+    rate_limited: '请求受限',
+    policy_blocked: '策略受限',
+    auth_error: '需要重新认证',
     error: '异常',
     failure: '失败',
     partial: '部分失败',
@@ -772,13 +781,26 @@ function overviewMetric(label, value, detail) {
 }
 
 function accountStatus(account) {
+  if (account.overallState) {
+    if (account.overallState === 'auth_error') return '需要重新认证';
+    if (account.overallState === 'rate_limited') return '请求受限';
+    if (account.overallState === 'policy_blocked') return '策略受限';
+    if (account.overallState === 'stale') return '目录陈旧';
+    if (account.overallState === 'error') return '连接失败';
+    if (account.overallState === 'connected') {
+      return account.inference?.outcome === 'success' ? '可用' : '已连接';
+    }
+    return '待验证';
+  }
   const { state, catalog, inference } = account;
   const errors = [catalog?.error, inference?.error];
   if ((state && !['success', 'unknown'].includes(state))
     || errors.some(code => ['GITHUB_LOGIN_REQUIRED', 'M365_LOGIN_REQUIRED', 'M365_AUTH_FAILED', 'INVALID_PROVIDER_TOKEN'].includes(code))) {
     return '需要重新认证';
   }
+  if (errors.some(code => /429|RATE_LIMIT/i.test(String(code || '')))) return '请求受限';
   if (errors.includes('COPILOT_FEATURE_NOT_AUTHORIZED')) return '策略受限';
+  if (catalog?.stale) return '目录陈旧';
   if (errors.some(Boolean) || (inference && inference.outcome !== 'success')) return '连接失败';
   if (inference?.outcome === 'success') return '可用';
   return catalog ? '已连接' : '待验证';
@@ -806,12 +828,27 @@ function renderProviderAccounts(providers) {
       const accountId = accountValue(account);
       const accountUrl = providerEndpoint(provider.id, accountId);
       const label = account.label || account.login || account.id;
-      const { catalog, inference } = account;
+      const { auth, catalog, inference } = account;
       const status = accountStatus(account);
       const ready = provider.supported && status !== '需要重新认证';
       const multiple = provider.accounts.length > 1;
       const busy = store.loadingModels.has(modelCacheKey(provider.id, accountId));
       const target = `data-provider="${esc(provider.id)}" data-account="${esc(accountId)}"`;
+      const authText = auth?.state === 'ready' || !auth ? '身份正常' : '需重新认证';
+      const catalogText = !catalog ? '目录未检查'
+        : catalog.stale
+          ? `目录陈旧（${catalog.modelCount ?? 0} 模型缓存）`
+          : catalog.error
+            ? (catalog.state === 'rate_limited' ? '目录受限 (429)' : '目录异常')
+            : `目录 ${catalog.modelCount} 个模型`;
+      const catalogTip = catalog?.error
+        ? `${ERROR_LABELS[catalog.error] || catalog.error}${catalog.lastSuccessAt ? ` · 上次成功 ${relativeTime(catalog.lastSuccessAt)}` : ''}`
+        : relativeTime(catalog?.lastSuccessAt || catalog?.checkedAt);
+      const inferenceText = !inference ? '推理未验证'
+        : inference.outcome === 'success' ? '推理成功'
+          : inference.category === 'rate_limited' ? '推理受限 (429)'
+            : inference.category === 'local_limit' ? '本机并发受限'
+              : `推理${outcomeLabel(inference.outcome)}`;
       return `<article class="connection-row">
         ${providerLogo(provider.id)}
         <div class="connection-info">
@@ -822,8 +859,9 @@ function renderProviderAccounts(providers) {
             <span class="connection-status" data-status="${status}">${provider.supported ? status : '平台不支持'}</span>
           </div>
           <div class="connection-checks">
-            <span title="${esc(ERROR_LABELS[catalog?.error] || catalog?.error || relativeTime(catalog?.checkedAt))}">${catalog ? catalog.error ? '目录异常' : `目录 ${catalog.modelCount} 个模型` : '目录未检查'}</span>
-            <span title="${esc(ERROR_LABELS[inference?.error] || inference?.error || relativeTime(inference?.checkedAt))}">推理${inference ? esc(outcomeLabel(inference.outcome)) : '未验证'}</span>
+            <span>${esc(authText)}</span>
+            <span title="${esc(catalogTip)}">${esc(catalogText)}</span>
+            <span title="${esc(ERROR_LABELS[inference?.error] || inference?.error || relativeTime(inference?.checkedAt))}">${esc(inferenceText)}</span>
           </div>
         </div>
         <div class="connection-actions">
@@ -968,6 +1006,7 @@ function endpointLabel(endpoint) {
   if (endpoint === '/responses') return 'Responses';
   if (endpoint === '/v1/messages') return 'Messages';
   if (endpoint === '/chat/completions') return 'Chat';
+  if (endpoint === '/embeddings' || endpoint === '/v1/embeddings') return 'Embeddings';
   if (endpoint === 'ws:/responses') return 'WS Responses';
   if (endpoint.includes('count_tokens')) return '计数';
   if (endpoint.includes('compact')) return '压缩';
@@ -981,6 +1020,10 @@ function wireForEndpoint(endpoint) {
   if (endpoint === '/responses') return 'responses';
   if (endpoint === '/v1/messages') return 'messages';
   if (endpoint === '/chat/completions') return 'chat';
+  if (endpoint === '/embeddings' || endpoint === '/v1/embeddings') return 'embeddings';
+  if (endpoint === '/v1/images/generations') return 'images';
+  if (endpoint === '/v1/decisions') return 'decisions';
+  if (endpoint === '/v1/systemone') return 'systemone';
   return '';
 }
 
@@ -1119,10 +1162,16 @@ function renderModelTable() {
       <summary>${esc(label)} <span>${rows.length} 个模型</span></summary>${table}
     </details>` : table;
   }).join('');
-  return `${catalogResult?.partial ? `<div class="callout warning model-catalog-warning">${icon('alert')}<span>统一目录已跳过 ${catalogResult.errors.length} 个当前不可用实例；可用 Provider 仍可正常使用。</span></div>` : ''}
+  const staleWarning = catalogResult?.stale || catalogResult?.refresh?.ok === false
+    ? `<div class="callout warning model-catalog-warning">${icon('alert')}<span>目录刷新失败（${esc(ERROR_LABELS[catalogResult.refresh?.error || catalogResult.refresh_error?.code] || catalogResult.refresh?.error || catalogResult.refresh_error?.code || '上游暂不可用')}），当前展示上次成功缓存${catalogResult.lastSuccessAt ? `（${esc(formatTime(catalogResult.lastSuccessAt, true))}）` : ''}；客户端自动同步已暂停以保护现有配置。</span></div>`
+    : '';
+  const partialWarning = catalogResult?.partial
+    ? `<div class="callout warning model-catalog-warning">${icon('alert')}<span>统一目录已跳过 ${catalogResult.errors.length} 个当前不可用或陈旧实例；可用 Provider 仍可正常使用，但客户端目录写入会等待目录完整。</span></div>`
+    : '';
+  return `${staleWarning}${partialWarning}
   <div class="model-table-summary" role="status">
     <span><strong>${count}</strong> 个模型 · <strong>${groups.size}</strong> 个账户实例</span>
-    <span>显示 ${filtered.length} / ${catalog.length} 条记录${unified ? ' · 已隐藏默认别名' : ''}</span>
+    <span>显示 ${filtered.length} / ${catalog.length} 条记录${unified ? ' · 已隐藏默认别名' : ''}${catalogResult?.lastSuccessAt ? ` · 目录时间 ${esc(relativeTime(catalogResult.lastSuccessAt))}` : ''}</span>
   </div>
   <div class="catalog-results" data-layout="${store.modelLayout}">${tables ||
     emptyState('没有匹配的模型', '调整搜索关键词或协议筛选。', '', true)}</div>`;
@@ -1149,6 +1198,10 @@ async function ensureModels(provider, force = false, account = selectedProviderA
     const result = await api(`/admin/api/models?${query}`);
     store.models[cacheKey] = result.data || [];
     store.modelCatalogs[cacheKey] = result;
+    if (force && (result.stale || result.refresh?.ok === false)) {
+      const code = result.refresh?.error || result.refresh_error?.code || 'CATALOG_STALE';
+      showToast(`${providerName(provider)} 刷新失败`, `${ERROR_LABELS[code] || code}（保留上次成功缓存）`, true);
+    }
     if (force) await loadState({ silent: true });
     else void loadState({ silent: true });
     return store.models[cacheKey];
@@ -1213,10 +1266,17 @@ function renderModelDrawer(model, provider, usage) {
     && (!model.providerAccount || item.providerAccount === model.providerAccount)
     && (!model.githubAccount || item.githubAccount === model.githubAccount));
   const policyState = model.policy?.state || '未声明';
-  const endpointRows = endpoints.map(endpoint => ({
+  const category = modelCategoryOf(model);
+  const declaredEndpoints = [...endpoints];
+  if (category === 'embedding' && !declaredEndpoints.some(ep => ep === '/embeddings' || ep === '/v1/embeddings')) {
+    declaredEndpoints.push('/v1/embeddings');
+  } else if (category === 'image' && !declaredEndpoints.includes('/v1/images/generations')) {
+    declaredEndpoints.push('/v1/images/generations');
+  }
+  const endpointRows = declaredEndpoints.map(endpoint => ({
     endpoint,
     status: wireForEndpoint(endpoint) ? 'Gateway 已实现'
-      : endpoint === 'ws:/responses' ? '上游声明 · Gateway 未代理'
+      : endpoint === 'ws:/responses' ? '上游 WebSocket 声明 · Gateway 未代理'
         : '目录声明 · 当前未使用',
   }));
   elements.drawerBody.innerHTML = `
@@ -1285,7 +1345,9 @@ async function refreshAllProviders() {
     provider.accounts.map(account => [provider.id, accountValue(account)]));
   if (!targets.length) return showToast('尚未添加账户', '请先添加供应商账户。');
   for (const [provider, account] of targets) {
-    if (!await ensureModels(provider, true, account)) failures++;
+    const models = await ensureModels(provider, true, account);
+    const catalogResult = store.modelCatalogs[modelCacheKey(provider, account)];
+    if (!models || catalogResult?.stale || catalogResult?.refresh?.ok === false) failures++;
   }
   showToast(failures ? '部分连接未验证' : '连接已刷新',
     failures ? `${failures} 个账户未能读取实时模型目录。` : '账户状态已按实时模型目录更新。',
@@ -1508,15 +1570,17 @@ function renderUsageTimeline(summary, showCache = false) {
 
 function renderUsageModels(summary) {
   if (!summary?.byModel?.length) {
-    return emptyState('暂无模型消耗', '完成一次返回 usage 的真实请求后，模型统计会出现在这里。', '', true);
+    return emptyState('暂无模型消耗', '完成一次经过网关的推理请求后，模型统计会出现在这里。', '', true);
   }
   return `<div class="table-wrap"><table class="data-table">
     <thead><tr><th>模型</th><th>请求</th><th>Total tokens</th><th>Input / Output</th><th>缓存命中</th><th>P95 / tok/s</th></tr></thead>
     <tbody>${summary.byModel.map(item => {
       const hitRate = item.cacheHitRate;
+      const successful = item.successfulRequests ?? item.requests;
+      const failed = item.failedRequests ?? 0;
       return `<tr>
-        <td><div class="table-primary mono">${esc(item.model)}</div><div class="table-secondary">${esc(providerName(item.provider))}${item.providerAccount || item.githubAccount ? ` · ${esc(item.providerAccount || item.githubAccount)}` : ''} · ${item.measuredRequests}/${item.requests} 报告 usage</div></td>
-        <td>${item.requests}</td>
+        <td><div class="table-primary mono">${esc(item.model)}</div><div class="table-secondary">${esc(providerName(item.provider))}${item.providerAccount || item.githubAccount ? ` · ${esc(item.providerAccount || item.githubAccount)}` : ''} · ${item.measuredRequests}/${successful} 成功请求有 usage${failed ? ` · ${failed} 失败` : ''}</div></td>
+        <td>${item.requests}${failed ? `<div class="table-secondary">${successful} 成功</div>` : ''}</td>
         <td class="mono">${formatTokens(item.totalTokens)}</td>
         <td class="mono">${formatTokens(item.inputTokens)} / ${formatTokens(item.outputTokens)}</td>
         <td>${hitRate === null ? '—' : formatPercent(hitRate, hitRate % 1 ? 1 : 0)}</td>
@@ -1566,6 +1630,8 @@ function renderUsage() {
             ${overviewMetric('覆盖率', summary.coveragePercent === null ? '—' : formatPercent(summary.coveragePercent, 1), `${summary.measuredRequests} / ${summary.successfulRequests} 个成功请求有 usage`)}
           </div>
           ${summary.unknownUsageRequests ? `<div class="usage-coverage-note">${icon('info')}<span>${summary.unknownUsageRequests} 个成功请求没有报告 usage，不参与 Token 与缓存汇总。</span></div>` : ''}
+          ${summary.unattributedRequests ? `<div class="usage-coverage-note">${icon('info')}<span>${summary.unattributedRequests} 个请求在解析模型 ID 前已终止，已计入总请求但不归入单个模型。</span></div>` : ''}
+          ${summary.historyWindow?.truncated ? `<div class="callout warning">${icon('alert')}<span>审计日志仅加载最近 ${summary.historyWindow.loadedRecords.toLocaleString('zh-CN')} 条记录（最早 ${esc(formatTime(summary.historyWindow.earliestRecordAt, true))}），较长时间窗口可能不包含更早历史。</span></div>` : ''}
           <div class="usage-analytics-grid">
             <section class="usage-chart-panel">
               <header class="section-header"><div><h2>Token 趋势</h2><p>${esc(rangeLabel(summary.range))} · 按终态请求聚合</p></div></header>

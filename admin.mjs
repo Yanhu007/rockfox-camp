@@ -72,8 +72,29 @@ function reply(res, status, value, extra = {}) {
   send(res, status, 'application/json; charset=utf-8', JSON.stringify(value), extra);
 }
 
-function failure(res, status, code, message) {
-  reply(res, status, { type: 'error', error: { type: 'admin_error', code, message: message || code } });
+function failure(res, status, code, message, extra = {}) {
+  reply(res, status, {
+    type: 'error',
+    error: {
+      type: 'admin_error',
+      code,
+      message: message || code,
+      ...(extra.requestId ? { requestId: extra.requestId } : {}),
+    },
+  });
+}
+
+function classifyStatusCode(code, status) {
+  const normalized = String(code || '');
+  if (status === 429 || /HTTP_429|RATE_LIMIT/i.test(normalized)) return 'rate_limited';
+  if (normalized === 'CONCURRENCY_LIMIT_EXCEEDED') return 'local_limit';
+  if (status === 401 || /HTTP_401|LOGIN_REQUIRED|ACCOUNT_UNAVAILABLE|TOKEN_.*401/i.test(normalized)) {
+    return 'auth_failed';
+  }
+  if (status === 403 || /HTTP_403|NOT_AUTHORIZED|FEATURE_NOT_AUTHORIZED/i.test(normalized)) {
+    return 'policy_blocked';
+  }
+  return 'upstream_error';
 }
 
 function throwAdmin(code, status = 400) {
@@ -395,7 +416,9 @@ async function inspectClients({ directory, home, platform, env, url, m365Support
 }
 
 async function readAuditRecords(directory, limit) {
-  if (!directory) return { records: [], malformed: 0, source: 'memory' };
+  if (!directory) {
+    return { records: [], totalAvailable: 0, truncated: false, malformed: 0, source: 'memory' };
+  }
   const records = [];
   let malformed = 0;
   for (const name of ['gateway.log.1', 'gateway.log']) {
@@ -419,7 +442,14 @@ async function readAuditRecords(directory, limit) {
     }
   }
   records.sort((left, right) => String(left.timestamp).localeCompare(String(right.timestamp)));
-  return { records: records.slice(-limit), malformed, source: 'audit' };
+  const totalAvailable = records.length;
+  return {
+    records: records.slice(-limit),
+    totalAvailable,
+    truncated: totalAvailable > limit,
+    malformed,
+    source: 'audit',
+  };
 }
 
 export function isAdminRequest(url) {
@@ -549,12 +579,20 @@ export function createAdminConsole({
     }
     if (record.provider && record.action === 'models') {
       const previous = providerChecks.get(record.provider);
-      if (!previous || Date.parse(previous.checkedAt) <= Date.parse(terminal.timestamp)) {
+      const prevTime = Date.parse(previous?.lastAttemptAt || previous?.checkedAt || '');
+      const nextTime = Date.parse(terminal.timestamp);
+      const keepStale = Boolean(previous?.stale && record.outcome === 'success'
+        && (!Number.isFinite(prevTime) || !Number.isFinite(nextTime) || nextTime <= prevTime + 5_000));
+      if (!keepStale && (!previous || !Number.isFinite(prevTime) || prevTime <= nextTime)) {
         providerChecks.set(record.provider, {
           status: record.outcome === 'success' ? 'connected' : 'error',
-          checkedAt: terminal.timestamp,
+          checkedAt: record.outcome === 'success' ? terminal.timestamp : previous?.checkedAt || terminal.timestamp,
+          lastSuccessAt: record.outcome === 'success' ? terminal.timestamp : previous?.lastSuccessAt || null,
+          lastAttemptAt: terminal.timestamp,
           modelCount: record.modelCount ?? previous?.modelCount ?? null,
           error: record.outcome === 'success' ? null : record.code || 'PROVIDER_CHECK_FAILED',
+          statusCode: record.status ?? null,
+          stale: false,
         });
       }
     }
@@ -574,10 +612,22 @@ export function createAdminConsole({
   const usageRecords = async () => {
     const persisted = await readAuditRecords(directory, MAX_USAGE_RECORDS);
     const knownIds = new Set(persisted.records.map(record => record.id));
-    return [
+    const merged = [
       ...persisted.records,
       ...records.filter(record => record.id && !knownIds.has(record.id)),
     ].sort((left, right) => String(left.timestamp).localeCompare(String(right.timestamp)));
+    const limited = merged.slice(-MAX_USAGE_RECORDS);
+    return {
+      records: limited,
+      historyWindow: {
+        limit: MAX_USAGE_RECORDS,
+        loadedRecords: limited.length,
+        totalAvailable: Math.max(persisted.totalAvailable || 0, merged.length),
+        truncated: Boolean(persisted.truncated || merged.length > MAX_USAGE_RECORDS),
+        earliestRecordAt: limited[0]?.timestamp || null,
+        latestRecordAt: limited.at(-1)?.timestamp || null,
+      },
+    };
   };
 
   const pruneSessions = () => {
@@ -613,6 +663,99 @@ export function createAdminConsole({
     const available = supported(id);
     const definition = definitionById.get(id) || { id, name: id, shortName: id, kind: 'github' };
     const providerAccounts = accounts?.accounts || [];
+    const snapshots = providers.catalogSnapshot?.() || {};
+    const summarizedAccounts = providerAccounts.map(account => {
+      const name = account.login || account.id;
+      const snapshot = snapshots[`${id}:${String(name || '').toLowerCase()}`];
+      const matches = record => record.provider === id
+        && (record.providerAccount || record.githubAccount) === name;
+      const auditCatalog = records.findLast(record => matches(record) && record.action === 'models');
+      const snapshotTime = Date.parse(snapshot?.lastAttemptAt || snapshot?.checkedAt || '');
+      const auditTime = Date.parse(auditCatalog?.timestamp || '');
+      // Never let a cache-hit 200 /v1/models audit record mask a fresher/active upstream snapshot error.
+      const useSnapshot = Boolean(snapshot) && (
+        !auditCatalog
+        || Boolean(snapshot.error && auditCatalog.outcome === 'success')
+        || (Number.isFinite(snapshotTime) && (!Number.isFinite(auditTime) || snapshotTime >= auditTime))
+      );
+      const catalog = useSnapshot
+        ? {
+          checkedAt: snapshot.lastSuccessAt || snapshot.checkedAt || null,
+          lastSuccessAt: snapshot.lastSuccessAt || snapshot.checkedAt || null,
+          lastAttemptAt: snapshot.lastAttemptAt || snapshot.checkedAt || null,
+          modelCount: snapshot.modelCount ?? null,
+          error: snapshot.error || null,
+          status: snapshot.status ?? null,
+          stale: Boolean(snapshot.stale),
+          state: snapshot.error
+            ? (snapshot.stale ? 'stale' : classifyStatusCode(snapshot.error, snapshot.status))
+            : 'fresh',
+        }
+        : auditCatalog && {
+          checkedAt: auditCatalog.timestamp,
+          lastSuccessAt: auditCatalog.outcome === 'success' ? auditCatalog.timestamp : null,
+          lastAttemptAt: auditCatalog.timestamp,
+          modelCount: auditCatalog.modelCount ?? null,
+          error: auditCatalog.outcome === 'success' ? null : auditCatalog.code || 'PROVIDER_CHECK_FAILED',
+          status: auditCatalog.status ?? null,
+          stale: false,
+          state: auditCatalog.outcome === 'success'
+            ? 'fresh'
+            : classifyStatusCode(auditCatalog.code, auditCatalog.status),
+        };
+      const lastInference = records.findLast(record => matches(record)
+        && ['messages', 'responses', 'chat'].includes(record.action));
+      const inference = lastInference && {
+        checkedAt: lastInference.timestamp,
+        outcome: lastInference.outcome,
+        error: lastInference.code || null,
+        status: lastInference.status ?? null,
+        category: lastInference.outcome === 'success'
+          ? 'ok'
+          : classifyStatusCode(lastInference.code, lastInference.status),
+      };
+      const authState = account.state === 'success' || !account.state
+        ? 'ready'
+        : account.state === 'missing' ? 'missing' : 'error';
+      const auth = {
+        state: authState,
+        detail: account.state || 'success',
+        error: authState === 'ready' ? null : (account.error || account.state),
+      };
+      const overallState = auth.state !== 'ready'
+        ? 'auth_error'
+        : inference?.category === 'rate_limited' || catalog?.state === 'rate_limited'
+          ? 'rate_limited'
+          : catalog?.state === 'policy_blocked' || inference?.category === 'policy_blocked'
+            ? 'policy_blocked'
+            : catalog?.state === 'auth_failed' || inference?.category === 'auth_failed'
+              ? 'auth_error'
+              : catalog?.state === 'stale'
+                ? 'stale'
+                : catalog?.error
+                  ? 'error'
+                  : catalog?.modelCount !== null && catalog?.modelCount !== undefined
+                    ? 'connected'
+                    : 'unverified';
+      return {
+        ...account,
+        auth,
+        catalog,
+        inference,
+        overallState,
+      };
+    });
+    const anyStale = Boolean(check?.stale || summarizedAccounts.some(account => account.catalog?.stale));
+    const anyRateLimited = summarizedAccounts.some(account => account.overallState === 'rate_limited');
+    const anyConnected = summarizedAccounts.some(account =>
+      ['connected', 'stale', 'rate_limited'].includes(account.overallState));
+    const status = !available ? 'unsupported'
+      : check?.status === 'connected' || anyConnected ? 'connected'
+        : check?.status === 'error' || (id === 'm365' && inspection.m365AccountError) ? 'error' : 'unverified';
+    const healthState = !available ? 'unsupported'
+      : anyRateLimited ? 'rate_limited'
+        : anyStale ? 'stale'
+          : status;
     return {
       id,
       name: definition.name,
@@ -622,40 +765,19 @@ export function createAdminConsole({
       copilotApiOrigin: definition.copilotApiOrigin || null,
       loginUrl: definition.loginUrl || null,
       supported: available,
-      status: !available ? 'unsupported'
-        : check?.status === 'connected' ? 'connected'
-          : check?.status === 'error' || (id === 'm365' && inspection.m365AccountError) ? 'error' : 'unverified',
-      checkedAt: check?.checkedAt || null,
+      status,
+      healthState,
+      stale: anyStale,
+      checkedAt: check?.lastSuccessAt || check?.checkedAt || null,
+      lastSuccessAt: check?.lastSuccessAt || check?.checkedAt || null,
+      lastAttemptAt: check?.lastAttemptAt || check?.checkedAt || null,
       modelCount: check?.modelCount ?? null,
       error: check?.error || (id === 'm365' ? inspection.m365AccountError : accounts?.error || null),
       accountConfigured: providerAccounts.length > 0,
       accountCount: providerAccounts.length,
       activeAccount: accounts?.activeAccount || null,
       defaultAccount: accounts?.defaultAccount || null,
-      accounts: providerAccounts.map(account => {
-        const name = account.login || account.id;
-        const snapshot = providers.catalogSnapshot?.()?.[`${id}:${String(name || '').toLowerCase()}`];
-        const matches = record => record.provider === id
-          && (record.providerAccount || record.githubAccount) === name;
-        const auditCatalog = records.findLast(record => matches(record) && record.action === 'models');
-        const useSnapshot = snapshot && (!auditCatalog
-          || Date.parse(snapshot.checkedAt) >= Date.parse(auditCatalog.timestamp));
-        const catalog = useSnapshot
-          ? { checkedAt: snapshot.checkedAt, modelCount: snapshot.modelCount, error: snapshot.error }
-          : auditCatalog && {
-            checkedAt: auditCatalog.timestamp, modelCount: auditCatalog.modelCount,
-            error: auditCatalog.outcome === 'success' ? null : auditCatalog.code || 'PROVIDER_CHECK_FAILED',
-          };
-        const inference = records.findLast(record => matches(record)
-          && ['messages', 'responses', 'chat'].includes(record.action));
-        return {
-          ...account,
-          catalog,
-          inference: inference && {
-            checkedAt: inference.timestamp, outcome: inference.outcome, error: inference.code,
-          },
-        };
-      }),
+      accounts: summarizedAccounts,
       unassignedAccounts: accounts?.unassignedAccounts || [],
       platformNote: !available
         ? '当前平台仅支持 GitHub Copilot；M365 操作会在认证前被明确拒绝。'
@@ -669,15 +791,21 @@ export function createAdminConsole({
     for (const key of modelCache.keys()) {
       if (key === provider || key.startsWith(`${provider}:`)) modelCache.delete(key);
     }
+    const previous = providerChecks.get(provider);
+    const nowIso = new Date().toISOString();
     providerChecks.set(provider, {
       status: 'error',
-      checkedAt: new Date().toISOString(),
+      checkedAt: previous?.lastSuccessAt || nowIso,
+      lastSuccessAt: previous?.lastSuccessAt || null,
+      lastAttemptAt: nowIso,
       modelCount: null,
       error: error instanceof ProxyError ? error.code : 'PROVIDER_CHECK_FAILED',
+      statusCode: error instanceof ProxyError ? error.status : 502,
+      stale: false,
     });
   };
 
-  const fetchGateway = async (runtime, path, body, signal, providerAccount, provider) => {
+  const fetchGatewayWithMeta = async (runtime, path, body, signal, providerAccount, provider) => {
     const response = await fetch(`${runtime.url}${path}`, {
       method: body === undefined ? 'GET' : 'POST',
       redirect: 'error',
@@ -698,15 +826,25 @@ export function createAdminConsole({
       body: body === undefined ? undefined : JSON.stringify(body),
       signal,
     });
+    const requestId = response.headers.get('x-request-id') || null;
     let value;
     try { value = await response.json(); }
-    catch { throw new ProxyError(`ADMIN_GATEWAY_HTTP_${response.status}`, response.status); }
+    catch {
+      const error = new ProxyError(`ADMIN_GATEWAY_HTTP_${response.status}`, response.status);
+      if (requestId) error.requestId = requestId;
+      throw error;
+    }
     if (!response.ok) {
       const code = typeof value?.error?.code === 'string' ? value.error.code : `ADMIN_GATEWAY_HTTP_${response.status}`;
-      throw new ProxyError(code, response.status);
+      const error = new ProxyError(code, response.status);
+      if (requestId) error.requestId = requestId;
+      throw error;
     }
-    return value;
+    return { value, requestId, status: response.status };
   };
+
+  const fetchGateway = async (runtime, path, body, signal, providerAccount, provider) =>
+    (await fetchGatewayWithMeta(runtime, path, body, signal, providerAccount, provider)).value;
 
   const scopedGatewayBase = (provider, account, claude = false) => {
     const suffix = claude ? '/claude' : '';
@@ -719,31 +857,115 @@ export function createAdminConsole({
     return `/providers/${provider}${suffix}`;
   };
 
+  const fetchPaginatedCatalog = async (runtime, provider, providerAccount, signal) => {
+    const basePath = `${scopedGatewayBase(provider, providerAccount)}/v1/models`;
+    const allModels = [];
+    const seenIds = new Set();
+    const seenCursors = new Set();
+    let afterId = null;
+    let pages = 0;
+    let firstPage = null;
+    let lastPage = null;
+    let snapshotVersion = null;
+    const maxPages = 20;
+
+    while (true) {
+      pages++;
+      if (pages > maxPages) throwAdmin('CATALOG_PAGINATION_LIMIT_EXCEEDED', 502);
+      const query = new URLSearchParams({ include_others: 'true', limit: '1000' });
+      if (afterId) query.set('after_id', afterId);
+      const page = await fetchGateway(runtime, `${basePath}?${query}`, undefined,
+        signal, providerAccount, provider);
+      if (!Array.isArray(page?.data)) throwAdmin('INVALID_MODEL_CATALOG', 502);
+      if (pages === 1) {
+        firstPage = page;
+        snapshotVersion = typeof page.snapshot_version === 'string' ? page.snapshot_version : null;
+      } else if (snapshotVersion && typeof page.snapshot_version === 'string'
+        && page.snapshot_version !== snapshotVersion) {
+        throwAdmin('CATALOG_SNAPSHOT_CHANGED', 503);
+      }
+      lastPage = page;
+      for (const item of page.data) {
+        if (typeof item?.id === 'string' && seenIds.has(item.id)) {
+          throwAdmin('INVALID_MODEL_CATALOG', 502);
+        }
+        if (typeof item?.id === 'string') seenIds.add(item.id);
+        allModels.push(item);
+      }
+      if (!page.has_more) break;
+      const nextCursor = typeof page.last_id === 'string' ? page.last_id : '';
+      if (!nextCursor || !page.data.length || seenCursors.has(nextCursor)) {
+        throwAdmin('INVALID_MODEL_CURSOR', 502);
+      }
+      seenCursors.add(nextCursor);
+      afterId = nextCursor;
+    }
+
+    return {
+      ...firstPage,
+      data: allModels,
+      has_more: false,
+      first_id: allModels[0]?.id ?? null,
+      last_id: allModels.at(-1)?.id ?? null,
+      pages,
+      snapshot_version: snapshotVersion || lastPage?.snapshot_version || null,
+    };
+  };
+
   const queryModels = async (runtime, provider, providerAccount, force = false) => {
     if (!validProvider(provider)) throwAdmin('INVALID_PROVIDER');
     if (provider === 'm365' && !supported(provider)) throwAdmin('M365_PROVIDER_DISABLED', 503);
+    const signal = AbortSignal.timeout(120_000);
+    let refreshInfo = null;
     try {
       if (force && typeof providers.refreshCatalog === 'function') {
-        await providers.refreshCatalog(AbortSignal.timeout(120_000), {
+        const refreshed = await providers.refreshCatalog(signal, {
           provider: provider === 'unified' ? undefined : provider,
           account: providerAccount || undefined,
         });
+        if (refreshed && typeof refreshed === 'object' && typeof refreshed.ok === 'boolean') {
+          const failedItem = (refreshed.results || []).find(item => !item.ok) || null;
+          refreshInfo = {
+            attempted: true,
+            ok: refreshed.ok,
+            attemptedAt: refreshed.attemptedAt || new Date().toISOString(),
+            succeeded: refreshed.succeeded ?? 0,
+            failed: refreshed.failed ?? 0,
+            error: failedItem?.error || null,
+            status: failedItem?.status || null,
+            results: refreshed.results || [],
+          };
+        }
       }
-      const path = `${scopedGatewayBase(provider, providerAccount)}/v1/models?include_others=true`;
-      const catalog = await fetchGateway(runtime, path, undefined,
-        AbortSignal.timeout(120_000), providerAccount, provider);
-      if (!Array.isArray(catalog?.data)) throwAdmin('INVALID_MODEL_CATALOG', 502);
+      const catalog = await fetchPaginatedCatalog(runtime, provider, providerAccount, signal);
       modelCache.set(`${provider}:${providerAccount || 'default'}`, catalog.data);
+      const previous = providerChecks.get(provider);
+      const nowIso = new Date().toISOString();
+      const isStale = Boolean(catalog.stale || (refreshInfo && !refreshInfo.ok));
+      const lastSuccessAt = catalog.last_success_at
+        || (isStale ? (previous?.lastSuccessAt || previous?.checkedAt || null) : nowIso);
+      const lastAttemptAt = refreshInfo?.attemptedAt
+        || catalog.last_attempt_at
+        || nowIso;
+      const effectiveError = refreshInfo?.error || catalog.refresh_error?.code || null;
       providerChecks.set(provider, {
         status: 'connected',
-        checkedAt: new Date().toISOString(),
+        checkedAt: lastSuccessAt || nowIso,
+        lastSuccessAt,
+        lastAttemptAt,
         modelCount: catalog.data.length,
-        error: null,
+        error: isStale ? effectiveError : null,
+        statusCode: isStale ? (refreshInfo?.status || catalog.refresh_error?.status || 503) : 200,
+        stale: isStale,
       });
       return {
         provider,
         providerAccount: providerAccount || null,
-        checkedAt: providerChecks.get(provider).checkedAt,
+        checkedAt: lastSuccessAt || nowIso,
+        lastSuccessAt,
+        lastAttemptAt,
+        stale: isStale,
+        ...(refreshInfo ? { refresh: refreshInfo } : {}),
         ...catalog,
       };
     } catch (error) {
@@ -820,7 +1042,7 @@ export function createAdminConsole({
     };
     const spec = requests[wire];
     const path = `${scopedGatewayBase(provider, providerAccount)}/v1/${spec.route}`;
-    const result = await fetchGateway(runtime, path, spec.body,
+    const { value: result, requestId } = await fetchGatewayWithMeta(runtime, path, spec.body,
       AbortSignal.timeout(120_000), providerAccount, provider);
     let ok = false;
     if (wire === 'responses') {
@@ -839,8 +1061,27 @@ export function createAdminConsole({
     } else if (wire === 'systemone') {
       ok = Boolean(result && typeof result === 'object' && !result.error);
     }
-    if (!ok) throwAdmin('SMOKE_NO_TEXT', 502);
-    return { outcome: 'success', provider, model, wire, durationMs: Date.now() - started };
+    if (!ok) {
+      const error = new ProxyError('SMOKE_NO_TEXT', 502);
+      if (requestId) error.requestId = requestId;
+      throw error;
+    }
+    return {
+      outcome: 'success',
+      provider,
+      providerAccount,
+      model,
+      wire,
+      durationMs: Date.now() - started,
+      requestId,
+    };
+  };
+
+  const assertCompleteCatalog = catalog => {
+    if (catalog.partial || catalog.stale || catalog.has_more
+      || (Array.isArray(catalog.errors) && catalog.errors.length > 0)) {
+      throwAdmin('INCOMPLETE_MODEL_CATALOG', 503);
+    }
   };
 
   const configureClient = async (runtime, body) => {
@@ -851,6 +1092,7 @@ export function createAdminConsole({
     if (client === 'codex') {
       if (typeof model !== 'string' || !model) throwAdmin('MODEL_REQUIRED');
       const catalog = await queryModels(runtime, provider, providerAccount);
+      assertCompleteCatalog(catalog);
       const selected = catalog.data.find(item => item.id === model);
       if (!selected || !selected.supported_endpoints?.includes('/responses')) {
         throwAdmin('LIVE_RESPONSES_MODEL_REQUIRED', 409);
@@ -875,6 +1117,7 @@ export function createAdminConsole({
       if (provider === 'm365' && !supported(provider)) throwAdmin('M365_PROVIDER_DISABLED', 503);
       if (!directory) throwAdmin('ADMIN_STATE_DIRECTORY_REQUIRED', 503);
       const catalog = await queryModels(runtime, provider, providerAccount);
+      assertCompleteCatalog(catalog);
       const hasClaudeMessages = catalog.data.some(item =>
         (!item.isDefaultAlias || provider !== 'unified')
         && /^claude-/i.test(item.catalogModelId || item.id)
@@ -1078,13 +1321,17 @@ export function createAdminConsole({
       if (!['1h', '24h', '7d', '30d'].includes(range)) throwAdmin('INVALID_USAGE_RANGE');
       const account = requestUrl.searchParams.get('account') || undefined;
       const provider = requestUrl.searchParams.get('provider') || undefined;
-      let all = await usageRecords();
+      const loaded = await usageRecords();
+      let all = loaded.records;
       if (provider) all = all.filter(record => record.provider === provider);
       if (account) all = all.filter(record =>
         (record.providerAccount || record.githubAccount) === account);
       const trendModel = requestUrl.searchParams.get('trendModel') || '';
       if (trendModel.length > 200) throwAdmin('INVALID_MODEL');
-      reply(res, 200, summarizeInferenceUsage(all, range, Date.now(), trendModel));
+      reply(res, 200, {
+        ...summarizeInferenceUsage(all, range, Date.now(), trendModel),
+        historyWindow: loaded.historyWindow,
+      });
       return;
     }
     if (req.method === 'GET' && path === '/admin/api/quota') {
@@ -1228,6 +1475,7 @@ export function createAdminConsole({
           M365_LOGIN_REQUIRED: '请先在 Windows 上通过 CLI 完成 M365 登录。',
           MODEL_NOT_FOUND: '所选模型不在实时目录中。',
           MODEL_WIRE_NOT_SUPPORTED: '所选模型不支持该协议。',
+          INCOMPLETE_MODEL_CATALOG: '模型目录不完整或处于陈旧缓存状态，为保护现有客户端配置已取消写入，请先刷新确认目录完整后再重试。',
           VSCODE_MANUAL_SECRET_REQUIRED: 'VS Code 密钥必须通过原生 Secret Storage 配置。',
           COPILOT_QUOTA_HTTP_401: 'GitHub 凭据已失效，请重新登录 gh。',
           COPILOT_QUOTA_HTTP_403: '当前 GitHub 账户不能读取 Copilot 周期额度。',
@@ -1238,7 +1486,7 @@ export function createAdminConsole({
           GITHUB_CLI_NOT_FOUND: '未找到 gh，请先安装 GitHub CLI。',
           GITHUB_ACCOUNT_NOT_FOUND: '该账户未出现在 gh 的已登录账户中。',
           GITHUB_ACCOUNT_UNAVAILABLE: '该 GitHub 凭据当前不可用。',
-        }[code] || code);
+        }[code] || code, { requestId: error?.requestId });
       }
     },
   };

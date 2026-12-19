@@ -14,6 +14,7 @@ import {
   configureClaude,
   configureClaudePath,
   exportClaude,
+  fetchCompleteCatalog,
   installService,
   syncClientModelCatalogs,
 } from '../clients.mjs';
@@ -525,4 +526,166 @@ test('syncClientModelCatalogs updates only affected Codex/VS Code configs and pr
   assert.equal(vscodeGroups[0].apiKey, '${input:chat.lm.secret.preserved}');
   assert.deepEqual(vscodeGroups[0].models.map(item => item.id), ['gpt-v1', 'gpt-v2']);
   assert.equal(vscodeGroups[1].name, 'Other Provider');
+});
+
+test('syncClientModelCatalogs skips incomplete/stale catalogs and preserves multi-group VS Code files atomically', async t => {
+  const home = await directory(t);
+  const url = 'http://127.0.0.1:18190';
+  const codex = await configureCodex({
+    home, key: 'local-key', url,
+    provider: 'github-personal', providerAccount: 'Yanhu007', model: 'gpt-good',
+    catalog: [{ id: 'gpt-good', display_name: 'GPT Good', supported_endpoints: ['/responses'] }],
+  });
+  const beforeCodex = await readFile(codex.catalogPath, 'utf8');
+  const vscodeDir = join(home, 'Library', 'Application Support', 'Code', 'User');
+  await mkdir(vscodeDir, { recursive: true });
+  const vscodePath = join(vscodeDir, 'chatLanguageModels.json');
+  const initialVscode = JSON.stringify([
+    {
+      name: 'Rockfox Personal',
+      vendor: 'customendpoint',
+      apiType: 'responses',
+      apiKey: '${input:chat.lm.secret.one}',
+      models: [{
+        id: 'gpt-good',
+        name: 'GPT Good',
+        url: `${url}/providers/github-personal/accounts/Yanhu007/v1/responses`,
+      }],
+    },
+    {
+      name: 'Rockfox Work',
+      vendor: 'customendpoint',
+      apiType: 'responses',
+      apiKey: '${input:chat.lm.secret.two}',
+      models: [{
+        id: 'gpt-work',
+        name: 'GPT Work',
+        url: `${url}/providers/msft-ghe/accounts/yanhu/v1/responses`,
+      }],
+    },
+  ], null, 2);
+  await writePrivate(vscodePath, initialVscode);
+
+  // One target healthy, one target stale -> neither Codex nor VS Code may be partially overwritten.
+  const partialSync = await syncClientModelCatalogs({
+    url, home, platform: 'darwin', env: {},
+    changedKeys: null,
+    getCatalog: async (provider, account) => {
+      if (provider === 'github-personal' && account === 'Yanhu007') {
+        return {
+          ok: true,
+          complete: false,
+          partial: true,
+          stale: true,
+          reason: 'stale_catalog',
+          models: [{ id: 'gpt-partial', supported_endpoints: ['/responses'] }],
+        };
+      }
+      return {
+        ok: true,
+        complete: true,
+        partial: false,
+        stale: false,
+        models: [{ id: 'gpt-work-v2', supported_endpoints: ['/responses'] }],
+      };
+    },
+  });
+  assert.deepEqual(partialSync.updatedClients, []);
+  assert.equal(partialSync.restartRequired, false);
+  assert.equal(partialSync.results.find(item => item.client === 'codex').skipped, true);
+  assert.equal(partialSync.results.find(item => item.client === 'vscode').skipped, true);
+  assert.equal(await readFile(codex.catalogPath, 'utf8'), beforeCodex);
+  assert.equal(await readFile(vscodePath, 'utf8'), initialVscode);
+});
+
+test('fetchCompleteCatalog reads all pages, checks snapshot_version, and rejects partial or broken pagination', async () => {
+  const all = Array.from({ length: 1001 }, (_, idx) => ({
+    id: `model-${String(idx + 1).padStart(4, '0')}`,
+    supported_endpoints: ['/responses'],
+  }));
+  const seenUrls = [];
+  const complete = await fetchCompleteCatalog({
+    url: 'http://127.0.0.1:18190',
+    key: 'local-key',
+    provider: 'github-personal',
+    account: 'Yanhu007',
+    fetchImpl: async requestUrl => {
+      seenUrls.push(String(requestUrl));
+      const parsed = new URL(requestUrl);
+      const after = parsed.searchParams.get('after_id');
+      if (!after) {
+        return Response.json({
+          object: 'list',
+          data: all.slice(0, 1000),
+          has_more: true,
+          last_id: all[999].id,
+          snapshot_version: 'snap-v1',
+          partial: false,
+          stale: false,
+        });
+      }
+      assert.equal(after, all[999].id);
+      return Response.json({
+        object: 'list',
+        data: all.slice(1000),
+        has_more: false,
+        last_id: all[1000].id,
+        snapshot_version: 'snap-v1',
+        partial: false,
+        stale: false,
+      });
+    },
+  });
+  assert.equal(complete.ok, true);
+  assert.equal(complete.complete, true);
+  assert.equal(complete.pages, 2);
+  assert.equal(complete.models.length, 1001);
+  assert.equal(seenUrls.length, 2);
+
+  // Snapshot version change between pages must abort instead of merging inconsistent pages.
+  let call = 0;
+  const drifted = await fetchCompleteCatalog({
+    url: 'http://127.0.0.1:18190',
+    key: 'local-key',
+    provider: 'unified',
+    fetchImpl: async () => {
+      call++;
+      return Response.json({
+        object: 'list',
+        data: [{ id: `m-${call}` }],
+        has_more: call === 1,
+        last_id: `m-${call}`,
+        snapshot_version: call === 1 ? 'snap-v1' : 'snap-v2',
+        partial: false,
+        stale: false,
+      });
+    },
+  });
+  assert.equal(drifted.complete, false);
+  assert.equal(drifted.reason, 'snapshot_changed');
+
+  // HTTP 500 on page 2 fails safely.
+  let page = 0;
+  const failedPage2 = await fetchCompleteCatalog({
+    url: 'http://127.0.0.1:18190',
+    key: 'local-key',
+    provider: 'unified',
+    fetchImpl: async () => {
+      page++;
+      if (page === 1) {
+        return Response.json({
+          object: 'list',
+          data: [{ id: 'm-1' }],
+          has_more: true,
+          last_id: 'm-1',
+          snapshot_version: 'snap-v1',
+          partial: false,
+          stale: false,
+        });
+      }
+      return Response.json({ error: { code: 'UPSTREAM_HTTP_500' } }, { status: 500 });
+    },
+  });
+  assert.equal(failedPage2.complete, false);
+  assert.equal(failedPage2.reason, 'catalog_http_error');
 });

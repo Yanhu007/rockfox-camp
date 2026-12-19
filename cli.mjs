@@ -8,6 +8,7 @@ import {
   configureCodex,
   configureClaude,
   exportClaude,
+  fetchCompleteCatalog,
   installService,
   syncClientModelCatalogs,
 } from './clients.mjs';
@@ -87,50 +88,68 @@ GitHub authentication: existing gh keychain login; injected tokens are ignored.`
     const gateway = await startGateway({
       key: state.key, providers, audit, port, directory: state.directory,
     });
-    const fetchLocalCatalog = async (targetProvider, targetAccount) => {
-      const path = targetProvider === 'unified'
-        ? '/v1/models'
-        : targetAccount
-          ? targetProvider === 'github'
-            ? `/github/accounts/${encodeURIComponent(targetAccount)}/v1/models`
-            : `/providers/${targetProvider}/accounts/${encodeURIComponent(targetAccount)}/v1/models`
-          : ['github', 'm365'].includes(targetProvider)
-            ? `/${targetProvider}/v1/models`
-            : `/providers/${targetProvider}/v1/models`;
-      const response = await fetch(`${gateway.url}${path}`, {
-        headers: { Authorization: `Bearer ${state.key}`, 'X-Rockfox-Source': 'admin' },
-        signal: AbortSignal.timeout(30_000),
-      });
-      if (!response.ok) return [];
-      const payload = await response.json();
-      return Array.isArray(payload?.data) ? payload.data : [];
-    };
-    let syncQueue = Promise.resolve();
-    providers.setCatalogChangeListener(({ changedKeys }) => {
-      syncQueue = syncQueue.then(async () => {
-        const result = await syncClientModelCatalogs({
-          url: gateway.url,
-          changedKeys,
-          getCatalog: fetchLocalCatalog,
-        });
-        if (result.updatedClients.length) {
-          await audit({
-            action: 'client-sync',
-            outcome: 'success',
-            phase: 'complete',
-            status: 200,
-            requestSource: 'admin',
-            clients: result.updatedClients,
-            restartRequired: result.restartRequired,
+    const fetchLocalCatalog = (targetProvider, targetAccount) => fetchCompleteCatalog({
+      url: gateway.url,
+      key: state.key,
+      provider: targetProvider,
+      account: targetAccount || null,
+      source: 'admin',
+      timeoutMs: 30_000,
+    });
+    const pendingChangedKeys = new Set();
+    let hadSkippedTargets = false;
+    let syncRunning = false;
+    const drainSyncQueue = async () => {
+      if (syncRunning) return;
+      syncRunning = true;
+      try {
+        while (pendingChangedKeys.size > 0) {
+          const batch = new Set(pendingChangedKeys);
+          pendingChangedKeys.clear();
+          const effectiveKeys = hadSkippedTargets ? null : batch;
+          const result = await syncClientModelCatalogs({
+            url: gateway.url,
+            changedKeys: effectiveKeys,
+            getCatalog: fetchLocalCatalog,
           });
-          const restartTargets = result.results
-            .filter(item => item.updated && item.restartRequired)
-            .map(item => item.client);
-          if (restartTargets.length) {
-            void notifyClientRestartRequired(restartTargets).catch(() => {});
+          hadSkippedTargets = result.results.some(item => item.skipped);
+          if (result.updatedClients.length) {
+            await audit({
+              action: 'client-sync',
+              outcome: 'success',
+              phase: 'complete',
+              status: 200,
+              requestSource: 'admin',
+              clients: result.updatedClients,
+              restartRequired: result.restartRequired,
+            });
+            const restartTargets = result.results
+              .filter(item => item.updated && item.restartRequired)
+              .map(item => item.client);
+            if (restartTargets.length) {
+              void notifyClientRestartRequired(restartTargets).catch(() => {});
+            }
+          } else if (hadSkippedTargets) {
+            const skipped = result.results.filter(item => item.skipped);
+            await audit({
+              action: 'client-sync',
+              outcome: 'skipped',
+              phase: 'catalog',
+              code: skipped[0]?.reason || 'INCOMPLETE_MODEL_CATALOG',
+              status: 200,
+              requestSource: 'admin',
+              clients: skipped.map(item => item.client),
+            });
           }
         }
-      }).catch(() => {});
+      } catch {}
+      finally {
+        syncRunning = false;
+      }
+    };
+    providers.setCatalogChangeListener(({ changedKeys }) => {
+      for (const key of changedKeys || []) pendingChangedKeys.add(key);
+      void drainSyncQueue();
     });
     providers.startCatalogRefresh?.();
     console.log(`Copilot gateway listening on ${gateway.url}`);
@@ -197,18 +216,23 @@ GitHub authentication: existing gh keychain login; injected tokens are ignored.`
     if (!text?.trim()) throw new ProxyError('SMOKE_NO_TEXT');
     console.log(JSON.stringify({ outcome: 'success', provider, model: values.model, wire }));
   } else if (command === 'configure-codex') {
-    const catalog = await client(`${base}/v1/models`);
-    const responsesModels = catalog.data.filter(item =>
+    const catalog = await fetchCompleteCatalog({
+      url, key: state.key, provider, account: values.account || null, source: null, timeoutMs: 120_000,
+    });
+    if (!catalog.complete) {
+      throw new ProxyError('INCOMPLETE_MODEL_CATALOG', 503, `Catalog is incomplete (${catalog.reason}); existing client files were not modified.`);
+    }
+    const responsesModels = catalog.models.filter(item =>
       (!item.isDefaultAlias || provider !== 'unified')
       && item.supported_endpoints?.includes('/responses'));
     const chosen = values.model
-      ? catalog.data.find(item => item.id === values.model && item.supported_endpoints?.includes('/responses'))
+      ? catalog.models.find(item => item.id === values.model && item.supported_endpoints?.includes('/responses'))
       : responsesModels[0];
     if (!chosen) {
       throw new ProxyError(values.model ? 'LIVE_RESPONSES_MODEL_REQUIRED' : 'MODEL_REQUIRED', 400);
     }
     const codexResult = await configureCodex({
-      ...state, url, provider, model: chosen.id, catalog: catalog.data,
+      ...state, url, provider, model: chosen.id, catalog: catalog.models,
       githubAccount: provider === 'github' ? values.account : undefined,
       providerAccount: provider !== 'github' ? values.account : undefined,
     });
@@ -216,8 +240,13 @@ GitHub authentication: existing gh keychain login; injected tokens are ignored.`
     console.log(JSON.stringify({ ...codexResult, restarted: Boolean(restart.restarted) }));
   } else if (command === 'export-claude') {
     if (provider === 'm365') assertM365Supported();
-    const catalog = await client(`${base}/v1/models`);
-    const hasClaude = catalog.data.some(item =>
+    const catalog = await fetchCompleteCatalog({
+      url, key: state.key, provider, account: values.account || null, source: null, timeoutMs: 120_000,
+    });
+    if (!catalog.complete) {
+      throw new ProxyError('INCOMPLETE_MODEL_CATALOG', 503, `Catalog is incomplete (${catalog.reason}); export aborted.`);
+    }
+    const hasClaude = catalog.models.some(item =>
       (!item.isDefaultAlias || provider !== 'unified')
       && /^claude-/i.test(item.catalogModelId || item.id)
       && item.supported_endpoints?.includes('/v1/messages'));
@@ -229,8 +258,13 @@ GitHub authentication: existing gh keychain login; injected tokens are ignored.`
     })));
   } else if (command === 'configure-claude') {
     if (provider === 'm365') assertM365Supported();
-    const catalog = await client(`${base}/v1/models`);
-    const hasClaude = catalog.data.some(item =>
+    const catalog = await fetchCompleteCatalog({
+      url, key: state.key, provider, account: values.account || null, source: null, timeoutMs: 120_000,
+    });
+    if (!catalog.complete) {
+      throw new ProxyError('INCOMPLETE_MODEL_CATALOG', 503, `Catalog is incomplete (${catalog.reason}); existing client files were not modified.`);
+    }
+    const hasClaude = catalog.models.some(item =>
       (!item.isDefaultAlias || provider !== 'unified')
       && /^claude-/i.test(item.catalogModelId || item.id)
       && item.supported_endpoints?.includes('/v1/messages'));

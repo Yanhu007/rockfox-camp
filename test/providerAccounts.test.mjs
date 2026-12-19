@@ -478,3 +478,77 @@ test('provider manager caches per-account model catalogs locally and refreshes o
   assert.equal(models4[0].id, 'gpt-v2');
   assert.equal(second.catalogSnapshot()['github-personal:alice'].modelCount, 1);
 });
+
+test('refreshCatalog exposes transient 503 failure with stale cache, triggers change on recovery, and refuses stale bypass on 403', async t => {
+  const path = await directory(t);
+  let mode = 'ok';
+  const changedEvents = [];
+  const providers = createProviders(path, {
+    platform: 'darwin',
+    catalogTtlMs: 60_000,
+    onCatalogChange: ({ changedKeys }) => changedEvents.push([...changedKeys]),
+    run: async (_cmd, args) => {
+      const hostname = args[args.indexOf('--hostname') + 1];
+      return githubStatus({
+        [hostname]: hostname === 'github.com' ? [{ login: 'alice' }] : [],
+      });
+    },
+    classifyGithubAccount: async () => 'github-personal',
+    githubTokenProvider: async () => 'secret-token',
+    fetch: async () => {
+      if (mode === '503') return new Response('unavailable', { status: 503 });
+      if (mode === '403') return new Response('not authorized to use this Copilot feature', { status: 403 });
+      return Response.json({ data: [{ id: 'gpt-stable', supported_endpoints: ['/responses'] }] });
+    },
+  });
+  t.after(() => providers.close());
+
+  const initial = await providers.models('github-personal', new AbortController().signal, 'alice');
+  assert.equal(initial[0].id, 'gpt-stable');
+  const firstSnap = providers.catalogSnapshot()['github-personal:alice'];
+  assert.equal(firstSnap.stale, false);
+  assert(firstSnap.lastSuccessAt);
+
+  // Transient 503 preserves stale models and original lastSuccessAt, while reporting ok: false.
+  mode = '503';
+  const failedRefresh = await providers.refreshCatalog(new AbortController().signal, {
+    provider: 'github-personal',
+    account: 'alice',
+  });
+  assert.equal(failedRefresh.ok, false);
+  assert.equal(failedRefresh.failed, 1);
+  assert.equal(failedRefresh.results[0].error, 'CATALOG_HTTP_503');
+  assert.equal(failedRefresh.results[0].stale, true);
+  const staleSnap = providers.catalogSnapshot()['github-personal:alice'];
+  assert.equal(staleSnap.stale, true);
+  assert.equal(staleSnap.error, 'CATALOG_HTTP_503');
+  assert.equal(staleSnap.lastSuccessAt, firstSnap.lastSuccessAt);
+  const staleMeta = {};
+  const staleModels = await providers.models('github-personal', new AbortController().signal, 'alice', staleMeta);
+  assert.equal(staleModels[0].id, 'gpt-stable');
+  assert.equal(staleMeta.catalogStale, true);
+
+  // Recovery with the SAME model list clears stale and notifies change listeners so skipped sync retries.
+  const eventsBeforeRecovery = changedEvents.length;
+  mode = 'ok';
+  const recovered = await providers.refreshCatalog(new AbortController().signal, {
+    provider: 'github-personal',
+    account: 'alice',
+  });
+  assert.equal(recovered.ok, true);
+  assert.equal(providers.catalogSnapshot()['github-personal:alice'].stale, false);
+  assert.equal(changedEvents.length, eventsBeforeRecovery + 1);
+
+  // 403 policy rejection must NOT serve stale models.
+  mode = '403';
+  const denied = await providers.refreshCatalog(new AbortController().signal, {
+    provider: 'github-personal',
+    account: 'alice',
+  });
+  assert.equal(denied.ok, false);
+  assert.equal(denied.results[0].stale, false);
+  await assert.rejects(
+    providers.models('github-personal', new AbortController().signal, 'alice'),
+    { code: 'COPILOT_FEATURE_NOT_AUTHORIZED' },
+  );
+});

@@ -1,5 +1,5 @@
 import { createServer } from 'node:http';
-import { timingSafeEqual, randomUUID } from 'node:crypto';
+import { timingSafeEqual, randomUUID, createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { ProxyError } from './state.mjs';
 import { limitedJson } from './providers.mjs';
@@ -313,6 +313,8 @@ export async function startGateway({
         if (provider) assertProviderSupported(provider);
         const owners = provider ? [provider] : knownProviders.filter(providerSupported);
         const discoveryErrors = [];
+        const versionParts = [`v:${providers.catalogVersion?.() ?? 0}`];
+        let scopedCatalogMeta = null;
         const ownerLists = await Promise.all(owners.map(async owner => {
           if (!provider && (typeof providers.providerAccountList === 'function'
             || (owner === 'github' && typeof providers.githubAccountList === 'function'))) {
@@ -335,6 +337,7 @@ export async function startGateway({
             }
             const usableAccounts = accountState.accounts.filter(account =>
               account.state === undefined || account.state === 'success');
+            versionParts.push(`${owner}:${accountState.defaultAccount || ''}:${usableAccounts.map(a => a.login || a.id).sort().join(',')}`);
             if (!usableAccounts.length) return [];
             const accountGroups = await Promise.all(usableAccounts.map(async account => {
               const metadata = {};
@@ -355,6 +358,17 @@ export async function startGateway({
                   return [];
                 }
                 throw error;
+              }
+              if (metadata.catalogStale) {
+                discoveryErrors.push({
+                  provider: owner,
+                  providerAccount: accountName,
+                  code: metadata.catalogError || 'CATALOG_STALE',
+                  status: metadata.catalogErrorStatus || 503,
+                  stale: true,
+                  lastSuccessAt: metadata.lastSuccessAt || null,
+                  lastAttemptAt: metadata.lastAttemptAt || null,
+                });
               }
               const group = `${owner}/${accountName}`;
               const groupLabel = `${accountState.shortName
@@ -413,6 +427,38 @@ export async function startGateway({
             }
             throw error;
           }
+          versionParts.push(`${owner}:${metadata.providerAccount || requestedAccount || ''}`);
+          if (metadata.catalogStale) {
+            if (!provider) {
+              discoveryErrors.push({
+                provider: owner,
+                providerAccount: metadata.providerAccount || requestedAccount || null,
+                code: metadata.catalogError || 'CATALOG_STALE',
+                status: metadata.catalogErrorStatus || 503,
+                stale: true,
+                lastSuccessAt: metadata.lastSuccessAt || null,
+                lastAttemptAt: metadata.lastAttemptAt || null,
+              });
+            } else {
+              scopedCatalogMeta = {
+                stale: true,
+                source: metadata.catalogSource || 'stale-cache',
+                last_success_at: metadata.lastSuccessAt || null,
+                last_attempt_at: metadata.lastAttemptAt || null,
+                refresh_error: {
+                  code: metadata.catalogError || 'CATALOG_STALE',
+                  status: metadata.catalogErrorStatus || 503,
+                },
+              };
+            }
+          } else if (provider) {
+            scopedCatalogMeta = {
+              stale: false,
+              source: metadata.catalogSource || 'live',
+              last_success_at: metadata.lastSuccessAt || null,
+              last_attempt_at: metadata.lastAttemptAt || null,
+            };
+          }
           if (metadata.providerAccount) {
             providerAccount = metadata.providerAccount;
             if (providerKind(owner) === 'github') githubAccount = metadata.providerAccount;
@@ -454,6 +500,10 @@ export async function startGateway({
           phase = 'complete';
           return;
         }
+        const snapshotVersion = createHash('sha256')
+          .update(`${versionParts.sort().join('|')}|${all.map(item => item.id).join(',')}`)
+          .digest('hex')
+          .slice(0, 16);
         const cursor = query.get('after_id') ?? query.get('before_id');
         if (cursor !== null) {
           const index = all.findIndex(model => model.id === cursor);
@@ -462,12 +512,23 @@ export async function startGateway({
         }
         modelCount = all.length;
         const data = all.slice(0, limit);
+        const hasStale = Boolean(scopedCatalogMeta?.stale || discoveryErrors.some(item => item.stale));
         reply(res, 200, {
           object: 'list',
           data,
           has_more: all.length > limit,
           first_id: data[0]?.id ?? null,
           last_id: data.at(-1)?.id ?? null,
+          snapshot_version: snapshotVersion,
+          stale: hasStale,
+          ...(scopedCatalogMeta ? {
+            source: scopedCatalogMeta.source,
+            last_success_at: scopedCatalogMeta.last_success_at,
+            last_attempt_at: scopedCatalogMeta.last_attempt_at,
+            ...(scopedCatalogMeta.refresh_error ? { refresh_error: scopedCatalogMeta.refresh_error } : {}),
+          } : {
+            source: hasStale ? 'stale-cache' : 'cache',
+          }),
           ...(discoveryErrors.length ? {
             partial: true,
             errors: discoveryErrors,

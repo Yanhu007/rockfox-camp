@@ -142,3 +142,58 @@ test('model trends preserve overall totals and separate unknown cache usage from
   assert.equal(result.modelTrend.timeline.at(-1).cacheHitRate, 20);
   assert.equal(result.modelTrend.timeline.at(-2).cacheHitRate, null);
 });
+
+test('per-model usage counts failed and usage-less requests accurately without faking 100% coverage or zero tokens', () => {
+  const now = Date.parse('2026-12-18T07:00:00Z');
+  const records = [
+    {
+      timestamp: '2026-12-18T06:50:00Z', action: 'responses', provider: 'github-personal',
+      providerAccount: 'alice', model: 'gpt-mixed', outcome: 'failure', durationMs: 120,
+    },
+    {
+      timestamp: '2026-12-18T06:52:00Z', action: 'responses', provider: 'github-personal',
+      providerAccount: 'alice', model: 'gpt-mixed', outcome: 'success', durationMs: 400,
+    },
+    {
+      timestamp: '2026-12-18T06:55:00Z', action: 'responses', provider: 'github-personal',
+      providerAccount: 'alice', model: 'gpt-mixed', outcome: 'success', durationMs: 600,
+      usage: { inputTokens: 100, outputTokens: 50, totalTokens: 150 },
+    },
+    {
+      timestamp: '2026-12-18T06:56:00Z', action: 'chat', provider: 'github-personal',
+      providerAccount: 'alice', model: 'gpt-no-usage', outcome: 'success', durationMs: 250,
+    },
+    {
+      timestamp: '2026-12-18T06:57:00Z', action: 'chat', provider: 'github-personal',
+      outcome: 'failure', durationMs: 50,
+    },
+  ];
+  const summary = summarizeInferenceUsage(records, '1h', now);
+  assert.equal(summary.totalRequests, 5);
+  assert.equal(summary.successfulRequests, 3);
+  assert.equal(summary.failedRequests, 2);
+  assert.equal(summary.unattributedRequests, 1);
+
+  const mixed = summary.byModel.find(item => item.model === 'gpt-mixed');
+  assert.equal(mixed.requests, 3);
+  assert.equal(mixed.successfulRequests, 2);
+  assert.equal(mixed.failedRequests, 1);
+  assert.equal(mixed.measuredRequests, 1);
+  assert.equal(mixed.unknownUsageRequests, 1);
+  assert.equal(mixed.coveragePercent, 50);
+  assert.equal(mixed.averageLatencyMs, 500);
+  assert.equal(mixed.totalTokens, 150);
+
+  const noUsage = summary.byModel.find(item => item.model === 'gpt-no-usage');
+  assert.equal(noUsage.requests, 1);
+  assert.equal(noUsage.successfulRequests, 1);
+  assert.equal(noUsage.measuredRequests, 0);
+  assert.equal(noUsage.coveragePercent, 0);
+  assert.equal(noUsage.totalTokens, null);
+  assert.equal(noUsage.inputTokens, null);
+  assert.equal(noUsage.outputTokens, null);
+  assert.equal(noUsage.averageLatencyMs, 250);
+
+  const totalTimelineRequests = summary.timeline.reduce((sum, bucket) => sum + bucket.requests, 0);
+  assert.equal(totalTimelineRequests, 5);
+});

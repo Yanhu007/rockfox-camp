@@ -335,6 +335,281 @@ function buildVSCodeModelEntries(models, templateUrl, target, existingModels) {
     });
 }
 
+export async function fetchCompleteCatalog({
+  url,
+  key,
+  provider,
+  account = null,
+  fetchImpl = globalThis.fetch,
+  limit = 1000,
+  maxPages = 20,
+  timeoutMs = 30_000,
+  includeOthers = false,
+  source = 'admin',
+  signal = null,
+}) {
+  const basePath = provider === 'unified'
+    ? '/v1/models'
+    : account
+      ? provider === 'github'
+        ? `/github/accounts/${encodeURIComponent(account)}/v1/models`
+        : `/providers/${provider}/accounts/${encodeURIComponent(account)}/v1/models`
+      : ['github', 'm365'].includes(provider)
+        ? `/${provider}/v1/models`
+        : `/providers/${provider}/v1/models`;
+  const effectiveLimit = Math.min(1000, Math.max(1, Math.floor(Number(limit) || 1000)));
+  const deadlineSignal = signal
+    ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)])
+    : AbortSignal.timeout(timeoutMs);
+  const seenCursors = new Set();
+  const seenIds = new Set();
+  const models = [];
+  let afterId = null;
+  let pages = 0;
+  let snapshotVersion = null;
+  let firstMeta = null;
+
+  while (true) {
+    pages++;
+    if (pages > maxPages) {
+      return {
+        ok: false,
+        complete: false,
+        partial: false,
+        stale: false,
+        hasMore: true,
+        pages: pages - 1,
+        reason: 'pagination_budget_exceeded',
+        snapshotVersion,
+        errors: [],
+        models: [],
+      };
+    }
+    const query = new URLSearchParams({ limit: String(effectiveLimit) });
+    if (includeOthers) query.set('include_others', 'true');
+    if (afterId) query.set('after_id', afterId);
+    let response;
+    try {
+      response = await fetchImpl(`${url}${basePath}?${query}`, {
+        headers: {
+          Authorization: `Bearer ${key}`,
+          ...(source ? { 'X-Rockfox-Source': source } : {}),
+          ...(account
+            ? {
+              'X-Rockfox-Provider-Account': account,
+              ...(provider === 'github' ? { 'X-Rockfox-GitHub-Account': account } : {}),
+            }
+            : {}),
+        },
+        redirect: 'error',
+        signal: deadlineSignal,
+      });
+    } catch {
+      return {
+        ok: false,
+        complete: false,
+        partial: false,
+        stale: false,
+        hasMore: false,
+        pages,
+        reason: deadlineSignal.aborted ? 'catalog_timeout' : 'catalog_network_error',
+        snapshotVersion,
+        errors: [],
+        models: [],
+      };
+    }
+    const requestId = response.headers?.get?.('x-request-id') || null;
+    if (!response.ok) {
+      let code = `GATEWAY_HTTP_${response.status}`;
+      try {
+        const body = await response.json();
+        if (typeof body?.error?.code === 'string') code = body.error.code;
+      } catch {}
+      return {
+        ok: false,
+        complete: false,
+        partial: false,
+        stale: false,
+        hasMore: false,
+        pages,
+        status: response.status,
+        code,
+        requestId,
+        reason: 'catalog_http_error',
+        snapshotVersion,
+        errors: [{ provider, providerAccount: account, code, status: response.status }],
+        models: [],
+      };
+    }
+    let payload;
+    try {
+      payload = await response.json();
+    } catch {
+      return {
+        ok: false,
+        complete: false,
+        partial: false,
+        stale: false,
+        hasMore: false,
+        pages,
+        requestId,
+        reason: 'invalid_catalog_payload',
+        snapshotVersion,
+        errors: [],
+        models: [],
+      };
+    }
+    if (!Array.isArray(payload?.data)) {
+      return {
+        ok: false,
+        complete: false,
+        partial: false,
+        stale: false,
+        hasMore: false,
+        pages,
+        requestId,
+        reason: 'invalid_catalog_payload',
+        snapshotVersion,
+        errors: [],
+        models: [],
+      };
+    }
+    const pageVersion = typeof payload.snapshot_version === 'string' ? payload.snapshot_version : null;
+    if (pages === 1) {
+      snapshotVersion = pageVersion;
+      firstMeta = {
+        requestId,
+        source: payload.source || null,
+        lastSuccessAt: payload.last_success_at || null,
+        lastAttemptAt: payload.last_attempt_at || null,
+        refreshError: payload.refresh_error || null,
+      };
+    } else if (snapshotVersion && pageVersion && pageVersion !== snapshotVersion) {
+      return {
+        ok: false,
+        complete: false,
+        partial: false,
+        stale: false,
+        hasMore: Boolean(payload.has_more),
+        pages,
+        requestId,
+        reason: 'snapshot_changed',
+        snapshotVersion,
+        errors: [],
+        models: [],
+      };
+    }
+
+    const errors = Array.isArray(payload.errors) ? payload.errors : [];
+    const partial = Boolean(payload.partial || errors.length > 0);
+    const stale = Boolean(payload.stale || errors.some(item => item?.stale));
+    if (partial || stale) {
+      return {
+        ok: true,
+        complete: false,
+        partial,
+        stale,
+        hasMore: Boolean(payload.has_more),
+        pages,
+        requestId: firstMeta?.requestId || requestId,
+        reason: stale ? 'stale_catalog' : 'partial_catalog',
+        snapshotVersion,
+        source: firstMeta?.source || payload.source || (stale ? 'stale-cache' : 'cache'),
+        lastSuccessAt: firstMeta?.lastSuccessAt || payload.last_success_at || null,
+        lastAttemptAt: firstMeta?.lastAttemptAt || payload.last_attempt_at || null,
+        refreshError: firstMeta?.refreshError || payload.refresh_error || null,
+        errors,
+        models: payload.data,
+      };
+    }
+
+    for (const item of payload.data) {
+      if (typeof item?.id !== 'string' || !item.id) continue;
+      if (seenIds.has(item.id)) {
+        return {
+          ok: false,
+          complete: false,
+          partial: false,
+          stale: false,
+          hasMore: Boolean(payload.has_more),
+          pages,
+          requestId,
+          reason: 'duplicate_model_id',
+          snapshotVersion,
+          errors: [],
+          models: [],
+        };
+      }
+      seenIds.add(item.id);
+      models.push(item);
+    }
+
+    if (!payload.has_more) {
+      return {
+        ok: true,
+        complete: true,
+        partial: false,
+        stale: false,
+        hasMore: false,
+        pages,
+        requestId: firstMeta?.requestId || requestId,
+        reason: null,
+        snapshotVersion,
+        source: firstMeta?.source || payload.source || 'cache',
+        lastSuccessAt: firstMeta?.lastSuccessAt || payload.last_success_at || null,
+        lastAttemptAt: firstMeta?.lastAttemptAt || payload.last_attempt_at || null,
+        refreshError: null,
+        errors: [],
+        models,
+      };
+    }
+
+    const nextCursor = typeof payload.last_id === 'string' ? payload.last_id : '';
+    if (!nextCursor || !payload.data.length || seenCursors.has(nextCursor)) {
+      return {
+        ok: false,
+        complete: false,
+        partial: false,
+        stale: false,
+        hasMore: true,
+        pages,
+        requestId,
+        reason: 'invalid_cursor',
+        snapshotVersion,
+        errors: [],
+        models: [],
+      };
+    }
+    seenCursors.add(nextCursor);
+    afterId = nextCursor;
+  }
+}
+
+export function normalizeCatalogForSync(raw) {
+  if (Array.isArray(raw)) {
+    return { complete: true, models: raw, reason: null, errors: [] };
+  }
+  if (!raw || typeof raw !== 'object') {
+    return { complete: false, models: [], reason: 'catalog_error', errors: [] };
+  }
+  const errors = Array.isArray(raw.errors) ? raw.errors : [];
+  const list = Array.isArray(raw.models) ? raw.models : Array.isArray(raw.data) ? raw.data : null;
+  const hasMore = Boolean(raw.hasMore || raw.has_more);
+  const partial = Boolean(raw.partial || errors.length > 0);
+  const stale = Boolean(raw.stale);
+  const ok = raw.ok !== false;
+  const complete = raw.complete !== false;
+  if (!ok || !complete || partial || stale || hasMore || !list) {
+    const reason = raw.reason
+      || (stale ? 'stale_catalog'
+        : partial ? 'partial_catalog'
+          : hasMore ? 'incomplete_pagination'
+            : 'catalog_error');
+    return { complete: false, models: [], reason, errors };
+  }
+  return { complete: true, models: list, reason: null, errors: [] };
+}
+
 async function syncCodexCatalog({ url, home, changedKeys, getCatalog }) {
   const codexDir = join(home, '.codex');
   const configPath = join(codexDir, 'config.toml');
@@ -361,24 +636,36 @@ async function syncCodexCatalog({ url, home, changedKeys, getCatalog }) {
   if (!targetAffected(target, changedKeys)) {
     return { client: 'codex', updated: false, reason: 'unaffected' };
   }
-  const models = await getCatalog(target.provider, target.account);
-  if (!Array.isArray(models) || !models.length) {
-    return { client: 'codex', updated: false, reason: 'empty_catalog' };
+  const targetLabel = target.account ? `${target.provider}/${target.account}` : target.provider;
+  const catalog = normalizeCatalogForSync(await getCatalog(target.provider, target.account));
+  if (!catalog.complete) {
+    return {
+      client: 'codex',
+      updated: false,
+      skipped: true,
+      reason: catalog.reason,
+      target: targetLabel,
+    };
   }
-  const built = buildCodexModelCatalog(models, target.provider);
-  if (!built.models.length) return { client: 'codex', updated: false, reason: 'no_responses_models' };
+  if (!catalog.models.length) {
+    return { client: 'codex', updated: false, skipped: true, reason: 'empty_catalog', target: targetLabel };
+  }
+  const built = buildCodexModelCatalog(catalog.models, target.provider);
+  if (!built.models.length) {
+    return { client: 'codex', updated: false, skipped: true, reason: 'no_responses_models', target: targetLabel };
+  }
   const serialized = `${JSON.stringify(built, null, 2)}\n`;
   let current = '';
   try { current = await readFile(catalogPath, 'utf8'); } catch {}
   if (current === serialized) {
-    return { client: 'codex', updated: false, reason: 'unchanged', modelCount: built.models.length };
+    return { client: 'codex', updated: false, reason: 'unchanged', target: targetLabel, modelCount: built.models.length };
   }
   await writePrivate(catalogPath, serialized);
   return {
     client: 'codex',
     updated: true,
     restartRequired: true,
-    target: target.account ? `${target.provider}/${target.account}` : target.provider,
+    target: targetLabel,
     modelCount: built.models.length,
   };
 }
@@ -396,7 +683,16 @@ async function syncVSCodeCatalog({ url, home, platform, env, changedKeys, getCat
   if (!Array.isArray(groups)) return { client: 'vscode', updated: false, reason: 'invalid_json' };
   let groupsUpdated = 0;
   let totalModels = 0;
+  const skippedTargets = [];
   const nextGroups = [];
+  const catalogCache = new Map();
+  const loadCatalog = async target => {
+    const key = `${target.provider}:${target.account || ''}`;
+    if (!catalogCache.has(key)) {
+      catalogCache.set(key, normalizeCatalogForSync(await getCatalog(target.provider, target.account)));
+    }
+    return catalogCache.get(key);
+  };
   for (const group of groups) {
     if (group?.vendor !== 'customendpoint' || !Array.isArray(group.models) || !group.models.length) {
       nextGroups.push(group);
@@ -412,13 +708,21 @@ async function syncVSCodeCatalog({ url, home, platform, env, changedKeys, getCat
       nextGroups.push(group);
       continue;
     }
-    const models = await getCatalog(target.provider, target.account);
-    if (!Array.isArray(models) || !models.length) {
+    const targetLabel = target.account ? `${target.provider}/${target.account}` : target.provider;
+    const catalog = await loadCatalog(target);
+    if (!catalog.complete) {
+      skippedTargets.push({ target: targetLabel, reason: catalog.reason });
       nextGroups.push(group);
       continue;
     }
-    const updatedModels = buildVSCodeModelEntries(models, urls[0], target, group.models);
+    if (!catalog.models.length) {
+      skippedTargets.push({ target: targetLabel, reason: 'empty_catalog' });
+      nextGroups.push(group);
+      continue;
+    }
+    const updatedModels = buildVSCodeModelEntries(catalog.models, urls[0], target, group.models);
     if (!updatedModels.length) {
+      skippedTargets.push({ target: targetLabel, reason: 'no_compatible_models' });
       nextGroups.push(group);
       continue;
     }
@@ -429,6 +733,15 @@ async function syncVSCodeCatalog({ url, home, platform, env, changedKeys, getCat
     } else {
       nextGroups.push(group);
     }
+  }
+  if (skippedTargets.length) {
+    return {
+      client: 'vscode',
+      updated: false,
+      skipped: true,
+      reason: skippedTargets[0].reason,
+      skippedTargets,
+    };
   }
   if (!groupsUpdated) return { client: 'vscode', updated: false, reason: 'unchanged' };
   const saved = await backup(vscodePath);

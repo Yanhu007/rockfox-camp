@@ -46,7 +46,9 @@
 }
 
 .connection-status[data-status="策略受限"],
-.connection-status[data-status="需要重新认证"] {
+.connection-status[data-status="需要重新认证"],
+.connection-status[data-status="请求受限"],
+.connection-status[data-status="目录陈旧"] {
   color: #864811;
   background: var(--amber-soft);
 }

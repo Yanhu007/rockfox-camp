@@ -154,13 +154,20 @@ function cacheRate(rows) {
   let hits = 0;
   let inputs = 0;
   for (const { action, usage } of rows) {
-    if (number(usage.cachedTokens) === undefined || number(usage.inputTokens) === undefined) continue;
+    if (!usage || number(usage.cachedTokens) === undefined || number(usage.inputTokens) === undefined) continue;
     hits += usage.cachedTokens;
     inputs += usage.inputTokens;
     // Native Messages reports uncached input separately from cache reads and writes.
     if (action === 'messages') inputs += usage.cachedTokens + (number(usage.cacheWriteTokens) || 0);
   }
   return roundedRate(hits, inputs);
+}
+
+function recordTotalTokens(record) {
+  const usage = record?.usage;
+  if (!usage || typeof usage !== 'object') return 0;
+  return number(usage.totalTokens)
+    ?? ((number(usage.inputTokens) || 0) + (number(usage.outputTokens) || 0));
 }
 
 function timeline(records, range, now) {
@@ -175,15 +182,18 @@ function timeline(records, range, now) {
       const timestamp = Date.parse(record.timestamp);
       return timestamp >= start && (timestamp < start + bucketMs || (index === bucketCount - 1 && timestamp === now));
     });
+    const successfulRows = rows.filter(record => record.outcome === 'success');
+    const measuredRows = successfulRows.filter(record => record.usage && typeof record.usage === 'object');
     return {
       timestamp: new Date(start).toISOString(),
       requests: rows.length,
-      successfulRequests: rows.filter(record => record.outcome === 'success').length,
-      cacheHitRate: cacheRate(rows),
-      totalTokens: rows.reduce((sum, { usage }) => sum + (usage.totalTokens
-        ?? ((usage.inputTokens || 0) + (usage.outputTokens || 0))), 0),
-      inputTokens: safeSum(rows, 'inputTokens'),
-      outputTokens: safeSum(rows, 'outputTokens'),
+      successfulRequests: successfulRows.length,
+      failedRequests: rows.length - successfulRows.length,
+      measuredRequests: measuredRows.length,
+      cacheHitRate: cacheRate(measuredRows),
+      totalTokens: measuredRows.reduce((sum, record) => sum + recordTotalTokens(record), 0),
+      inputTokens: safeSum(measuredRows, 'inputTokens'),
+      outputTokens: safeSum(measuredRows, 'outputTokens'),
     };
   });
 }
@@ -198,33 +208,60 @@ export function summarizeInferenceUsage(records, range = '24h', now = Date.now()
     && Date.parse(record.timestamp) >= cutoff && Date.parse(record.timestamp) <= now);
   const successful = all.filter(record => record.outcome === 'success');
   const measured = successful.filter(record => record.usage && typeof record.usage === 'object');
-  const trend = trendModel ? measured.filter(record => record.model === trendModel) : measured;
+  const trendAll = trendModel ? all.filter(record => record.model === trendModel) : all;
+  const trendMeasured = trendModel ? measured.filter(record => record.model === trendModel) : measured;
   const inputTokens = measured.length ? safeSum(measured, 'inputTokens') : null;
   const outputTokens = measured.length ? safeSum(measured, 'outputTokens') : null;
   const cachedTokens = measured.length ? safeSum(measured, 'cachedTokens') : null;
   const cacheWriteTokens = measured.length ? safeSum(measured, 'cacheWriteTokens') : null;
   const reasoningTokens = measured.length ? safeSum(measured, 'reasoningTokens') : null;
   const totalTokens = measured.length
-    ? measured.some(record => record.usage.totalTokens !== undefined)
-      ? safeSum(measured, 'totalTokens')
-      : (inputTokens || 0) + (outputTokens || 0)
+    ? measured.reduce((sum, record) => sum + recordTotalTokens(record), 0)
     : null;
   const durations = successful.map(record => record.durationMs).filter(Number.isFinite);
   const firstTokens = successful.map(record => record.firstTokenMs).filter(Number.isFinite);
   const outputRates = measured.map(outputTokenRate).filter(Number.isFinite);
   const models = new Map();
   const protocols = new Map();
-  for (const record of measured) {
-    if (!record.model) continue;
-    const account = record.providerAccount || record.githubAccount || 'default';
-    const modelKey = `${record.provider || 'unknown'}/${account}/${record.model || 'unknown'}`;
+  let unattributedRequests = 0;
+
+  for (const record of all) {
+    const isSuccess = record.outcome === 'success';
+    const hasUsage = isSuccess && Boolean(record.usage && typeof record.usage === 'object');
+    const tokens = hasUsage ? recordTotalTokens(record) : 0;
+
+    const protocol = protocols.get(record.action) || {
+      protocol: record.action,
+      requests: 0,
+      successfulRequests: 0,
+      failedRequests: 0,
+      measuredRequests: 0,
+      tokens: 0,
+    };
+    protocol.requests++;
+    if (isSuccess) protocol.successfulRequests++;
+    else protocol.failedRequests++;
+    if (hasUsage) {
+      protocol.measuredRequests++;
+      protocol.tokens += tokens;
+    }
+    protocols.set(record.action, protocol);
+
+    if (!record.model) {
+      unattributedRequests++;
+      continue;
+    }
+    const account = record.providerAccount || record.githubAccount || null;
+    const modelKey = `${record.provider || 'unattributed'}/${account || 'unattributed'}/${record.model}`;
     const model = models.get(modelKey) || {
       provider: record.provider || null,
-      providerAccount: record.providerAccount || record.githubAccount || null,
+      providerAccount: account,
       githubAccount: record.githubAccount || null,
-      model: record.model || 'unknown',
+      model: record.model,
       samples: [],
       requests: 0,
+      successfulRequests: 0,
+      failedRequests: 0,
       measuredRequests: 0,
       inputTokens: 0,
       outputTokens: 0,
@@ -236,40 +273,45 @@ export function summarizeInferenceUsage(records, range = '24h', now = Date.now()
       outputRates: [],
     };
     model.requests++;
-    model.samples.push(record);
-    model.measuredRequests++;
-    model.inputTokens += number(record.usage.inputTokens) || 0;
-    model.outputTokens += number(record.usage.outputTokens) || 0;
-    model.cachedTokens += number(record.usage.cachedTokens) || 0;
-    model.cacheWriteTokens += number(record.usage.cacheWriteTokens) || 0;
-    model.reasoningTokens += number(record.usage.reasoningTokens) || 0;
-    model.totalTokens += number(record.usage.totalTokens)
-      || (number(record.usage.inputTokens) || 0) + (number(record.usage.outputTokens) || 0);
-    if (Number.isFinite(record.durationMs)) model.durations.push(record.durationMs);
-    const rate = outputTokenRate(record);
-    if (rate !== null) model.outputRates.push(rate);
+    if (isSuccess) {
+      model.successfulRequests++;
+      if (Number.isFinite(record.durationMs)) model.durations.push(record.durationMs);
+    } else {
+      model.failedRequests++;
+    }
+    if (hasUsage) {
+      model.samples.push(record);
+      model.measuredRequests++;
+      model.inputTokens += number(record.usage.inputTokens) || 0;
+      model.outputTokens += number(record.usage.outputTokens) || 0;
+      model.cachedTokens += number(record.usage.cachedTokens) || 0;
+      model.cacheWriteTokens += number(record.usage.cacheWriteTokens) || 0;
+      model.reasoningTokens += number(record.usage.reasoningTokens) || 0;
+      model.totalTokens += tokens;
+      const rate = outputTokenRate(record);
+      if (rate !== null) model.outputRates.push(rate);
+    }
     models.set(modelKey, model);
-
-    const protocol = protocols.get(record.action) || { protocol: record.action, requests: 0, tokens: 0 };
-    protocol.requests++;
-    protocol.tokens += number(record.usage.totalTokens)
-      || (number(record.usage.inputTokens) || 0) + (number(record.usage.outputTokens) || 0);
-    protocols.set(record.action, protocol);
   }
+
   const byModel = [...models.values()].map(model => ({
     provider: model.provider,
     providerAccount: model.providerAccount,
     githubAccount: model.githubAccount,
     model: model.model,
     requests: model.requests,
+    successfulRequests: model.successfulRequests,
+    failedRequests: model.failedRequests,
     measuredRequests: model.measuredRequests,
-    inputTokens: model.inputTokens,
-    outputTokens: model.outputTokens,
-    cachedTokens: model.cachedTokens,
+    unknownUsageRequests: model.successfulRequests - model.measuredRequests,
+    coveragePercent: roundedRate(model.measuredRequests, model.successfulRequests),
+    inputTokens: model.measuredRequests ? model.inputTokens : null,
+    outputTokens: model.measuredRequests ? model.outputTokens : null,
+    cachedTokens: model.measuredRequests ? model.cachedTokens : null,
     cacheHitRate: cacheRate(model.samples),
-    cacheWriteTokens: model.cacheWriteTokens,
-    reasoningTokens: model.reasoningTokens,
-    totalTokens: model.totalTokens,
+    cacheWriteTokens: model.measuredRequests ? model.cacheWriteTokens : null,
+    reasoningTokens: model.measuredRequests ? model.reasoningTokens : null,
+    totalTokens: model.measuredRequests ? model.totalTokens : null,
     averageLatencyMs: model.durations.length
       ? Math.round(model.durations.reduce((sum, duration) => sum + duration, 0) / model.durations.length)
       : null,
@@ -279,7 +321,7 @@ export function summarizeInferenceUsage(records, range = '24h', now = Date.now()
         model.outputRates.reduce((sum, rate) => sum + rate, 0) / model.outputRates.length * 10,
       ) / 10
       : null,
-  })).sort((left, right) => right.totalTokens - left.totalTokens || right.requests - left.requests);
+  })).sort((left, right) => (right.totalTokens ?? -1) - (left.totalTokens ?? -1) || right.requests - left.requests);
 
   return {
     range,
@@ -290,6 +332,7 @@ export function summarizeInferenceUsage(records, range = '24h', now = Date.now()
     failedRequests: all.length - successful.length,
     measuredRequests: measured.length,
     unknownUsageRequests: successful.length - measured.length,
+    unattributedRequests,
     coveragePercent: roundedRate(measured.length, successful.length),
     clientRequests: all.filter(record => record.requestSource === 'client').length,
     adminRequests: all.filter(record => record.requestSource === 'admin').length,
@@ -309,10 +352,13 @@ export function summarizeInferenceUsage(records, range = '24h', now = Date.now()
       ? Math.round(outputRates.reduce((sum, rate) => sum + rate, 0) / outputRates.length * 10) / 10
       : null,
     byModel,
-    byProtocol: [...protocols.values()].sort((left, right) => right.tokens - left.tokens),
-    timeline: timeline(measured, range, now),
+    byProtocol: [...protocols.values()].sort((left, right) => right.tokens - left.tokens || right.requests - left.requests),
+    timeline: timeline(all, range, now),
     ...(trendModel ? { modelTrend: {
-      model: trendModel, range, cacheHitRate: cacheRate(trend), timeline: timeline(trend, range, now),
+      model: trendModel,
+      range,
+      cacheHitRate: cacheRate(trendMeasured),
+      timeline: timeline(trendAll, range, now),
     } } : {}),
   };
 }
