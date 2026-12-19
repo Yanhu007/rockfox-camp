@@ -728,46 +728,94 @@ function renderCurrent() {
 
 function accountSummary() {
   const accounts = availableProviders().flatMap(provider => provider.accounts.map(account => ({
+    provider: provider.id,
+    account: accountValue(account),
     label: `${providerName(provider.id)} / ${account.label || accountValue(account)}`,
     status: accountStatus(account),
+    stale: Boolean(account.catalog?.stale),
+    error: account.catalog?.error || account.inference?.error || account.auth?.error || null,
+    lastSuccessAt: account.catalog?.lastSuccessAt || account.catalog?.checkedAt || null,
     count: account.catalog?.modelCount,
   })));
   const catalogs = accounts.filter(item => Number.isFinite(item.count));
+  const staleAccounts = accounts.filter(item => item.stale);
   return {
     total: accounts.length,
     usable: accounts.filter(item => item.status === '可用').length,
+    connected: accounts.filter(item => ['可用', '已连接'].includes(item.status)).length,
+    staleCount: staleAccounts.length,
     issues: accounts.filter(item => !['可用', '已连接'].includes(item.status)),
     models: catalogs.length ? catalogs.reduce((sum, item) => sum + item.count, 0) : null,
   };
 }
 
 function renderOverview() {
-  const { gateway, recent } = store.snapshot;
+  const { gateway, recent, metrics } = store.snapshot;
   const address = `${gateway.url}/v1`;
   const counts = accountSummary();
   const usage = store.usageByRange['all:default:24h'];
   const activity = recent.filter(record => ['chat', 'messages', 'responses', 'models'].includes(record.action)).slice(0, 5);
+
+  if (!counts.total) {
+    return `${pageHeader(VIEW_META.overview, `网关 ${statusBadge(gateway.status)}`)}
+      <section class="gateway-address">
+        <span>统一 API 地址</span><code>${esc(address)}</code>
+        <button class="button small" data-action="copy-text" data-text="${esc(address)}">${icon('copy')}复制地址</button>
+      </section>
+      <section class="onboarding-card">
+        <h2>开始使用 Rockfox Gateway</h2>
+        <p>本地网关已就绪。完成以下三步即可让 Codex、Claude Desktop 或 VS Code 通过本机路由访问模型。</p>
+        <div class="onboarding-steps">
+          <div class="onboarding-step"><strong>1. 添加供应商账户</strong><span>复用本机 gh 或原生 Broker 凭据，令牌不落盘。</span></div>
+          <div class="onboarding-step"><strong>2. 核对模型并测试推理</strong><span>查看当前账户实时可见模型与真实支持的协议。</span></div>
+          <div class="onboarding-step"><strong>3. 接入客户端</strong><span>预览差异并备份原配置后写入客户端。</span></div>
+        </div>
+        <div class="onboarding-actions">
+          <button class="button" data-view-target="connections">添加账户</button>
+          <button class="button secondary" data-view-target="clients">查看客户端接入</button>
+        </div>
+      </section>`;
+  }
+
+  const clientSuccessValue = metrics?.successRate === null || metrics?.successRate === undefined
+    ? (metrics?.totalRequests ? '样本不足' : '暂无请求')
+    : formatPercent(metrics.successRate, 1);
+  const clientSuccessDetail = metrics
+    ? `近 1 小时 · 仅客户端 ${metrics.totalRequests} 次${metrics.checkCount ? `（不含 ${metrics.checkCount} 次后台测试）` : ''}`
+    : '近 1 小时客户端请求';
+  const latencyValue = metrics?.p95LatencyMs ? formatDuration(metrics.p95LatencyMs) : '—';
+  const latencyDetail = usage
+    ? `近 1 小时客户端 P95 · 24h ${formatTokens(usage.totalTokens)} (${usage.measuredRequests}/${usage.successfulRequests} 有 usage)`
+    : '近 1 小时客户端 P95';
+
   return `${pageHeader(VIEW_META.overview, `网关 ${statusBadge(gateway.status)}`)}
     <section class="gateway-address">
       <span>统一 API 地址</span><code>${esc(address)}</code>
       <button class="button small" data-action="copy-text" data-text="${esc(address)}">${icon('copy')}复制地址</button>
     </section>
-    ${!counts.total ? emptyState('添加第一个账户', '连接供应商后即可查看模型和接入客户端。',
-      '<button class="button" data-view-target="connections">管理账户</button>', true) : ''}
-    <section class="gateway-stats">
-      ${overviewMetric('可用账户', `${counts.usable} / ${counts.total}`, '最近推理成功')}
-      ${overviewMetric('模型实例', counts.models ?? '—', '按账户汇总已读目录')}
-      ${overviewMetric('24 小时请求', usage?.totalRequests ?? '—', usage ? `${usage.clientRequests} 客户端 · ${usage.adminRequests} 控制台` : '全部账户')}
-      ${overviewMetric('24 小时 Token', formatTokens(usage?.totalTokens), usage ? `${usage.measuredRequests} 个请求报告用量` : '全部账户')}
-    </section>
-    ${counts.issues.length ? `<section class="gateway-notices">
-      ${icon('alert')}<div>${counts.issues.map(item => `<div>${esc(item.label)} · ${esc(item.status)}</div>`).join('')}</div>
+    ${counts.issues.length ? `<section class="gateway-notices" role="status">
+      ${icon('alert')}
+      <div class="gateway-notice-list">
+        ${counts.issues.map(item => `<div class="gateway-notice-item">
+          <strong>${esc(item.label)}</strong>
+          <span>${esc(item.status)}</span>
+          ${item.stale && item.lastSuccessAt ? `<small>保留缓存 ${esc(relativeTime(item.lastSuccessAt))}</small>` : ''}
+          ${item.error ? `<small>${esc(ERROR_LABELS[item.error] || item.error)}</small>` : ''}
+          <button class="button small secondary" data-action="refresh-provider" data-provider="${esc(item.provider)}" data-account="${esc(item.account)}">${icon('refresh')}刷新目录</button>
+        </div>`).join('')}
+      </div>
       <button class="panel-link" data-view-target="connections">管理账户 ${icon('arrow')}</button>
     </section>` : ''}
+    <section class="gateway-stats">
+      ${overviewMetric('已连接账户', `${counts.connected} / ${counts.total}`, `${counts.usable} 个最近推理成功${counts.issues.length ? ` · ${counts.issues.length} 项待处理` : ''}`)}
+      ${overviewMetric('模型目录', counts.models ?? '—', counts.staleCount ? `${counts.staleCount} 个账户使用陈旧缓存` : '按已验证账户汇总')}
+      ${overviewMetric('客户端成功率', clientSuccessValue, clientSuccessDetail)}
+      ${overviewMetric('响应延迟 P95', latencyValue, latencyDetail)}
+    </section>
     ${renderOverviewTrend(usage)}
     <section class="panel home-section">
       <header class="panel-header"><h2>最近请求</h2>
-        <button class="panel-link" data-view-target="diagnostics">请求诊断 ${icon('arrow')}</button></header>
+        <button class="panel-link" data-view-target="diagnostics">查看诊断 ${icon('arrow')}</button></header>
       ${activity.length ? requestTable(activity, true) : emptyState('暂无请求', '最近的模型查询与推理请求会显示在这里。', '', true)}
     </section>`;
 }
@@ -890,7 +938,7 @@ function renderProviderAccounts(providers) {
       <header class="panel-header compact"><h2>已添加的账户 · ${rows.length}</h2>
         <div class="github-accounts-actions">
           <button class="button small secondary" data-action="refresh-github-accounts">刷新账户</button>
-          ${rows.length ? `<button class="button small secondary" data-action="refresh-models-all">${icon('refresh')}检查全部目录</button>` : ''}
+          ${rows.length ? `<button class="button small secondary" data-action="refresh-models-all">${icon('refresh')}刷新全部目录</button>` : ''}
         </div>
       </header>
       <div class="github-account-list">${rows.join('') || emptyState('尚未添加账户', '点击「添加账户」，选择供应商并完成登录。', '', true)}</div>
@@ -1122,7 +1170,7 @@ function renderCatalogRow(model) {
     <td class="catalog-protocol">${esc(protocolText)}</td>
     <td><div class="catalog-actions">
       <button class="model-test-button" data-action="copy-text" data-text="${id}" title="复制模型 ID: ${id}" aria-label="复制模型 ID ${id}">${icon('copy')}</button>
-      <button class="model-test-button" data-action="test-model" ${target} ${wires.length ? '' : 'disabled title="Others 类别暂不对外提供"'}>${icon('bolt')}检查</button>
+      <button class="model-test-button" data-action="test-model" ${target} ${wires.length ? '' : 'disabled title="Others 类别暂不对外提供"'}>${icon('bolt')}测试推理</button>
     </div></td>
   </tr>`;
 }
@@ -1331,7 +1379,7 @@ function renderModelDrawer(model, provider, usage) {
   `;
   elements.drawerFooter.innerHTML = `
     <button class="button secondary" data-action="copy-text" data-text="${esc(model.id)}">${icon('copy')}复制模型 ID</button>
-    <button class="button" data-action="test-model" data-provider="${esc(provider)}" data-model="${esc(model.id)}" ${modelWires(model).length ? '' : 'disabled'}>${icon('bolt')}运行检查</button>`;
+    <button class="button" data-action="test-model" data-provider="${esc(provider)}" data-model="${esc(model.id)}" ${modelWires(model).length ? '' : 'disabled'}>${icon('bolt')}测试推理</button>`;
 }
 
 function modelLimit(label, value, suffix = '') {
@@ -1948,7 +1996,11 @@ function closeDrawer() {
   elements.drawerBody.innerHTML = '';
   elements.drawerFooter.innerHTML = '';
   document.body.style.overflow = '';
-  drawerReturnFocus?.focus?.();
+  if (drawerReturnFocus && drawerReturnFocus.isConnected && typeof drawerReturnFocus.focus === 'function') {
+    drawerReturnFocus.focus();
+  } else {
+    elements.page?.focus?.();
+  }
   drawerReturnFocus = null;
 }
 
@@ -2124,7 +2176,7 @@ function renderCodexConfiguration(client, provider) {
     <div class="callout">${icon('shield')}<span>本机网关密钥会写入私有 Codex 配置；网页不会读取或显示完整密钥。</span></div>
     <label class="field" style="margin-top:18px">
       <span class="field-label"><span>确认变更</span></span>
-      <span style="display:flex;gap:8px;align-items:flex-start;color:var(--muted);font-size:10px">
+      <span style="display:flex;gap:8px;align-items:flex-start;color:var(--muted);font-size:12px">
         <input id="configConfirmed" type="checkbox" ${models.length ? '' : 'disabled'} style="width:16px;height:16px">我已确认备份已有配置并应用变更。</span>
     </label>`;
   elements.drawerFooter.innerHTML = `<button class="button secondary" data-action="close-drawer">取消</button>
@@ -2161,7 +2213,7 @@ function renderClaudeConfiguration(client, provider) {
     ${claudeModels.length ? `<div class="callout warning">${icon('alert')}<span>配置完成后将自动重启客户端，请在客户端完成一次真实原生对话验证。</span></div>` : ''}
     <label class="field" style="margin-top:18px">
       <span class="field-label">确认变更</span>
-      <span style="display:flex;gap:8px;align-items:flex-start;color:var(--muted);font-size:10px">
+      <span style="display:flex;gap:8px;align-items:flex-start;color:var(--muted);font-size:12px">
         <input id="configConfirmed" type="checkbox" ${claudeModels.length ? '' : 'disabled'} style="width:16px;height:16px">我已确认创建独立 profile 并备份当前元数据。</span>
     </label>`;
   elements.drawerFooter.innerHTML = `<button class="button secondary" data-action="close-drawer">取消</button>
@@ -2238,7 +2290,7 @@ function openVSCodeGuide(client) {
     body: `<div class="callout warning">${icon('alert')}<span>不要把 Gateway 密钥写成普通 JSON 字符串，也不要伪造 <code>\${input:...}</code> 引用。</span></div>
       <section class="drawer-section" style="margin-top:20px">
         <p class="drawer-section-title">推荐步骤</p>
-        <ol style="margin:0;padding-left:18px;color:var(--muted);font-size:10px;line-height:1.8">
+        <ol style="margin:0;padding-left:18px;color:var(--muted);font-size:12px;line-height:1.8">
           <li>在 VS Code 原生模型配置界面添加 Custom Endpoint。</li>
           <li>让 VS Code 生成 Secret Storage 引用，不复制明文密钥。</li>
           <li>复制统一目录中的完整模型 ID。Responses 模型使用 <code>${esc(client.endpoint)}</code>，Messages 模型使用 <code>${esc(store.snapshot.gateway.url)}/v1/messages</code>，选择对应的 API 类型。</li>
@@ -2623,7 +2675,16 @@ function bindEvents() {
     if (store.view === 'clients') ensureGithubAccounts();
   });
   window.addEventListener('keydown', event => {
-    if (elements.drawerLayer.hidden) return;
+    if (elements.drawerLayer.hidden) {
+      if (event.key === 'Escape') {
+        const openMenu = document.querySelector('details.connection-more[open]');
+        if (openMenu) {
+          openMenu.open = false;
+          openMenu.querySelector('summary')?.focus?.();
+        }
+      }
+      return;
+    }
     if (event.key === 'Escape') {
       closeDrawer();
       return;

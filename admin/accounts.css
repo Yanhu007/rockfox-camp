@@ -91,6 +91,17 @@
   box-shadow: var(--shadow-md);
 }
 
+@media (max-width: 640px) {
+  .connection-row {
+    grid-template-columns: auto minmax(0, 1fr);
+    padding: 12px 14px;
+  }
+  .connection-actions {
+    grid-column: 1 / -1;
+    justify-content: flex-start;
+  }
+}
+
 .connection-more button {
   display: block;
   width: 100%;
