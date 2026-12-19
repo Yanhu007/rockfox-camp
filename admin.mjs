@@ -113,8 +113,8 @@ function failure(res, status, code, message, extra = {}) {
 
 function classifyStatusCode(code, status) {
   const normalized = String(code || '');
+  if (['GATEWAY_BUSY', 'CONCURRENCY_LIMIT_EXCEEDED'].includes(normalized)) return 'local_limit';
   if (status === 429 || /HTTP_429|RATE_LIMIT/i.test(normalized)) return 'rate_limited';
-  if (normalized === 'CONCURRENCY_LIMIT_EXCEEDED') return 'local_limit';
   if (status === 401 || /HTTP_401|LOGIN_REQUIRED|ACCOUNT_UNAVAILABLE|TOKEN_.*401/i.test(normalized)) {
     return 'auth_failed';
   }
@@ -163,7 +163,8 @@ function metricSummary(records, active, maximumConcurrent) {
   const checks = allInference.filter(record => record.requestSource === 'admin');
   const successful = inference.filter(record => record.outcome === 'success').length;
   const successfulChecks = checks.filter(record => record.outcome === 'success').length;
-  const durations = inference.map(record => record.durationMs).filter(Number.isFinite);
+  const durations = inference.filter(record => record.outcome === 'success')
+    .map(record => record.durationMs).filter(Number.isFinite);
   const errorCounts = {};
   for (const record of inference) {
     if (record.code) errorCounts[record.code] = (errorCounts[record.code] || 0) + 1;
@@ -198,6 +199,7 @@ function metricSummary(records, active, maximumConcurrent) {
       ? Math.round(durations.reduce((total, duration) => total + duration, 0) / durations.length)
       : null,
     p95LatencyMs: percentile(durations, 0.95),
+    latencySamples: durations.length,
     outcomeCounts: inference.reduce((result, record) => {
       result[record.outcome] = (result[record.outcome] || 0) + 1;
       return result;
@@ -707,8 +709,8 @@ export function createAdminConsole({
       );
       const catalog = useSnapshot
         ? {
-          checkedAt: snapshot.lastSuccessAt || snapshot.checkedAt || null,
-          lastSuccessAt: snapshot.lastSuccessAt || snapshot.checkedAt || null,
+          checkedAt: snapshot.lastSuccessAt ?? (snapshot.error ? null : snapshot.checkedAt ?? null),
+          lastSuccessAt: snapshot.lastSuccessAt ?? (snapshot.error ? null : snapshot.checkedAt ?? null),
           lastAttemptAt: snapshot.lastAttemptAt || snapshot.checkedAt || null,
           modelCount: snapshot.modelCount ?? null,
           error: snapshot.error || null,
@@ -733,6 +735,9 @@ export function createAdminConsole({
       const lastInference = records.findLast(record => matches(record)
         && ['messages', 'responses', 'chat'].includes(record.action));
       const inference = lastInference && {
+        requestId: lastInference.id || null,
+        requestSource: lastInference.requestSource || null,
+        phase: lastInference.phase || null,
         checkedAt: lastInference.timestamp,
         outcome: lastInference.outcome,
         error: lastInference.code || null,
@@ -795,8 +800,8 @@ export function createAdminConsole({
       status,
       healthState,
       stale: anyStale,
-      checkedAt: check?.lastSuccessAt || check?.checkedAt || null,
-      lastSuccessAt: check?.lastSuccessAt || check?.checkedAt || null,
+      checkedAt: check?.lastSuccessAt ?? null,
+      lastSuccessAt: check?.lastSuccessAt ?? null,
       lastAttemptAt: check?.lastAttemptAt || check?.checkedAt || null,
       modelCount: check?.modelCount ?? null,
       error: check?.error || (id === 'm365' ? inspection.m365AccountError : accounts?.error || null),
@@ -982,7 +987,7 @@ export function createAdminConsole({
       const effectiveError = refreshInfo?.error || catalog.refresh_error?.code || null;
       providerChecks.set(provider, {
         status: 'connected',
-        checkedAt: lastSuccessAt || nowIso,
+        checkedAt: lastSuccessAt,
         lastSuccessAt,
         lastAttemptAt,
         modelCount: catalog.data.length,
@@ -991,14 +996,14 @@ export function createAdminConsole({
         stale: isStale,
       });
       return {
+        ...catalog,
         provider,
         providerAccount: providerAccount || null,
-        checkedAt: lastSuccessAt || nowIso,
+        checkedAt: lastSuccessAt,
         lastSuccessAt,
         lastAttemptAt,
         stale: isStale,
         ...(refreshInfo ? { refresh: refreshInfo } : {}),
-        ...catalog,
       };
     } catch (error) {
       noteProviderFailure(provider, error);
@@ -1055,6 +1060,7 @@ export function createAdminConsole({
     const ok = validateSmokePayload(wire, result);
     if (!ok) {
       const error = new ProxyError('SMOKE_NO_TEXT', 502);
+      error.phase = 'response_validation';
       if (requestId) error.requestId = requestId;
       throw error;
     }

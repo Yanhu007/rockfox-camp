@@ -660,10 +660,8 @@ function renderOverview() {
   const clientSuccessDetail = metrics
     ? `近 1 小时 · 仅客户端 ${metrics.totalRequests} 次${metrics.checkCount ? `（不含 ${metrics.checkCount} 次后台测试）` : ''}`
     : '近 1 小时客户端请求';
-  const latencyValue = metrics?.p95LatencyMs ? formatDuration(metrics.p95LatencyMs) : '—';
-  const latencyDetail = usage
-    ? `近 1 小时客户端 P95 · 24h ${formatTokens(usage.totalTokens)} (${usage.measuredRequests}/${usage.successfulRequests} 有 usage)`
-    : '近 1 小时客户端 P95';
+  const latencyValue = formatDuration(metrics?.p95LatencyMs);
+  const latencyDetail = `近 1 小时 · ${metrics?.latencySamples ?? 0} 次客户端成功耗时`;
 
   return `${pageHeader(VIEW_META.overview, `网关 ${statusBadge(gateway.status)}`)}
     <section class="gateway-address">

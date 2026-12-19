@@ -101,6 +101,19 @@ test('E2: usageHistory deduplicates across restarts/rotations, does not zero-fil
   assert.equal(cleared.totals.requests, 0);
 });
 
+test('health evaluates each account separately and attributes admission limits to the gateway', () => {
+  const now = Date.now();
+  const records = [1, 2, 3].map(i => ({ id: String(i), provider: 'msft-ghe', providerAccount: `user${i}`,
+    action: 'responses', outcome: 'failure', status: 429, timestamp: new Date(now - 4 + i).toISOString() }));
+  assert.equal(analyzeRuntimeHealth({ records, now }).status, 'insufficient_data');
+  const busy = records.map(({ id, timestamp }) => ({ id, timestamp, action: 'unknown', phase: 'admission',
+    code: 'GATEWAY_BUSY', outcome: 'failure', status: 429 }));
+  const result = analyzeRuntimeHealth({ records: busy, now });
+  assert.equal(result.findings[0].category, 'local_limit');
+  assert.equal(result.findings[0].target, 'gateway');
+  assert.equal(result.findings[0].evidence.latestRequestId, '3');
+});
+
 test('E4: healthAnalysis suppresses low-sample noise, explains 429 bursts with evidence, and clears upon recovery', () => {
   const now = Date.parse('2026-12-19T10:00:00Z');
   const rec = (id, minAgo, outcome, status = 200, code = undefined) => ({

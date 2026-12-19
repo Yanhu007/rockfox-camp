@@ -2,6 +2,7 @@ import { readFile, stat } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { ProxyError, writePrivate } from './state.mjs';
+import { addReported, hasMeasuredUsage, recordTotalTokens } from './usage.mjs';
 
 const INFERENCE_ACTIONS = new Set(['chat', 'messages', 'responses']);
 const DEFAULT_RETENTION_DAYS = 90;
@@ -62,18 +63,6 @@ function normalizeStore(raw) {
       : DEFAULT_MAX_BYTES,
     days: raw.days && typeof raw.days === 'object' && !Array.isArray(raw.days) ? raw.days : {},
   };
-}
-
-function numberOrZero(value) {
-  return Number.isFinite(value) && value >= 0 ? value : 0;
-}
-
-function recordTokens(record) {
-  const usage = record?.usage;
-  if (!usage || typeof usage !== 'object') return 0;
-  return Number.isFinite(usage.totalTokens)
-    ? usage.totalTokens
-    : numberOrZero(usage.inputTokens) + numberOrZero(usage.outputTokens);
 }
 
 function pruneDays(store, nowMs) {
@@ -186,10 +175,10 @@ async function ingest(directory, auditRecords, { days = 90, now = Date.now() }) 
           successfulRequests: 0,
           failedRequests: 0,
           measuredRequests: 0,
-          inputTokens: 0,
-          outputTokens: 0,
-          cachedTokens: 0,
-          totalTokens: 0,
+          inputTokens: null,
+          outputTokens: null,
+          cachedTokens: null,
+          totalTokens: null,
         };
         store.days[day] = bucket;
       }
@@ -197,12 +186,12 @@ async function ingest(directory, auditRecords, { days = 90, now = Date.now() }) 
       const isSuccess = record.outcome === 'success';
       if (isSuccess) bucket.successfulRequests++;
       else bucket.failedRequests++;
-      if (isSuccess && record.usage && typeof record.usage === 'object') {
+      if (hasMeasuredUsage(record)) {
         bucket.measuredRequests++;
-        bucket.inputTokens += numberOrZero(record.usage.inputTokens);
-        bucket.outputTokens += numberOrZero(record.usage.outputTokens);
-        bucket.cachedTokens += numberOrZero(record.usage.cachedTokens);
-        bucket.totalTokens += recordTokens(record);
+        bucket.inputTokens = addReported(bucket.inputTokens, record.usage.inputTokens);
+        bucket.outputTokens = addReported(bucket.outputTokens, record.usage.outputTokens);
+        bucket.cachedTokens = addReported(bucket.cachedTokens, record.usage.cachedTokens);
+        bucket.totalTokens = addReported(bucket.totalTokens, recordTotalTokens(record));
       }
       dirty = true;
     }
@@ -251,10 +240,9 @@ export function summarizeUsageHistory(store, requestedDays = 90, storageBytes = 
     acc.failedRequests += day.failedRequests;
     acc.measuredRequests += day.measuredRequests;
     if (day.measuredRequests) {
-      acc.totalTokens += day.totalTokens || 0;
-      acc.inputTokens += day.inputTokens || 0;
-      acc.outputTokens += day.outputTokens || 0;
-      acc.cachedTokens += day.cachedTokens || 0;
+      for (const field of ['totalTokens', 'inputTokens', 'outputTokens', 'cachedTokens']) {
+        acc[field] = addReported(acc[field], day[field]);
+      }
     }
     return acc;
   }, {
@@ -262,10 +250,10 @@ export function summarizeUsageHistory(store, requestedDays = 90, storageBytes = 
     successfulRequests: 0,
     failedRequests: 0,
     measuredRequests: 0,
-    totalTokens: 0,
-    inputTokens: 0,
-    outputTokens: 0,
-    cachedTokens: 0,
+    totalTokens: null,
+    inputTokens: null,
+    outputTokens: null,
+    cachedTokens: null,
   });
   return {
     enabled: store.enabled,

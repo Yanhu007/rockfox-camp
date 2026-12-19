@@ -478,6 +478,23 @@ test('admin GitHub account endpoints list, select, and launch a device login wit
   assert.equal((await cancelled.json()).status, 'cancelled');
 });
 
+test('first catalog failure has no success time and overview P95 excludes failures', async t => {
+  const f = await fixture(t);
+  const timestamp = new Date().toISOString();
+  f.providers.catalogSnapshot = () => ({ 'github:octocat': { checkedAt: timestamp,
+    lastAttemptAt: timestamp, lastSuccessAt: null, error: 'CATALOG_HTTP_503', status: 503 } });
+  await writeFile(join(f.directory, 'gateway.log'), [10, 20, 9000].map((durationMs, i) =>
+    JSON.stringify({ id: String(i), timestamp, requestSource: 'client', action: 'responses',
+      provider: 'github', providerAccount: 'octocat', durationMs, outcome: i === 2 ? 'failure' : 'success' })).join('\n'));
+  const state = await (await f.admin('/admin/api/state')).json();
+  const account = state.providers[0].accounts[0];
+  assert.equal(account.catalog.lastSuccessAt, null);
+  assert.equal(account.inference.requestSource, 'client');
+  assert.equal(account.inference.requestId, '2');
+  assert.equal(state.metrics.p95LatencyMs, 20);
+  assert.equal(state.metrics.latencySamples, 2);
+});
+
 test('admin restores recent persisted terminal outcomes after a process restart', async t => {
   const root = await mkdtemp(join(tmpdir(), 'copilot-admin-history-'));
   const directory = join(root, 'state');

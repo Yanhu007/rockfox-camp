@@ -75,6 +75,22 @@ test('stream capture merges message usage and records only numeric terminal meta
   assert(!JSON.stringify(capture.snapshot()).includes('PRIVATE'));
 });
 
+test('missing, partial and measured zero usage remain distinct in every grouping', () => {
+  const now = Date.now();
+  for (const usage of [undefined, {}, { totalTokens: 0 }, { inputTokens: 9 }]) {
+    const row = { timestamp: new Date(now).toISOString(), action: 'responses', outcome: 'success', model: 'demo', usage };
+    const summary = summarizeInferenceUsage([row], '1h', now, 'demo');
+    const expected = usage?.totalTokens ?? null;
+    assert.equal(summary.byProtocol[0].tokens, expected);
+    for (const group of [summary, summary.byModel[0], summary.timeline.at(-1), summary.modelTrend.timeline.at(-1)]) {
+      assert.equal(group.totalTokens, expected);
+      assert.equal(group.inputTokens, usage?.inputTokens ?? null);
+      assert.equal(group.outputTokens, null);
+      assert.equal(group.measuredRequests, usage && Object.keys(usage).length ? 1 : 0);
+    }
+  }
+});
+
 test('usage summary keeps coverage, cache hits, latency and protocol/model grouping explicit', () => {
   const now = Date.parse('2026-12-18T07:00:00Z');
   const records = [

@@ -1,6 +1,11 @@
 const INFERENCE_ACTIONS = new Set(['chat', 'messages', 'responses']);
 
+function isLocalLimit(record) {
+  return ['GATEWAY_BUSY', 'CONCURRENCY_LIMIT_EXCEEDED'].includes(record.code);
+}
+
 function isRateLimitRecord(record) {
+  if (isLocalLimit(record)) return false;
   return record.status === 429 || /HTTP_429|RATE_LIMIT/i.test(String(record.code || ''));
 }
 
@@ -22,11 +27,11 @@ export function analyzeRuntimeHealth({
 } = {}) {
   const cutoff = now - windowMs;
   const windowMinutes = Math.round(windowMs / 60_000);
-  const recentInference = records.filter(record =>
-    INFERENCE_ACTIONS.has(record.action)
-    && Number.isFinite(Date.parse(record.timestamp))
+  const recent = records.filter(record =>
+    Number.isFinite(Date.parse(record.timestamp))
     && Date.parse(record.timestamp) >= cutoff
     && Date.parse(record.timestamp) <= now);
+  const recentInference = recent.filter(record => INFERENCE_ACTIONS.has(record.action) && !isLocalLimit(record));
   const findings = [];
 
   // 1. Active catalog/auth findings from current provider summaries (immediate, observable state).
@@ -102,12 +107,26 @@ export function analyzeRuntimeHealth({
   const byTarget = new Map();
   for (const record of recentInference) {
     const provider = record.provider || 'unknown';
-    const account = record.providerAccount || record.githubAccount || 'default';
+    const account = record.providerAccount || record.githubAccount || 'unattributed';
     const key = `${provider}/${account}`;
     if (!byTarget.has(key)) byTarget.set(key, []);
     byTarget.get(key).push(record);
   }
 
+  const busy = recent.filter(isLocalLimit);
+  if (busy.length) {
+    const latest = busy.at(-1);
+    const recovered = recentInference.filter(r => r.outcome === 'success'
+      && Date.parse(r.timestamp) > Date.parse(latest.timestamp)).length >= 2;
+    if (busy.length >= minSamples && !recovered) findings.push({
+      id: 'admission:gateway', category: 'local_limit', severity: 'low', target: 'gateway',
+      provider: null, account: null, title: '本机网关准入受限',
+      explanation: `近 ${windowMinutes} 分钟有 ${busy.length} 次本机拒绝，未发送至上游。`,
+      suggestion: '检查本机并发数及网关是否正在停止。',
+      evidence: { sampleCount: busy.length, failedCount: busy.length, lastErrorCode: latest.code,
+        phase: 'admission', latestRequestId: latest.id || null, lastEventAt: latest.timestamp },
+    });
+  }
   for (const [target, list] of byTarget.entries()) {
     list.sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp));
     if (list.length < minSamples) continue;
@@ -124,7 +143,6 @@ export function analyzeRuntimeHealth({
     const rateLimited = failed.filter(isRateLimitRecord).length;
     const authErrors = failed.filter(isAuthRecord).length;
     const policyErrors = failed.filter(isPolicyRecord).length;
-    const localLimits = failed.filter(r => r.code === 'CONCURRENCY_LIMIT_EXCEEDED').length;
     const [provider, account] = target.split('/');
 
     let category = 'upstream_error';
@@ -137,7 +155,7 @@ export function analyzeRuntimeHealth({
       category = 'rate_limited';
       severity = 'medium';
       title = `${target} 触发上游限流 (429)`;
-      explanation = `近 ${windowMinutes} 分钟内出现 ${rateLimited}/${list.length} 次 429 限流，账户本身仍处于已认证状态。`;
+      explanation = `近 ${windowMinutes} 分钟内出现 ${rateLimited}/${list.length} 次上游限流。`;
       suggestion = '降低并发频率、等待额度/限流窗口恢复，或手动选择其他可用账户（系统不会自动切换账户）。';
     } else if (authErrors >= Math.ceil(failed.length / 2)) {
       category = 'auth_failed';
@@ -151,12 +169,6 @@ export function analyzeRuntimeHealth({
       title = `${target} 多次被策略拒绝 (403)`;
       explanation = `近 ${windowMinutes} 分钟内出现 ${policyErrors}/${list.length} 次策略拒绝。`;
       suggestion = '核对所选模型是否受组织策略限制，或在「模型目录」中重新核对可用模型。';
-    } else if (localLimits >= Math.ceil(failed.length / 2)) {
-      category = 'local_limit';
-      severity = 'low';
-      title = `${target} 触达本机并发上限`;
-      explanation = `近 ${windowMinutes} 分钟内有 ${localLimits} 次请求因本机并发限制被拒绝，并非上游故障。`;
-      suggestion = '减少客户端同时发起的并发任务，或检查本机网关并发配置。';
     }
 
     findings.push({
@@ -165,7 +177,7 @@ export function analyzeRuntimeHealth({
       category,
       target,
       provider,
-      account: account === 'default' ? null : account,
+      account: account === 'unattributed' ? null : account,
       title,
       explanation,
       suggestion,
@@ -173,6 +185,10 @@ export function analyzeRuntimeHealth({
         sampleCount: list.length,
         failedCount: failed.length,
         failureRatePercent: Math.round(failureRate * 1000) / 10,
+        model: latestFailed.model || null,
+        protocol: latestFailed.action,
+        phase: latestFailed.phase || null,
+        requestSource: latestFailed.requestSource || null,
         lastErrorCode: latestFailed.code || `HTTP_${latestFailed.status || 'UNKNOWN'}`,
         latestRequestId: latestFailed.id || null,
         lastEventAt: latestFailed.timestamp,
@@ -182,7 +198,7 @@ export function analyzeRuntimeHealth({
 
   const status = findings.length > 0
     ? 'attention'
-    : recentInference.length < minSamples
+    : !byTarget.size || [...byTarget.values()].some(list => list.length < minSamples)
       ? 'insufficient_data'
       : 'healthy';
 
@@ -191,6 +207,7 @@ export function analyzeRuntimeHealth({
     windowMinutes,
     minSamples,
     evaluatedRequests: recentInference.length,
+    localRejections: busy.length,
     findings,
   };
 }

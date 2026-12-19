@@ -128,8 +128,19 @@ function percentile(values, fraction) {
   return sorted[Math.min(sorted.length - 1, Math.ceil(sorted.length * fraction) - 1)];
 }
 
+const tokenFields = ['inputTokens', 'outputTokens', 'totalTokens', 'cachedTokens', 'reasoningTokens', 'cacheWriteTokens'];
+
+export function hasMeasuredUsage(record) {
+  return record.outcome === 'success' && tokenFields.some(field => number(record.usage?.[field]) !== undefined);
+}
+
+export function addReported(total, value) {
+  return number(value) === undefined ? total : (total ?? 0) + value;
+}
+
 function safeSum(items, field) {
-  return items.reduce((total, item) => total + (number(item?.usage?.[field]) || 0), 0);
+  return items.reduce((sum, item) => addReported(sum,
+    field === 'totalTokens' ? recordTotalTokens(item) : item.usage?.[field]), null);
 }
 
 function roundedRate(numerator, denominator) {
@@ -163,11 +174,10 @@ function cacheRate(rows) {
   return roundedRate(hits, inputs);
 }
 
-function recordTotalTokens(record) {
-  const usage = record?.usage;
-  if (!usage || typeof usage !== 'object') return 0;
-  return number(usage.totalTokens)
-    ?? ((number(usage.inputTokens) || 0) + (number(usage.outputTokens) || 0));
+export function recordTotalTokens({ usage }) {
+  const input = number(usage?.inputTokens);
+  const output = number(usage?.outputTokens);
+  return number(usage?.totalTokens) ?? (input !== undefined && output !== undefined ? input + output : null);
 }
 
 function timeline(records, range, now) {
@@ -183,7 +193,7 @@ function timeline(records, range, now) {
       return timestamp >= start && (timestamp < start + bucketMs || (index === bucketCount - 1 && timestamp === now));
     });
     const successfulRows = rows.filter(record => record.outcome === 'success');
-    const measuredRows = successfulRows.filter(record => record.usage && typeof record.usage === 'object');
+    const measuredRows = successfulRows.filter(hasMeasuredUsage);
     return {
       timestamp: new Date(start).toISOString(),
       requests: rows.length,
@@ -191,7 +201,7 @@ function timeline(records, range, now) {
       failedRequests: rows.length - successfulRows.length,
       measuredRequests: measuredRows.length,
       cacheHitRate: cacheRate(measuredRows),
-      totalTokens: measuredRows.reduce((sum, record) => sum + recordTotalTokens(record), 0),
+      totalTokens: safeSum(measuredRows, 'totalTokens'),
       inputTokens: safeSum(measuredRows, 'inputTokens'),
       outputTokens: safeSum(measuredRows, 'outputTokens'),
     };
@@ -207,7 +217,7 @@ export function summarizeInferenceUsage(records, range = '24h', now = Date.now()
     && Number.isFinite(Date.parse(record.timestamp))
     && Date.parse(record.timestamp) >= cutoff && Date.parse(record.timestamp) <= now);
   const successful = all.filter(record => record.outcome === 'success');
-  const measured = successful.filter(record => record.usage && typeof record.usage === 'object');
+  const measured = successful.filter(hasMeasuredUsage);
   const trendAll = trendModel ? all.filter(record => record.model === trendModel) : all;
   const trendMeasured = trendModel ? measured.filter(record => record.model === trendModel) : measured;
   const inputTokens = measured.length ? safeSum(measured, 'inputTokens') : null;
@@ -215,9 +225,7 @@ export function summarizeInferenceUsage(records, range = '24h', now = Date.now()
   const cachedTokens = measured.length ? safeSum(measured, 'cachedTokens') : null;
   const cacheWriteTokens = measured.length ? safeSum(measured, 'cacheWriteTokens') : null;
   const reasoningTokens = measured.length ? safeSum(measured, 'reasoningTokens') : null;
-  const totalTokens = measured.length
-    ? measured.reduce((sum, record) => sum + recordTotalTokens(record), 0)
-    : null;
+  const totalTokens = safeSum(measured, 'totalTokens');
   const durations = successful.map(record => record.durationMs).filter(Number.isFinite);
   const firstTokens = successful.map(record => record.firstTokenMs).filter(Number.isFinite);
   const outputRates = measured.map(outputTokenRate).filter(Number.isFinite);
@@ -227,8 +235,7 @@ export function summarizeInferenceUsage(records, range = '24h', now = Date.now()
 
   for (const record of all) {
     const isSuccess = record.outcome === 'success';
-    const hasUsage = isSuccess && Boolean(record.usage && typeof record.usage === 'object');
-    const tokens = hasUsage ? recordTotalTokens(record) : 0;
+    const hasUsage = hasMeasuredUsage(record);
 
     const protocol = protocols.get(record.action) || {
       protocol: record.action,
@@ -236,14 +243,14 @@ export function summarizeInferenceUsage(records, range = '24h', now = Date.now()
       successfulRequests: 0,
       failedRequests: 0,
       measuredRequests: 0,
-      tokens: 0,
+      tokens: null,
     };
     protocol.requests++;
     if (isSuccess) protocol.successfulRequests++;
     else protocol.failedRequests++;
     if (hasUsage) {
       protocol.measuredRequests++;
-      protocol.tokens += tokens;
+      protocol.tokens = addReported(protocol.tokens, recordTotalTokens(record));
     }
     protocols.set(record.action, protocol);
 
@@ -263,12 +270,6 @@ export function summarizeInferenceUsage(records, range = '24h', now = Date.now()
       successfulRequests: 0,
       failedRequests: 0,
       measuredRequests: 0,
-      inputTokens: 0,
-      outputTokens: 0,
-      cachedTokens: 0,
-      cacheWriteTokens: 0,
-      reasoningTokens: 0,
-      totalTokens: 0,
       durations: [],
       outputRates: [],
     };
@@ -282,12 +283,6 @@ export function summarizeInferenceUsage(records, range = '24h', now = Date.now()
     if (hasUsage) {
       model.samples.push(record);
       model.measuredRequests++;
-      model.inputTokens += number(record.usage.inputTokens) || 0;
-      model.outputTokens += number(record.usage.outputTokens) || 0;
-      model.cachedTokens += number(record.usage.cachedTokens) || 0;
-      model.cacheWriteTokens += number(record.usage.cacheWriteTokens) || 0;
-      model.reasoningTokens += number(record.usage.reasoningTokens) || 0;
-      model.totalTokens += tokens;
       const rate = outputTokenRate(record);
       if (rate !== null) model.outputRates.push(rate);
     }
@@ -305,13 +300,8 @@ export function summarizeInferenceUsage(records, range = '24h', now = Date.now()
     measuredRequests: model.measuredRequests,
     unknownUsageRequests: model.successfulRequests - model.measuredRequests,
     coveragePercent: roundedRate(model.measuredRequests, model.successfulRequests),
-    inputTokens: model.measuredRequests ? model.inputTokens : null,
-    outputTokens: model.measuredRequests ? model.outputTokens : null,
-    cachedTokens: model.measuredRequests ? model.cachedTokens : null,
+    ...Object.fromEntries(tokenFields.map(field => [field, safeSum(model.samples, field)])),
     cacheHitRate: cacheRate(model.samples),
-    cacheWriteTokens: model.measuredRequests ? model.cacheWriteTokens : null,
-    reasoningTokens: model.measuredRequests ? model.reasoningTokens : null,
-    totalTokens: model.measuredRequests ? model.totalTokens : null,
     averageLatencyMs: model.durations.length
       ? Math.round(model.durations.reduce((sum, duration) => sum + duration, 0) / model.durations.length)
       : null,

@@ -104,7 +104,8 @@ export function renderProviderAccountsView({
           <div class="connection-checks">
             <span>${esc(authText)}</span>
             <span title="${esc(catalogTip)}">${esc(catalogText)}</span>
-            <span title="${esc(ERROR_LABELS[inference?.error] || inference?.error || relativeTime(inference?.checkedAt))}">${esc(inferenceText)}</span>
+            <span title="${esc(ERROR_LABELS[inference?.error] || inference?.error || relativeTime(inference?.checkedAt))}">${esc(inferenceText)}${inference ? ` · ${inference.requestSource === 'admin' ? '控制台' : inference.requestSource === 'client' ? '客户端' : '未知来源'}` : ''}</span>
+            ${inference?.requestId ? `<button class="panel-link" data-action="open-diagnostic-by-id" data-request-id="${esc(inference.requestId)}">查看诊断</button>` : ''}
           </div>
         </div>
         <div class="connection-actions">
@@ -150,7 +151,7 @@ export function renderProviderAccountsView({
 
 export function renderHealthAnalysisPanel(health) {
   if (!health) return '';
-  const windowDesc = `观察窗口：近 ${health.windowMinutes} 分钟 · 报警门槛：至少 ${health.minSamples} 次样本（系统不会自动切换账户或发起计费请求）`;
+  const windowDesc = `近 ${health.windowMinutes} 分钟 · 每账户至少 ${health.minSamples} 次推理 · 本机准入拒绝 ${health.localRejections ?? 0} 次`;
   if (!health.findings?.length) {
     const label = health.status === 'insufficient_data'
       ? `近期样本不足（当前 ${health.evaluatedRequests} 次推理），未触发异常告警。`
@@ -165,6 +166,7 @@ export function renderHealthAnalysisPanel(health) {
       <div style="min-width:0;flex:1 1 260px">
         <strong style="font-size:14px">${esc(item.title)}</strong>
         <p style="margin:4px 0;font-size:13px;color:var(--ink)">${esc(item.explanation)}</p>
+        ${item.evidence?.protocol ? `<small>最近失败：${esc([item.evidence.model, item.evidence.protocol, item.evidence.phase, item.evidence.requestSource].filter(Boolean).join(' · '))}</small>` : ''}
         <small style="display:block;color:var(--muted)">建议：${esc(item.suggestion)}</small>
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
