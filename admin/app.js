@@ -1491,7 +1491,8 @@ async function requestLoginFlow(session, method) {
     elements.drawerFooter.innerHTML = '<button class="button secondary" data-action="cancel-github-login">取消登录</button>';
   }
   session.flow = flow;
-  session.timer = setTimeout(() => requestLoginFlow(session, 'GET'), 1500);
+  const pollMs = !broker && !flow.code ? 500 : 1500;
+  session.timer = setTimeout(() => requestLoginFlow(session, 'GET'), pollMs);
 }
 
 function startGithubLogin() {
@@ -2339,12 +2340,25 @@ function bindEvents() {
     }
   });
   elements.page.addEventListener('click', handlePageClick);
-  for (const type of ['click', 'focusin']) {
-    document.addEventListener(type, event => {
-      const menu = elements.page.querySelector('.connection-more[open]');
-      if (menu && !menu.contains(event.target)) menu.open = false;
-    });
-  }
+  let pointerDownInMenu = false;
+  document.addEventListener('pointerdown', event => {
+    const menu = elements.page.querySelector('.connection-more[open]');
+    pointerDownInMenu = Boolean(menu && menu.contains(event.target));
+  }, true);
+  document.addEventListener('pointerup', () => {
+    setTimeout(() => { pointerDownInMenu = false; }, 0);
+  }, true);
+  document.addEventListener('click', event => {
+    const menu = elements.page.querySelector('.connection-more[open]');
+    if (menu && !menu.contains(event.target)) menu.open = false;
+  });
+  document.addEventListener('focusin', event => {
+    // In WebKit/Safari, clicking a <button> inside <details> focuses the nearest tabindex ancestor
+    // (#pageContent) on mousedown before click fires; ignore that so menu buttons stay clickable.
+    if (pointerDownInMenu || event.target === elements.page) return;
+    const menu = elements.page.querySelector('.connection-more[open]');
+    if (menu && !menu.contains(event.target)) menu.open = false;
+  });
   elements.page.addEventListener('keydown', event => {
     const menu = event.target.closest('.connection-more[open]');
     if (menu && event.key === 'Escape') {
