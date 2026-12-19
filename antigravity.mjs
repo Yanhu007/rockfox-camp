@@ -4,13 +4,14 @@ import { once } from 'node:events';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:https';
 import { homedir, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, win32 } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
 import { supportsAntigravity } from './capabilities.mjs';
 import { antigravitySelection, fetchCompleteCatalog, scopedBase } from './clients.mjs';
 import { requestJson } from './inferenceRequest.mjs';
 import { ProxyError, writePrivate } from './state.mjs';
+import { inspectPortable } from './desktopPlatform.mjs';
 
 const execute = promisify(execFile);
 const maximum = 32 * 1024 * 1024;
@@ -274,12 +275,13 @@ export function createAntigravityEndpoint({ directory, url, key, relayChat = fet
   };
 }
 
-export async function checkGatewaySettings(read = readFile, env = process.env) {
+export async function checkGatewaySettings(read = readFile, env = process.env, platform = process.platform) {
   if (Object.keys(env).some(name => /^AGY_LLM_GATEWAY_/i.test(name) && env[name])) {
     throw new ProxyError('ANTIGRAVITY_GATEWAY_CONFLICT', 409);
   }
-  const file = process.platform === 'darwin' ? '/Library/Application Support/Antigravity/admin_settings.json'
-    : '/etc/antigravity/admin_settings.json';
+  const file = platform === 'darwin' ? '/Library/Application Support/Antigravity/admin_settings.json'
+    : platform === 'win32' ? win32.join(env.ProgramData || 'C:\\ProgramData', 'Antigravity', 'admin_settings.json')
+      : '/etc/antigravity/admin_settings.json';
   try {
     const settings = JSON.parse((await read(file, 'utf8')).replace(/^\uFEFF/, ''));
     // Managed values override environment variables individually, even without enabled.
@@ -297,7 +299,13 @@ export async function checkGatewaySettings(read = readFile, env = process.env) {
 }
 
 export async function appExecutable() {
-  if (process.platform !== 'darwin') throw new ProxyError('ANTIGRAVITY_APP_REQUIRES_MACOS', 400);
+  if (process.platform !== 'darwin') {
+    const result = await inspectPortable('antigravity-app');
+    if (result.status !== 'installed' || !result.version) throw new ProxyError('ANTIGRAVITY_APP_NOT_VERIFIED', 409);
+    const [major, minor] = result.version.split('.').map(Number);
+    if (major < 2 || (major === 2 && minor < 15)) throw new ProxyError('ANTIGRAVITY_APP_UPDATE_REQUIRED', 409);
+    return result.path;
+  }
   const app = '/Applications/Antigravity.app';
   try {
     await execute('/usr/bin/codesign', ['--verify', '--strict', '-R',
@@ -311,6 +319,7 @@ export async function appExecutable() {
 }
 
 export async function appRunning() {
+  if (process.platform !== 'darwin') return (await inspectPortable('antigravity-app')).running;
   const { stdout } = await execute('/bin/ps', ['-U', String(process.getuid()), '-o', 'comm='], { timeout: 5000 });
   return stdout.split('\n').some(line => line.trim().endsWith('/Antigravity.app/Contents/MacOS/Antigravity'));
 }

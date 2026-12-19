@@ -18,6 +18,29 @@ function isPolicyRecord(record) {
   return record.status === 403 || /HTTP_403|NOT_AUTHORIZED/i.test(String(record.code || ''));
 }
 
+export function clientHealth(records, client, now = Date.now()) {
+  const rows = records.filter(r => r.clientId === client && r.requestSource === 'client'
+    && INFERENCE_ACTIONS.has(r.action) && Date.parse(r.timestamp) >= now - 86400000 && Date.parse(r.timestamp) <= now);
+  const successful = rows.filter(r => r.outcome === 'success').length;
+  const failures = {};
+  for (const r of rows) {
+    if (r.outcome === 'success') continue;
+    const reason = isLocalLimit(r) ? 'localLimit' : isAuthRecord(r) ? 'auth'
+      : isPolicyRecord(r) ? 'policy' : isRateLimitRecord(r) ? 'quota'
+        : r.outcome === 'timeout' ? 'timeout' : r.outcome === 'cancelled' ? 'cancelled' : 'other';
+    failures[reason] = (failures[reason] || 0) + 1;
+  }
+  const last = rows.at(-1);
+  const failed = rows.findLast(r => r.outcome !== 'success');
+  return {
+    requests: rows.length, successful, failures,
+    successRate: rows.length ? Math.round(1000 * successful / rows.length) / 10 : null,
+    lastCall: last && { id: last.id, timestamp: last.timestamp, outcome: last.outcome },
+    lastFailure: failed && { id: failed.id, code: failed.code, status: failed.status, timestamp: failed.timestamp,
+      provider: failed.provider, account: failed.providerAccount || failed.githubAccount },
+  };
+}
+
 export function analyzeRuntimeHealth({
   records = [],
   providers = [],

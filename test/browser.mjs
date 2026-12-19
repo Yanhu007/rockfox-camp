@@ -136,7 +136,8 @@ async function check(browser, viewport) {
             const dir = join(root, 'home', 'Library', 'Application Support', 'Code', 'User');
             await mkdir(dir, { recursive: true });
             await writeFile(join(dir, 'chatLanguageModels.json'), JSON.stringify([
-              { vendor: 'customendpoint', models: [{ url: `${gateway.url}/v1/responses` }] },
+              { vendor: 'customendpoint', models: [{ id: 'github-personal/bob/long-model-identifier-for-mobile-layout',
+                url: `${gateway.url}/v1/responses` }] },
             ]));
             await page.locator('[data-action="hub-verify"]').click();
           } else {
@@ -157,8 +158,15 @@ async function check(browser, viewport) {
         appRunning = false;
         launches.length = 0;
       }
-      const [refreshContrast] = await page.locator('[data-action="hub-refresh"]').evaluateAll(buttonContrasts);
-      assert(refreshContrast >= 4.5, `Client refresh contrast: ${refreshContrast}`);
+      const editor = page.locator('.client-quick-row').filter({ hasText: 'VS Code Copilot' });
+      const refresh = page.locator('[data-action="hub-refresh"]');
+      await refresh.click();
+      await editor.getByText(/当前可用 1 个模型/).waitFor();
+      await refresh.hover();
+      const [hoverContrast] = await refresh.evaluateAll(buttonContrasts);
+      await page.mouse.move(0, 0);
+      const [refreshContrast] = await refresh.evaluateAll(buttonContrasts);
+      assert(Math.min(hoverContrast, refreshContrast) >= 4.5, `Client refresh contrast: ${refreshContrast}, hover: ${hoverContrast}`);
       const columns = await page.locator('.client-quick-row').evaluateAll(rows => rows.map(row =>
         ['h2', '.client-state', '[data-action="client-run"]'].map(selector =>
           Math.round(row.querySelector(selector).getBoundingClientRect().left))));
@@ -184,6 +192,11 @@ async function check(browser, viewport) {
         }
       };
       await checkActions();
+      await editor.locator('.connection-more summary').click();
+      await editor.locator('[data-action="client-details"]').click();
+      await page.locator('#drawerBody').getByText(/vscode\.key/).waitFor();
+      await page.locator('#drawerBody').getByText(/0 次 · 成功 0 次/).waitFor();
+      await page.keyboard.press('Escape');
       await page.locator('[data-action="client-run"][data-client="vscode"]').click();
       await page.getByText('已打开应用', { exact: true }).waitFor();
       assert.deepEqual(opened.at(-1), ['vscode', true]);
@@ -213,8 +226,17 @@ base_url = "${gateway.url}/providers/github-personal/accounts/bob/v1"
         await page.keyboard.press('Escape');
         await writeFile(configFile, scopedConfig.replace('long-model-identifier-for-mobile-layout', 'retired-model'));
         await page.reload();
+        const retired = page.locator('.client-quick-row').filter({ hasText: 'retired-model' });
+        await retired.getByText('模型不可用', { exact: true }).waitFor();
+        await retired.locator('.connection-more summary').click();
+        await retired.locator('[data-action="hub-repair"]').click();
+        await page.locator('[data-action="hub-refresh-models"]').waitFor();
+        await page.keyboard.press('Escape');
         await codex.click();
         await page.locator('#configModel').waitFor();
+        await page.locator('[data-action="refresh-client-target"]').click();
+        await page.locator('[data-action="refresh-client-target"]:enabled').waitFor();
+        assert.equal(await page.locator('#configProviderAccount').inputValue(), 'bob');
         assert.equal(await page.locator('#configModel').inputValue(), '');
         assert(await page.locator('[data-action="preview-client-config"]').isDisabled());
         await page.keyboard.press('Escape');

@@ -21,6 +21,8 @@ jobs:
             node: 24.x
           - os: windows-latest
             node: 24.x
+          - os: ubuntu-latest
+            node: 24.x
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
@@ -34,9 +36,9 @@ jobs:
       - run: npm run build
       - if: runner.os == 'macOS'
         run: npm test
-      - if: runner.os == 'Windows'
+      - if: runner.os != 'macOS'
         name: Portable contracts and simulated broker
-        run: node --test test/architecture.test.mjs test/usage.test.mjs test/broker-worker.test.mjs test/accountUsage.test.mjs
+        run: node --test test/architecture.test.mjs test/usage.test.mjs test/broker-worker.test.mjs test/accountUsage.test.mjs test/clientHub.test.mjs test/clientApps.test.mjs
       - run: npm pack --dry-run
       - if: runner.os == 'macOS' && matrix.node == '24.x'
         name: Check the installed artifact in Chromium and WebKit

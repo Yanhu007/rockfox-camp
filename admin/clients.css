@@ -66,10 +66,12 @@
   background: var(--surface);
   color: #303831;
   border-color: #5d665b;
+  transition: border-color 120ms ease;
 }
 .client-workspace-head .button.secondary:hover {
-  color: white;
-  background: #343a33;
+  color: #222b23;
+  background: #edf2eb;
+  border-color: #343a33;
 }
 .drawer-footer:has([data-action^="hub-"]) { flex-wrap: wrap; }
 

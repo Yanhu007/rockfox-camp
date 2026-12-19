@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { access } from 'node:fs/promises';
 import { promisify } from 'node:util';
+import { inspectPortable, nativeContext, openPortable, quitWindowsApp } from './desktopPlatform.mjs';
 
 const execute = promisify(execFile);
 
@@ -49,6 +50,20 @@ export async function restartClientApp(clientId, options = {}) {
   const app = CLIENT_APPS[clientId];
   if (!app) return { restarted: false, client: clientId, reason: 'unknown_client' };
   const platform = options.platform || process.platform;
+  if (platform === 'win32' && platform === process.platform) {
+    try {
+      const installed = await inspectPortable(clientId);
+      if (installed.status !== 'installed') return { restarted: false, client: clientId, reason: 'app_not_installed' };
+      if (installed.running) {
+        if (options.allowQuit === false) return { restarted: false, client: clientId, reason: 'restart_confirmation_required' };
+        await quitWindowsApp(installed);
+      }
+      await openPortable(clientId, nativeContext(), false);
+      return { restarted: true, client: clientId, appName: app.name, wasRunning: installed.running };
+    } catch (error) {
+      return { restarted: false, client: clientId, reason: error.code || 'restart_failed' };
+    }
+  }
   if (platform !== 'darwin') {
     return { restarted: false, client: clientId, reason: 'unsupported_platform' };
   }

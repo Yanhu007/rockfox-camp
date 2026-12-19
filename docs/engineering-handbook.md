@@ -41,6 +41,7 @@ flowchart LR
 | `/github`、`/m365` 和默认别名 | 按[兼容路由契约](../README.md#native-apis-and-explicit-routing) | 仅兼容已有配置，不作为新配置的默认目标 |
 
 - **客户端配置规范：** 新建配置默认选择「统一 Gateway」，使用完整模型 ID 区分各供应商与账户；「指定账户」作为可选精确路由，使用原始模型 ID。编辑、恢复和快捷启动保留已选目标，不因目录异常自动切换路由。
+- **调用归属：** [客户端凭据](../clientIdentity.mjs)仅允许模型查询和各自支持的推理端点。网关验证后移除本地认证头；Antigravity 由受信转发记录来源。共享密钥、请求头自报、模型名或时间关联均不能证明客户端身份。统计按请求终态去重，保留未知值和样本范围，不能通过主动发送推理来补齐证据。
 - 账户身份是 `(providerId, account)`，模型实例还要加上原始模型 ID。目录、缓存、用量和诊断使用相同身份。显式目标不存在或与请求头冲突时拒绝请求，不切换到账户默认值或其他供应商。
 - [供应商注册表](../providerRegistry.mjs)定义身份来源和上游地址。[GitHub 账户管理](../githubAccounts.mjs)负责发现、分类和默认值；[认证层](../auth.mjs)按目标取凭据。调用 `gh` 时清除注入的 `GH_TOKEN`、`GITHUB_TOKEN`；M365 只在 Windows 实验性支持，其他平台拒绝，不使用替代登录方式。
 - [网关](../server.mjs)只监听 `127.0.0.1`。健康、模型和推理接口要求本机密钥；[控制台](../admin.mjs)使用独立的 HttpOnly 会话和同源校验。后台目录读取和合成推理经 `fetchGateway` / `fetchGatewayWithMeta` 走正式路由，标记 `X-Rockfox-Source: admin`。预检与推理分别归因，诊断按实际请求的 `x-request-id` 匹配，查不到不拿最近一条替代。

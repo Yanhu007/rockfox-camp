@@ -2,7 +2,7 @@ import { execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { createWriteStream } from 'node:fs';
-import { chmod, link, lstat, mkdir, mkdtemp, rm, rmdir } from 'node:fs/promises';
+import { chmod, link, lstat, mkdir, mkdtemp, open, rm, rmdir } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { promisify } from 'node:util';
@@ -11,7 +11,8 @@ import { compatibleVersion, findAgy, verifyAgy } from './clientRegistry.mjs';
 import { limitedJson } from './providers.mjs';
 import { ProxyError } from './state.mjs';
 
-const manifest = 'https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/darwin_arm64.json';
+const manifests = 'https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/';
+const linuxPin = '30b9f46b8d3574f6b264ea4599d98ef026e32b46e0bcb1605221d8e2796968adf7ab5e5fafefde73719bca5fc3cc481fdc2716061d0463c76961533e3ebcf2c0';
 const source = 'https://storage.googleapis.com/antigravity-public/antigravity-cli/';
 const maxBytes = 256 * 1024 * 1024;
 const execute = promisify(execFile);
@@ -41,8 +42,9 @@ const desktopReleases = {
   },
 };
 
-export function resolveClientRelease(entry) {
-  if (entry.installer === 'agy-darwin-arm64') return resolveAgyRelease(entry);
+export function resolveClientRelease(entry, platform = process.platform) {
+  if (entry.installer === 'agy-darwin-arm64') return resolveAgyRelease(entry, download, platform);
+  if (platform !== 'darwin') throw new ProxyError('CLIENT_MANUAL_INSTALL_REQUIRED', 409);
   const release = desktopReleases[entry.id];
   if (!release) throw new ProxyError('CLIENT_MANUAL_INSTALL_REQUIRED', 409);
   const plan = { client: entry.id, platform: 'darwin-arm64', ...release, target: entry.app };
@@ -55,17 +57,22 @@ async function download(url, signal) {
   return response;
 }
 
-export async function resolveAgyRelease(entry, fetchRelease = download) {
+export async function resolveAgyRelease(entry, fetchRelease = download, platform = 'darwin') {
+  if (!['linux', 'darwin'].includes(platform)) throw new ProxyError('CLIENT_MANUAL_INSTALL_REQUIRED', 409);
+  const linux = platform === 'linux';
+  const manifest = manifests + (linux ? 'linux_amd64.json' : 'darwin_arm64.json');
+  const suffix = linux ? /^\d+\/linux-x64\/cli_linux_x64\.tar\.gz$/ : /^\d+\/darwin-arm\/cli_mac_arm64\.tar\.gz$/;
   const response = await fetchRelease(manifest, AbortSignal.timeout(15000));
   const release = await limitedJson(response, 16 * 1024);
   const { version, url, sha512 } = release || {};
   if (typeof version !== 'string' || !compatibleVersion(version, entry.minimum)
     || typeof url !== 'string' || !url.startsWith(`${source}${version}-`)
-    || !/^\d+\/darwin-arm\/cli_mac_arm64\.tar\.gz$/.test(url.slice(`${source}${version}-`.length))
+    || !suffix.test(url.slice(`${source}${version}-`.length))
     || typeof sha512 !== 'string' || !/^[a-f0-9]{128}$/.test(sha512)) {
     throw new ProxyError('CLIENT_RELEASE_INVALID', 502);
   }
-  const plan = { client: entry.id, platform: 'darwin-arm64', version, url, sha512, target: '~/.local/bin/agy' };
+  if (linux && (version !== '1.6.1' || sha512 !== linuxPin)) throw new ProxyError('CLIENT_RELEASE_CHANGED', 409);
+  const plan = { client: entry.id, platform: linux ? 'linux-x64' : 'darwin-arm64', version, url, sha512, target: '~/.local/bin/agy' };
   return { ...plan, revision: createHash('sha256').update(JSON.stringify(plan)).digest('hex') };
 }
 
@@ -79,6 +86,19 @@ async function saveStream(stream, path, limit, signal, hash) {
       yield chunk;
     }
   }, createWriteStream(path, { flags: 'wx', mode: 0o600 }), { signal });
+}
+
+async function verifyLinuxAgy(binary) {
+  const file = await open(binary, 'r');
+  try {
+    const header = Buffer.alloc(20);
+    await file.read(header);
+    if (header.readUInt32BE() !== 0x7f454c46 || header[4] !== 2 || header[5] !== 1 || header.readUInt16LE(18) !== 62) {
+      throw new ProxyError('CLIENT_ARCHIVE_INVALID', 502);
+    }
+  } finally {
+    await file.close();
+  }
 }
 
 export async function installAgy({ plan, home, env, signal, phase }, fetchRelease = download, verify = verifyAgy) {
@@ -106,8 +126,13 @@ export async function installAgy({ plan, home, env, signal, phase }, fetchReleas
     }
 
     await chmod(binary, 0o700);
-    try { await verify(binary); }
-    catch { throw new ProxyError('CLIENT_SIGNATURE_FAILED', 502); }
+    if (plan.platform === 'linux-x64') {
+      if (plan.sha512 !== linuxPin) throw new ProxyError('CLIENT_CHECKSUM_FAILED', 502);
+      await verifyLinuxAgy(binary);
+    } else {
+      try { await verify(binary); }
+      catch { throw new ProxyError('CLIENT_SIGNATURE_FAILED', 502); }
+    }
     signal.throwIfAborted();
     await phase('installing');
     if (await findAgy(home, env)) throw new ProxyError('CLIENT_ALREADY_INSTALLED', 409);
@@ -136,15 +161,20 @@ async function unpackDesktop(archive, stage, entry, signal) {
   }
 }
 
-export async function installClient(options) {
+// Only the isolated acceptance harness supplies a destination. HTTP requests
+// never select a filesystem location.
+export async function installClient(options, applicationDir = '/Applications') {
   const { entry, signal, phase } = options;
-  if (entry.installer === 'agy-darwin-arm64') return installAgy(options);
+  if (entry.installer === 'agy-darwin-arm64') {
+    if (options.plan.platform !== `${process.platform}-${process.arch}`) throw new ProxyError('CLIENT_RELEASE_INVALID', 409);
+    return installAgy(options);
+  }
   if (process.platform !== 'darwin' || process.arch !== 'arm64' || entry.installer !== 'mac-app') {
     throw new ProxyError('CLIENT_RELEASE_INVALID', 409);
   }
   const plan = resolveClientRelease(entry);
   if (plan.revision !== options.plan.revision) throw new ProxyError('CLIENT_RELEASE_CHANGED', 409);
-  const stage = await mkdtemp('/Applications/.rockfox-');
+  const stage = await mkdtemp(join(applicationDir, '.rockfox-'));
   const bundle = join(stage, basename(entry.app));
   const archive = join(stage, plan.url.endsWith('.dmg') ? 'client.dmg' : 'client.zip');
   try {
@@ -170,7 +200,7 @@ export async function installClient(options) {
     await phase('installing');
     signal.throwIfAborted();
     // Target the containing directory, not a possibly pre-existing bundle.
-    await execute('/bin/mv', ['-n', bundle, '/Applications/'], { timeout: 30000 });
+    await execute('/bin/mv', ['-n', bundle, applicationDir], { timeout: 30000 });
     try { await lstat(bundle); }
     catch (error) {
       if (error.code === 'ENOENT') return;

@@ -4,6 +4,7 @@ import { initialize, readGatewayKey, stateDirectory, createAudit, ProxyError } f
 import { assertM365Supported, loginMicrosoft } from './auth.mjs';
 import { createProviders } from './providers.mjs';
 import { startGateway } from './server.mjs';
+import { clientKey, provisionVSCodeKey } from './clientIdentity.mjs';
 import {
   antigravitySelection,
   configureCodex,
@@ -107,6 +108,7 @@ GitHub authentication: existing gh keychain login; injected tokens are ignored.`
   };
   if (command === 'init') console.log(`Initialized private state: ${state.directory}`);
   else if (command === 'serve') {
+    await provisionVSCodeKey(state);
     const providers = createProviders(state.directory);
     const gateway = await startGateway({
       key: state.key, providers, audit, port, directory: state.directory,
@@ -246,7 +248,7 @@ GitHub authentication: existing gh keychain login; injected tokens are ignored.`
       throw new ProxyError(values.model ? 'LIVE_RESPONSES_MODEL_REQUIRED' : 'MODEL_REQUIRED', 400);
     }
     const codexResult = await configureCodex({
-      ...state, url, provider, model: chosen.id, catalog: catalog.models,
+      ...state, key: clientKey(state.key, 'codex'), url, provider, model: chosen.id, catalog: catalog.models,
       githubAccount: provider === 'github' ? values.account : undefined,
       providerAccount: provider !== 'github' ? values.account : undefined,
     });
@@ -265,7 +267,7 @@ GitHub authentication: existing gh keychain login; injected tokens are ignored.`
       && supportsClaudeMessages(item));
     if (!hasClaude) throw new ProxyError('LIVE_CLAUDE_MESSAGES_MODEL_REQUIRED', 400);
     console.log(JSON.stringify(await exportClaude({
-      ...state, url, provider,
+      ...state, key: clientKey(state.key, 'claude'), url, provider,
       githubAccount: provider === 'github' ? values.account : undefined,
       providerAccount: provider !== 'github' ? values.account : undefined,
     })));
@@ -282,7 +284,7 @@ GitHub authentication: existing gh keychain login; injected tokens are ignored.`
       && supportsClaudeMessages(item));
     if (!hasClaude) throw new ProxyError('LIVE_CLAUDE_MESSAGES_MODEL_REQUIRED', 400);
     const claudeResult = await configureClaude({
-      ...state, url, provider,
+      ...state, key: clientKey(state.key, 'claude'), url, provider,
       githubAccount: provider === 'github' ? values.account : undefined,
       providerAccount: provider !== 'github' ? values.account : undefined,
     });

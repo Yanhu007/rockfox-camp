@@ -243,7 +243,17 @@ and check SHA-256, publisher, bundle ID, version and Gatekeeper before moving
 the app into `/Applications`. The `agy` installer checks the official SHA-512
 and Google signature. Neither overwrites an existing installation. VS Code
 still requires native Copilot and Secret Storage setup; select **完成并检测**
-to verify its configuration. Other platforms use official installation guides.
+to verify its configuration. Linux x64 can install `agy` when the official
+manifest matches the pinned SHA-512 and the archive contains the expected ELF
+binary. Windows and Linux desktop apps use official installation guides.
+See the [platform matrix](docs/client-hub.md#当前交付范围) for launch limits.
+
+**更多 → 查看详情** shows current model compatibility, pending restarts and
+attributable inference over the last 24 hours of available logs. The gateway
+recognizes integration credentials, not process names. Existing shared keys
+remain valid but unattributed. Use **检查并修复** to review the existing
+Codex or Claude route before switching to a dedicated key. Antigravity App
+and CLI already use separate grants.
 
 ### Multiple Providers and accounts
 
@@ -324,7 +334,7 @@ to another Provider if the account is unknown.
 The console remains loopback-only. Static access establishes an in-memory,
 eight-hour HttpOnly session; Admin API requests require that cookie, an exact
 `127.0.0.1:<port>` Host and the expected same-origin value for writes. The
-original inference APIs continue to require `proxy.key` and reject browser
+inference APIs require `proxy.key` or an authorized integration key and reject browser
 origins. The console never returns the local key, upstream tokens, request prompts,
 images, response text or M365 broker binding IDs.
 
@@ -569,7 +579,8 @@ configuration, not repository instructions or the separate Claude Code extension
    to sidebar chat. Do not override an administrator's policy if it blocks BYOK.
 3. Run **Chat: Manage Language Models**, choose **Add Models > Custom Endpoint**,
    name the group **M365 Claude Local**, and select **Messages** API.
-4. Enter the **local gateway key**, not an M365 or GitHub token, in VS Code's
+4. Enter the **VS Code key** from `vscode.key` in the private gateway state
+   directory (created by `serve`), not an M365 or GitHub token, in VS Code's
    API-key password field. For an existing group, use its gear menu to set or
    update the API key. The resulting `apiKey` value is a generated
    `${input:chat.lm.secret.<id>}` reference to native Secret Storage. Do not
@@ -682,8 +693,8 @@ node cli.mjs antigravity --client cli --provider github-personal --account ACCOU
 ```
 
 Replace `ACCOUNT` and `GEMINI_ID` with the login and the original model ID.
-Pass `agy` arguments after `--`. The launcher needs OpenSSL and either the
-signed macOS `/Applications/Antigravity.app` (2.15.0+) or `agy` (1.2.15+,
+Pass `agy` arguments after `--`. The launcher needs OpenSSL and either a
+recognized Antigravity App (2.15.0+) or `agy` (1.2.15+,
 macOS arm64 or Linux x64) on PATH or in `~/.local/bin`. Google sign-in and
 gateway mode are mutually exclusive. Fully quit the App before manual launch.
 Do not override managed settings. Rockfox does not sign you out. CLI quick

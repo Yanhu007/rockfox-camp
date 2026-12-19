@@ -4,7 +4,8 @@ import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { promisify } from 'node:util';
 import { CLIENT_APPS } from './clientApps.mjs';
-import { appExecutable, appRunning, checkGatewaySettings } from './antigravity.mjs';
+import { appExecutable, checkGatewaySettings } from './antigravity.mjs';
+import { inspectPortable, openPortable } from './desktopPlatform.mjs';
 import { ProxyError } from './state.mjs';
 
 const execute = promisify(execFile);
@@ -14,11 +15,11 @@ export const CLIENT_REGISTRY = [
     url: 'https://chatgpt.com/download/', ...macApp('codex'), team: '2DC432GLL2', installer: 'mac-app' },
   { id: 'claude', name: 'Claude Desktop', publisher: 'Anthropic', kind: 'desktop', platforms: desktop,
     url: 'https://claude.com/download', ...macApp('claude'), team: 'Q6L2SF6YDW', installer: 'mac-app' },
-  { id: 'vscode', name: 'VS Code Copilot', publisher: 'Microsoft', kind: 'ide', platforms: desktop,
+  { id: 'vscode', name: 'VS Code Copilot', publisher: 'Microsoft', kind: 'ide', platforms: [...desktop, 'linux'],
     aliases: ['visual studio code', 'github copilot'], url: 'https://code.visualstudio.com/download',
     bundle: 'com.microsoft.VSCode', app: '/Applications/Visual Studio Code.app', team: 'UBF8T346G9', installer: 'mac-app' },
   { id: 'antigravity-app', name: 'Google Antigravity App', publisher: 'Google', kind: 'desktop',
-    platforms: ['darwin'], url: 'https://antigravity.google/download/', minimum: '2.15.0',
+    platforms: ['darwin', 'win32-x64', 'win32-arm64', 'linux-x64', 'linux-arm64'], url: 'https://antigravity.google/download/', minimum: '2.15.0',
     bundle: 'com.google.antigravity', app: '/Applications/Antigravity.app', team: 'EQHXZ8M8AV', installer: 'mac-app' },
   { id: 'antigravity-cli', name: 'Google Antigravity CLI', publisher: 'Google', kind: 'cli',
     platforms: ['darwin-arm64', 'linux-x64'], aliases: ['agy'], minimum: '1.2.15', installer: 'agy-darwin-arm64',
@@ -33,11 +34,12 @@ export function supportsClient(entry, platform, arch) {
   return entry.platforms.includes(platform) || entry.platforms.includes(`${platform}-${arch}`);
 }
 
-export async function openDesktop(entry, { home, platform, running }) {
-  if (home !== homedir() || platform !== 'darwin' || process.platform !== platform || !entry.app) {
+export async function openDesktop(entry, { home, platform, running, env = process.env }) {
+  if (home !== homedir() || process.platform !== platform || !entry.app) {
     throw new ProxyError('CLIENT_OPEN_UNAVAILABLE', 409);
   }
   try {
+    if (platform !== 'darwin') return await openPortable(entry.id, { home, platform, env }, running);
     if (running) {
       // Do not start another instance if the inspected application has exited.
       await execute('/usr/bin/osascript', ['-e',
@@ -49,7 +51,8 @@ export async function openDesktop(entry, { home, platform, running }) {
     } else {
       await execute('/usr/bin/open', [entry.app], { timeout: 10000 });
     }
-  } catch {
+  } catch (error) {
+    if (error instanceof ProxyError) throw error;
     throw new ProxyError('CLIENT_OPEN_FAILED', 409);
   }
 }
@@ -109,12 +112,23 @@ async function inspectMacApp(entry, home) {
   const version = await info('CFBundleShortVersionString');
   const result = { status: 'installed', path: entry.app, version };
   if (entry.minimum && !compatibleVersion(version, entry.minimum)) return { ...result, status: 'incompatible' };
-  if (entry.id === 'antigravity-app') {
-    await appExecutable();
-    result.running = await appRunning();
-  } else {
-    const { stdout } = await execute('/bin/ps', ['-U', String(process.getuid()), '-o', 'comm='], { timeout: 5000 });
-    result.running = stdout.split('\n').some(line => line.trim().startsWith(`${entry.app}/Contents/MacOS/`));
+  if (entry.id === 'antigravity-app') await appExecutable();
+  const { stdout } = await execute('/bin/ps', ['-U', String(process.getuid()), '-o', 'lstart=,comm='],
+    { timeout: 5000, env: { LC_ALL: 'C' } });
+  const prefix = `${entry.app}/Contents/MacOS/`;
+  const times = stdout.split('\n').filter(line => line.slice(24).trimStart().startsWith(prefix))
+    .map(line => Date.parse(line.slice(0, 24)));
+  result.running = times.length > 0;
+  if (times.length && times.every(Number.isFinite)) result.startedAt = Math.min(...times);
+  return result;
+}
+
+async function inspectDesktop(entry, context) {
+  const { home, platform } = context;
+  const result = platform === 'darwin' ? await inspectMacApp(entry, home) : await inspectPortable(entry.id, context);
+  if (result.status !== 'installed') return result;
+  if (entry.minimum && !compatibleVersion(result.version, entry.minimum)) {
+    return { ...result, status: 'incompatible', code: 'ANTIGRAVITY_APP_UPDATE_REQUIRED' };
   }
   if (entry.id === 'vscode') {
     const extensions = await readdir(join(home, '.vscode', 'extensions')).catch(error => {
@@ -135,6 +149,5 @@ export async function detectClient(entry, { home, platform, env }) {
     if (platform === 'darwin') await verifyAgy(file);
     return { status: 'installed', path: file.startsWith(`${home}/`) ? `~${file.slice(home.length)}` : file };
   }
-  if (platform !== 'darwin') return { status: 'unknown' };
-  return inspectMacApp(entry, home);
+  return inspectDesktop(entry, { home, platform, env });
 }

@@ -4,6 +4,7 @@ import { once } from 'node:events';
 import { ProxyError } from './state.mjs';
 import { requestJson, requestObject } from './inferenceRequest.mjs';
 import { createAntigravityEndpoint } from './antigravity.mjs';
+import { allowsClientPath, clientAuthenticator } from './clientIdentity.mjs';
 import { limitedJson } from './providers.mjs';
 import { upstreamRejection } from './upstreamErrors.mjs';
 import { adaptDesktopCache } from './claudeCompatibility.mjs';
@@ -103,6 +104,7 @@ export async function startGateway({
   let authority;
   let antigravity;
   const relays = new Map();
+  const integration = clientAuthenticator(key);
   const admin = createAdminConsole({
     key, providers, directory, home, platform, env,
     maximum, timeoutMs, maximumConcurrent, accountUsage, antigravityLauncher, clientHubOptions,
@@ -120,9 +122,10 @@ export async function startGateway({
     let githubAccount;
     let action = 'unknown';
     let stream = false;
-    const requestSource = req.headers['x-rockfox-source'] === 'admin' ? 'admin' : 'client';
+    const credential = integration(req);
+    const requestSource = !credential && req.headers['x-rockfox-source'] === 'admin' ? 'admin' : 'client';
     const relay = req.headers['x-rockfox-relay'];
-    const clientId = relays.get(relay);
+    const clientId = credential || relays.get(relay);
     delete req.headers['x-rockfox-relay'];
     let admitted = false;
     let bytes = 0;
@@ -146,7 +149,9 @@ export async function startGateway({
     res.setHeader('x-request-id', id);
     try {
       if (req.headers.host !== authority || req.headers.origin) throw new ProxyError('INVALID_ORIGIN', 403);
-      if (!authorized(req, key)) throw new ProxyError('INVALID_LOCAL_KEY', 401);
+      if (!credential && !authorized(req, key)) throw new ProxyError('INVALID_LOCAL_KEY', 401);
+      delete req.headers.authorization;
+      delete req.headers['x-api-key'];
       if (closing || active >= maximumConcurrent) throw new ProxyError('GATEWAY_BUSY', 429);
       active++;
       admitted = true;
@@ -202,6 +207,7 @@ export async function startGateway({
         }
       }
       if (providerPrefix) path = path.slice(providerPrefix.length);
+      if (credential && !allowsClientPath(credential, path, req.method)) throw new ProxyError('CLIENT_ROUTE_DENIED', 403);
       const query = requestUrl.searchParams;
       const genericAccountHeader = req.headers['x-rockfox-provider-account'];
       const githubAccountHeader = req.headers['x-rockfox-github-account'];
@@ -747,7 +753,7 @@ export async function startGateway({
       if (admitted) active--;
       try {
         const terminal = { id, requestSource, action, provider, outcome, phase, code, status: status ?? res.statusCode,
-          ...(clientId && action === 'chat' ? { clientId } : {}),
+          ...(clientId && ['responses', 'messages', 'chat'].includes(action) ? { clientId } : {}),
           durationMs: Date.now() - started, bytes, ...rejection,
           ...(model ? { model, wire: action, stream } : {}),
           ...(providerAccount ? { providerAccount } : {}),

@@ -8,12 +8,54 @@ import { join } from 'node:path';
 import { createClientManager } from '../clientManager.mjs';
 import { installAgy, resolveAgyRelease } from '../clientInstaller.mjs';
 import { CLIENT_REGISTRY } from '../clientRegistry.mjs';
+import { checkGatewaySettings } from '../antigravity.mjs';
+import { desktopCandidates } from '../desktopPlatform.mjs';
+import { vscodeModelsPath } from '../clients.mjs';
+import { provisionVSCodeKey, clientKey } from '../clientIdentity.mjs';
 
 async function fixture(t) {
   const home = await mkdtemp(join(tmpdir(), 'rockfox-hub-'));
   t.after(() => rm(home, { recursive: true, force: true }));
   return { home, directory: home, platform: 'darwin', arch: 'arm64', env: {} };
 }
+
+test('platform catalog respects managed settings, XDG and platform installation boundaries', async t => {
+  const base = await fixture(t);
+  const context = { ...base, platform: 'win32', arch: 'x64', home: 'C:\\Users\\demo' };
+  assert.equal(desktopCandidates('vscode', context)[0], 'C:\\Users\\demo\\AppData\\Local\\Programs\\Microsoft VS Code\\Code.exe');
+  await assert.rejects(checkGatewaySettings(async file => {
+    assert.equal(file, 'D:\\Managed\\Antigravity\\admin_settings.json');
+    return '{"models":[]}';
+  }, { ProgramData: 'D:\\Managed' }, 'win32'), { code: 'ANTIGRAVITY_GATEWAY_CONFLICT' });
+  const windows = createClientManager(context);
+  await windows.initialize(() => []);
+  assert(!windows.catalog({}).entries.some(entry => entry.automatic || entry.kind === 'cli'));
+  const linux = createClientManager({ ...base, platform: 'linux', arch: 'x64', install: async () => {} });
+  await linux.initialize(() => []);
+  assert.deepEqual(linux.catalog({}).entries.filter(entry => entry.automatic).map(entry => entry.id), ['antigravity-cli']);
+  assert.equal(vscodeModelsPath(base.home, 'linux', { XDG_CONFIG_HOME: base.directory }),
+    join(base.directory, 'Code', 'User', 'chatLanguageModels.json'));
+  await provisionVSCodeKey({ directory: base.directory, key: 'local' });
+  const value = await readFile(join(base.directory, 'vscode.key'), 'utf8');
+  assert.equal(value, clientKey('local', 'vscode'));
+  assert.notEqual(value, clientKey('local', 'codex'));
+});
+
+test('Linux CLI releases require both the official Linux URL and the pinned archive digest', async () => {
+  const entry = CLIENT_REGISTRY.find(item => item.id === 'antigravity-cli');
+  const release = { version: '1.6.1',
+    url: 'https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.1-5833254750781440/linux-x64/cli_linux_x64.tar.gz',
+    sha512: '30b9f46b8d3574f6b264ea4599d98ef026e32b46e0bcb1605221d8e2796968adf7ab5e5fafefde73719bca5fc3cc481fdc2716061d0463c76961533e3ebcf2c0' };
+  const resolve = () => resolveAgyRelease(entry, async url => {
+    assert(url.endsWith('/linux_amd64.json'));
+    return Response.json(release);
+  }, 'linux');
+  assert.equal((await resolve()).platform, 'linux-x64');
+  release.sha512 = '0'.repeat(128);
+  await assert.rejects(resolve(), { code: 'CLIENT_RELEASE_CHANGED' });
+  release.url = release.url.replace('linux-x64', 'darwin-arm');
+  await assert.rejects(resolve(), { code: 'CLIENT_RELEASE_INVALID' });
+});
 
 test('large catalog searches metadata only and never repopulates deliberately removed members', async t => {
   const options = await fixture(t);

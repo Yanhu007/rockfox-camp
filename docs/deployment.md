@@ -12,6 +12,8 @@
 | 默认状态目录 | `~/Library/Application Support/copilot-llm-proxy` | `%APPDATA%\copilot-llm-proxy` |
 | 登录启动 | 当前用户 LaunchAgent | 当前用户计划任务 |
 
+Linux 客户端适配为实验性支持。使用 Node.js ≥ 22.12、`gh` 和当前用户图形会话；新部署建议显式设置 `COPILOT_PROXY_HOME` 为私有持久目录，升级时不要改变已有目录。VS Code 使用 `${XDG_CONFIG_HOME:-$HOME/.config}/Code/User/chatLanguageModels.json`。不支持 M365 Broker。
+
 1. 从可信渠道取得对应版本的安装包和发布方提供的 SHA-256。升级已有服务时先看[升级与回滚](#升级与回滚)。
 2. 确认预期端口（默认 `18189`）没有被另一个网关占用。使用当前用户的私有目录，macOS 检查目录 `0700` 和敏感文件 `0600`，Windows 检查实际 ACL。
 3. **首次启动前也要检查已有客户端。** `serve` 会在启动和定时刷新时发现账户，目录变化可能改写受管 Codex 模型文件或匹配的 VS Code 单端点模型组。先私下备份这些文件。`COPILOT_PROXY_HOME` 只改网关状态目录，不隔离 `gh`、Broker 或客户端配置。
@@ -98,6 +100,10 @@ node "$CLI" smoke --provider github-personal --account ACCOUNT --model MODEL_ID 
 
 **自动安装（macOS ARM64）**：`agy` 从 Google 官方存储下载，校验发布清单的 SHA-512 和 Google 签名后写入 `~/.local/bin/agy`，不修改 shell 启动文件。桌面应用使用[固定发行版本](../clientInstaller.mjs)，从厂商域名下载并核对 SHA-256、应用标识、发布者、版本及 Gatekeeper，安装到 `/Applications`。桌面摘要参考 Homebrew Cask 元数据，不要求安装 Homebrew。安装失败时不跳过校验、不提权、不覆盖已有安装。可以关闭抽屉，在列表上方查看进度；服务中断后不重复执行未完成的写入和启动步骤。
 
+**其他平台**：Linux x64 的 `agy` 自动安装要求官方 `linux_amd64.json`、受信地址、固定版本与 SHA-512 全部匹配，并校验 ELF 架构；清单变化时先走官方指引。Windows 和 Linux 桌面程序由用户从官方渠道安装。无法确认发布者、位置、版本或权限时不代为启动。详见[平台矩阵](client-hub.md#当前交付范围)。
+
+**升级调用归属**：老配置继续可用，不在升级时重写。要启用分客户端统计，请在「更多 → 检查并修复」核对原账户与模型，确认后为 Codex、Claude 写入各自专用密钥。`serve` 在私有状态目录生成 `vscode.key`；仅在 VS Code 原生密钥框使用其内容，不写入 JSON。不要在多个客户端复用。主密钥变更后需重新配置这些客户端。Antigravity 使用独立授权，无需填入上述密钥。移除列表项不会撤销密钥。
+
 **修改已有配置**：先保存工作并独立备份。Codex 和 Claude 在后台先「预览变更」，默认仅写入，重启需另选；出现 `CONFIG_FILE_CHANGED_SINCE_PREVIEW` 时重新核对差异。CLI `configure-codex` / `configure-claude` 写入后仍会尝试重启。以下 `BASE` 表示 `http://127.0.0.1:18189/providers/{provider}/accounts/{account}`，使用该账户目录中的原始模型 ID。
 
 | 客户端 | 接入方式 |
@@ -105,7 +111,7 @@ node "$CLI" smoke --provider github-personal --account ACCOUNT --model MODEL_ID 
 | ChatGPT / Codex | 后台「客户端接入」选择支持 `/responses` 的模型；地址为 `BASE/v1`，使用 HTTP，不启用 WebSocket |
 | Claude Desktop | 独立第三方配置，选择支持 Messages 的 Claude 模型；基础地址 `BASE/claude`，客户端自行追加 `/v1/messages` |
 | VS Code Copilot | 原生 Custom Endpoint，按协议填完整 URL，如 `BASE/v1/responses` 或 `BASE/claude/v1/messages`；只用原生 Secret Storage 保存本机密钥 |
-| Google Antigravity App | macOS 官方 App 2.15.0+。选择路由和 Gemini 后「保存并启动」；若 App 正在运行，请保存工作并确认「保存并重启 App」。退出失败时不会强制结束进程 |
+| Google Antigravity App | 官方 App 2.15.0+。选择路由和 Gemini 后「保存并启动」；若 App 正在运行，请保存工作并确认「保存并重启 App」。Linux 先手动退出。退出失败时不会强制结束进程 |
 | Google Antigravity CLI | macOS ARM64 或 Linux x86_64 的 `agy` 1.2.15+。快捷启动需要支持 `--no-server` 的版本和图形终端（Terminal 或 `x-terminal-emulator`）。每次打开独立会话，不关闭已有终端 |
 
 Antigravity 使用 `openai` Enterprise Gateway，仅提供支持 Chat 的 Gemini。新配置默认使用「统一 Gateway」，按 `供应商/账户/原始模型ID` 区分同名模型，不展示默认别名。也可明确指定账户并使用原始 ID。若统一目录不完整，先刷新或手动指定健康账户，不自动回退。两种模式均需要 OpenSSL。不要把 `BASE` 或 `proxy.key` 填入 Google 个人密钥设置。网关模式与 Google 登录互斥，遇到托管冲突请联系管理员。后台不会代为退出 Google 登录。

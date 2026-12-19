@@ -178,9 +178,16 @@ export async function exportClaude({
 }
 
 export function configureClaudePath(home, platform = process.platform, env = process.env) {
+  if (platform === 'linux') return join(env.XDG_CONFIG_HOME || join(home, '.config'), 'Claude-3p', 'configLibrary');
   return platform === 'win32'
     ? join(env.LOCALAPPDATA || join(home, 'AppData', 'Local'), 'Claude-3p', 'configLibrary')
     : join(home, 'Library', 'Application Support', 'Claude-3p', 'configLibrary');
+}
+
+export function vscodeModelsPath(home, platform, env) {
+  const root = platform === 'win32' ? env.APPDATA || join(home, 'AppData', 'Roaming')
+    : platform === 'linux' ? env.XDG_CONFIG_HOME || join(home, '.config') : join(home, 'Library', 'Application Support');
+  return join(root, 'Code', 'User', 'chatLanguageModels.json');
 }
 
 export async function fileContentHash(path) {
@@ -679,6 +686,13 @@ function targetAffected(target, changedKeys) {
   return false;
 }
 
+export function supportsVSCodeModel(model, target) {
+  return typeof model?.id === 'string'
+    && (!model.isDefaultAlias || target.provider !== 'unified')
+    && (!target.claudeOnly || /^claude-/i.test(model.catalogModelId || model.id))
+    && supportsWire(model, wireForEndpoint(target.endpoint));
+}
+
 function buildVSCodeModelEntries(models, templateUrl, target, existingModels) {
   const existingById = new Map(existingModels
     .filter(item => typeof item?.id === 'string')
@@ -687,10 +701,7 @@ function buildVSCodeModelEntries(models, templateUrl, target, existingModels) {
     ?? 8192;
   const fallbackVision = existingModels.some(item => item?.vision === true);
   return models
-    .filter(model => typeof model?.id === 'string'
-      && (!model.isDefaultAlias || target.provider !== 'unified')
-      && (!target.claudeOnly || /^claude-/i.test(model.catalogModelId || model.id))
-      && supportsWire(model, wireForEndpoint(target.endpoint)))
+    .filter(model => supportsVSCodeModel(model, target))
     .map(model => {
       const prior = existingById.get(model.id);
       const contextWindow = model.capabilities?.limits?.max_context_window_tokens
@@ -1005,9 +1016,7 @@ async function syncCodexCatalog({ url, home, changedKeys, getCatalog }) {
 }
 
 async function syncVSCodeCatalog({ url, home, platform, env, changedKeys, getCatalog }) {
-  const vscodePath = platform === 'win32'
-    ? join(env.APPDATA || join(home, 'AppData', 'Roaming'), 'Code', 'User', 'chatLanguageModels.json')
-    : join(home, 'Library', 'Application Support', 'Code', 'User', 'chatLanguageModels.json');
+  const vscodePath = vscodeModelsPath(home, platform, env);
   let raw;
   try { raw = await readFile(vscodePath, 'utf8'); }
   catch { return { client: 'vscode', updated: false, reason: 'not_configured' }; }

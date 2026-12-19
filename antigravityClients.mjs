@@ -13,6 +13,7 @@ import {
 import { supportsAntigravity } from './capabilities.mjs';
 import { antigravitySelection, backup } from './clients.mjs';
 import { findAgy } from './clientRegistry.mjs';
+import { inspectPortable, quitWindowsApp } from './desktopPlatform.mjs';
 import { ProxyError, writePrivate } from './state.mjs';
 
 const execute = promisify(execFile);
@@ -66,8 +67,10 @@ async function openTerminal({ directory, url, provider, account, model, expected
 async function restartIfRunning(restart) {
   if (!await appRunning()) return false;
   if (!restart) throw new ProxyError('CLIENT_RESTART_CONFIRMATION_REQUIRED', 409);
+  if (process.platform === 'linux') throw new ProxyError('CLIENT_MANUAL_QUIT_REQUIRED', 409);
   try {
-    await execute('/usr/bin/osascript', ['-e', 'tell application id "com.google.antigravity" to quit'],
+    if (process.platform === 'win32') await quitWindowsApp(await inspectPortable('antigravity-app'));
+    else await execute('/usr/bin/osascript', ['-e', 'tell application id "com.google.antigravity" to quit'],
       { timeout: 15000 });
   } catch {
     throw new ProxyError('ANTIGRAVITY_QUIT_FAILED', 409);

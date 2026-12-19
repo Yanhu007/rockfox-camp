@@ -76,13 +76,20 @@ export function renderClientRows(entries, providerName) {
     const available = installation.status === 'installed';
     const run = client.sessionClient === 'cli' ? 'session' : installation.running ? 'open' : 'start';
     const runLabel = missing ? '安装' : { open: '打开', start: '启动', session: '新建会话' }[run];
-    const state = !available && installation.status !== 'unknown' ? 'attention'
+    const attention = !available && installation.status !== 'unknown' ? client.installationLabel
+      : client.issue ? (client.issue === 'MODEL_NOT_FOUND' ? '模型不可用' : '需检查')
+        : client.restartRequired ? '待重启' : '';
+    const state = attention ? 'attention'
       : client.status !== 'configured' ? client.status
         : lastCall ? (lastCall.outcome === 'success' ? 'success' : 'failed') : 'configured';
-    const label = { attention: client.installationLabel, success: '近期调用成功', failed: '近期调用异常' }[state] || clientStatus(client);
+    const label = { attention, success: '近期调用成功', failed: '近期调用异常' }[state] || clientStatus(client);
     const metadata = [client.installationLabel, available && installation.running != null
-      ? (installation.running ? '运行中' : '未运行') : '', lastCall && `最近调用 ${formatTime(lastCall.timestamp)}`].filter(Boolean);
-    return `<section class="client-quick-row">
+      ? (installation.running ? '运行中' : '未运行') : '',
+    client.modelCount != null && `当前可用 ${client.modelCount} 个模型`,
+    client.health?.requests > 0 && `${client.health.requests} 次 · 成功率 ${client.health.successRate}%`,
+    lastCall && `最近调用 ${formatTime(lastCall.timestamp)}`,
+    client.attributed === false && '未使用专用密钥'].filter(Boolean);
+    return `<section class="client-quick-row" data-client="${id}">
       <span class="client-logo">${icon(`client-${logo}`)}</span>
       <div class="client-config-title"><h2>${esc(client.name)}</h2>
         <p>${esc(clientDescription(client, providerName))}</p>
@@ -96,6 +103,8 @@ export function renderClientRows(entries, providerName) {
           <summary aria-label="${esc(client.name)} 的更多操作" title="更多操作">•••</summary>
           <div>
             <button data-action="client-details" data-client="${id}">查看详情</button>
+            ${attention || client.status !== 'configured' || client.attributed === false
+              ? `<button data-action="hub-repair" data-client="${id}">${client.restartRequired ? '预览并重启' : '检查并修复'}</button>` : ''}
             <button data-action="client-diagnostics" data-request-id="${esc(lastCall?.id)}">${lastCall ? '查看本次诊断' : '查看请求诊断'}</button>
             ${guide ? '' : `<button data-action="open-client-backups" data-client="${id}">备份恢复</button>`}
             <hr class="connection-more-sep">

@@ -1,6 +1,6 @@
 # CI 与发布规范
 
-**现状：** [Gateway CI](../.github/workflows/ci.yml) 定义了 PR、`main` 推送和手动触发的检查。macOS 使用 Node 22.12 和 24 执行全量回归，在 Node 24 上从独立安装包运行 Chromium、WebKit；Windows 使用 Node 24 做构建和可移植契约、模拟 Broker 测试。以对应提交的实际运行结果为准，未运行不算通过。包标记为 `private: true`，交付物是独立 `.tgz`，不执行 `npm publish`，也不自动部署到用户设备。
+**现状：** [Gateway CI](../.github/workflows/ci.yml) 定义了 PR、`main` 推送和手动触发的检查。macOS 使用 Node 22.12 和 24 执行全量回归，在 Node 24 上从独立安装包运行 Chromium、WebKit；Windows 和 Ubuntu 使用 Node 24 做构建、客户端可移植契约和模拟 Broker 测试。以对应提交的实际运行结果为准，未运行不算通过。包标记为 `private: true`，交付物是独立 `.tgz`，不执行 `npm publish`，也不自动部署到用户设备。
 
 ## 持续集成
 
@@ -26,6 +26,12 @@ npm run test:browser
 `npm ci` 按锁文件安装，不能用 `--ignore-scripts` 的结果宣称原生 Broker 可用。`prepack` 会调用构建，但不会运行测试。[构建脚本](../build.mjs)检查根目录 `.mjs`、`admin/app.js`、列出的 `admin/modules/*.js` 的语法及必需资源，不生成 `dist/`，不验证浏览器能否加载模块。需要机器读取归档清单时用 `npm pack --dry-run --json --foreground-scripts=false`，避免构建输出混入 JSON。
 
 Windows 的文件权限应按 ACL 验收，不能用 POSIX 权限位代替。现有测试包含 POSIX 模式断言；如失败应如实记录并处理，不把失败隐藏为通过。模拟 Broker 测试通过不代表真实 Windows 登录成功。
+
+### 可选：真实 macOS ARM64 客户端制品
+
+经授权后在源码根目录执行 `node test/verify-client-artifacts.mjs --confirm-download`，可在末尾指定单个客户端 ID。全量约 2 GB，不在普通测试和 CI 中运行。每个制品复用正式下载、摘要、签名和安装代码，目标为独立临时目录，检查发布结果后清理。不启动桌面程序、不写入真实应用目录、不需要账户。
+
+本轮通过：ChatGPT 26.1215.41732、Claude 19.39161.4、VS Code 1.151.1、Antigravity App 2.42.0、`agy` 1.6.1。版本或来源变化后重新验收；安装成功不证明原生调用、组织授权或其他平台通过。
 
 ## 制作与检查候选包
 

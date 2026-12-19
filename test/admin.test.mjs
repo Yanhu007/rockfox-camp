@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { request as httpRequest } from 'node:http';
 import { startGateway } from '../server.mjs';
 import { createAudit } from '../state.mjs';
+import { clientKey } from '../clientIdentity.mjs';
 
 const key = 'admin-test-local-key';
 
@@ -464,6 +465,81 @@ async function previewConfig(f, target) {
   return response.json();
 }
 
+test('client insights count only authenticated integration traffic and current compatible models', async t => {
+  let startedAt = Date.now() - 60000;
+  const f = await fixture(t, { detect: async () => ({ status: 'installed', running: true, startedAt }) });
+  const url = f.gateway.url;
+  const { configureCodex, configureClaude } = await import('../clients.mjs');
+  const target = { home: f.home, directory: f.directory, url, provider: 'github', providerAccount: 'octocat', platform: 'darwin' };
+  await configureCodex({ ...target, model: 'gpt-admin-test', key: clientKey(key, 'codex') });
+  await configureClaude({ ...target, key: clientKey(key, 'claude') });
+  const dir = join(f.home, 'Library', 'Application Support', 'Code', 'User');
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, 'chatLanguageModels.json'), JSON.stringify([{ vendor: 'customendpoint',
+    models: ['gpt-admin-test', 'claude-admin-test'].map(id => ({ id, url: `${url}/github/accounts/octocat/v1/responses` })) }]));
+  const post = (path, token, payload, headers = {}) => fetch(url + path, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'x-api-key': token, ...headers },
+    body: JSON.stringify(payload),
+  });
+  const inspect = () => f.admin('/admin/api/clients/inspect', { method: 'POST',
+    headers: { Origin: url, 'Content-Type': 'application/json' }, body: '{"client":"codex"}' });
+  assert.equal((await inspect()).status, 200);
+  const gpt = { model: 'gpt-admin-test', input: 'hello' };
+  const claude = { model: 'claude-admin-test', messages: [{ role: 'user', content: 'hello' }], max_tokens: 10 };
+  const codexKey = clientKey(key, 'codex');
+  const responses = '/github/accounts/octocat/v1/responses';
+  const messages = '/github/accounts/octocat/claude/v1/messages';
+  const send = f.providers.send;
+  f.providers.send = (...args) => {
+    assert.equal(args[4].authorization, undefined);
+    assert.equal(args[4]['x-api-key'], undefined);
+    return send(...args);
+  };
+  assert.equal((await post('/internal/antigravity/rotate', codexKey, {})).status, 403);
+  assert.equal((await post(messages, codexKey, claude)).status, 403);
+  assert.equal((await post(messages, clientKey(key, 'claude'), claude)).status, 200);
+  assert.equal((await post(responses, clientKey(key, 'vscode'), gpt)).status, 200);
+  assert.equal((await post(responses, key, gpt, { 'X-Rockfox-Relay': 'codex', 'User-Agent': 'codex' })).status, 200);
+  assert.equal((await post(responses, key, gpt, { 'X-Rockfox-Source': 'admin' })).status, 200);
+  assert.equal((await post(responses, codexKey, gpt, { 'X-Rockfox-Source': 'admin' })).status, 200);
+  f.providers.send = async () => Response.json({}, { status: 429 });
+  const failed = await post(responses, codexKey, gpt);
+  assert.equal(failed.status, 429);
+  const read = async () => {
+    const r = await f.admin('/admin/api/clients/insights');
+    assert.equal(r.status, 200);
+    return r.json();
+  };
+  const result = await read();
+  assert.equal(result.unattributed, 1);
+  assert.equal(result.results.length, 3);
+  assert(!JSON.stringify([result, f.records]).includes(codexKey));
+  for (const item of result.results) {
+    assert.equal(item.modelCount, 1);
+    if (item.id !== 'codex') {
+      assert.equal(item.health.requests, 1);
+      assert.equal(item.health.successRate, 100);
+      continue;
+    }
+    assert.equal(item.restartRequired, true);
+    assert.equal(item.health.requests, 2);
+    assert.equal(item.health.successRate, 50);
+    assert.deepEqual(item.health.failures, { quota: 1 });
+    assert.equal(item.health.lastFailure.id, failed.headers.get('x-request-id'));
+  }
+  startedAt = Date.now();
+  await inspect();
+  f.providers.models = async () => [{ id: 'new-model', supported_endpoints: ['/responses'] }];
+  const changed = (await read()).results.find(item => item.id === 'codex');
+  assert.equal(changed.restartRequired, false);
+  assert.equal(changed.issue, 'MODEL_NOT_FOUND');
+  assert.equal(changed.modelCount, 1);
+  f.providers.models = async () => { throw new Error('offline'); };
+  const unavailable = (await read()).results.find(item => item.id === 'codex');
+  assert.equal(unavailable.modelCount, null);
+  assert(unavailable.issue);
+});
+
 test('admin requires a full preview bound to model, account, and catalog', async t => {
   const f = await fixture(t);
   const target = { client: 'codex', provider: 'github', providerAccount: 'work_account', model: 'gpt-admin-test' };
@@ -506,10 +582,13 @@ test('admin client configuration validates live models and never echoes credenti
   const config = await readFile(join(f.home, '.codex', 'config.toml'), 'utf8');
   assert(config.includes('[model_providers.copilot_local_github_work_account]'));
   assert(config.includes('model = "gpt-admin-test"'));
-  assert(config.includes(key));
+  assert(!config.includes(key));
+  assert(config.includes(clientKey(key, 'codex')));
   const state = await (await f.admin('/admin/api/state')).json();
   const codex = state.clients.find(client => client.id === 'codex');
   assert.equal(codex.status, 'configured');
+  assert.equal(codex.attributed, true);
+  assert(!JSON.stringify(state).includes(clientKey(key, 'codex')));
   assert.equal(codex.provider, 'github');
   assert.equal(codex.githubAccount, 'work_account');
   assert.equal(codex.endpoint, `${f.gateway.url}/github/accounts/work_account/v1`);

@@ -39,7 +39,8 @@ export function createClientManager({
   }
   function automatic(id) {
     return Boolean(entry(id).installer && file) && !inspections.get(id)?.manual
-      && platform === 'darwin' && arch === 'arm64'
+      && ((platform === 'darwin' && arch === 'arm64')
+        || (id === 'antigravity-cli' && platform === 'linux' && arch === 'x64'))
       && (install !== installClient || (home === homedir() && process.platform === platform && process.arch === arch));
   }
   async function inspect(id) {
@@ -126,7 +127,7 @@ export function createClientManager({
     if (!automatic(id)) throw new ProxyError('CLIENT_MANUAL_INSTALL_REQUIRED', 409);
     const result = await inspect(id);
     if (result.status !== 'missing' || result.manual) throw new ProxyError(result.code || 'CLIENT_NOT_MISSING', 409);
-    return resolve(entry(id));
+    return resolve(entry(id), platform);
   }
   async function run(job, release, controller, connect) {
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(600000)]);
@@ -186,7 +187,7 @@ export function createClientManager({
           throw new ProxyError('CLIENT_STATE_CHANGED', 409);
         }
         if (id.startsWith('antigravity-') && action !== 'open') return await launchSaved(id.slice('antigravity-'.length));
-        await open(item, { home, platform, running: installed.running });
+        await open(item, { home, platform, env, running: installed.running });
         return { outcome: installed.running ? 'opened' : 'started' };
       } finally {
         launching.delete(id);
