@@ -49,6 +49,8 @@ import {
 } from './modules/diagnostics.js';
 import {
   antigravityGuide,
+  clientModelPicker,
+  filterClientModels,
   clientEntries,
   renderClientRows,
   clientStatus,
@@ -172,6 +174,7 @@ function navigate(view) {
   }
   if (view === 'clients') {
     ensureGithubAccounts();
+    clientHub.refresh();
   }
   if (view === 'diagnostics') {
     ensureLogs();
@@ -945,7 +948,7 @@ async function refreshAllProviders() {
 
 const clientHub = createHubUI({
   store, elements, api, post, openDrawer, closeDrawer, renderCurrent, showToast, loadState,
-  configure: id => openClientDrawer(id, true),
+  configure: id => openClientDrawer(id, true), navigate, ensureModels, openClientDetails,
 });
 
 function renderClients() {
@@ -953,18 +956,19 @@ function renderClients() {
   const base = `${gateway.url}/v1`;
   const clients = new Map(clientEntries(store.snapshot).map(client => [client.id, client]));
   const members = store.snapshot.clientHub.members;
-  const rows = members.map(item => ({ ...clients.get(item.id), installation: installationLabel(item) }));
+  const rows = members.map(item => ({ ...clients.get(item.id), installationLabel: installationLabel(item),
+    installation: item.installation, lastCall: item.lastCall }));
   const hubError = store.snapshot.clientHub.error;
   const add = '<button class="button" data-action="hub-catalog">＋ 添加客户端</button>';
   return `${pageHeader(VIEW_META.clients, hubError ? '' : add)}
     ${pendingConnection(store.snapshot.clientHub)}
     <section class="client-workspace">
       <header class="client-workspace-head">
-        <div><h2>我的客户端（${members.length}）</h2><p>安装与配置分开显示，实际调用请在「请求诊断」中查看。</p></div>
+        <div><h2>我的客户端（${members.length}）</h2><p>已配置不代表调用成功。仅显示近 24 小时能确认来源的调用。</p></div>
         ${members.length ? `<button class="button small secondary" data-action="hub-refresh">${icon('refresh')}重新检测</button>` : ''}
       </header>
       ${hubError ? emptyState('无法读取我的客户端', errorMessage({ code: hubError }))
-        : rows.length ? renderClientRows(rows) : emptyState('还没有添加客户端', '从支持目录中选择客户端，检查本机安装情况并配置网关。', add)}
+        : rows.length ? renderClientRows(rows, providerName) : emptyState('还没有添加客户端', '从支持目录中选择客户端，检查本机安装情况并配置网关。', add)}
     </section>
     <details class="client-api">
       <summary>通用 API 接入 · 自定义客户端</summary>
@@ -1696,23 +1700,29 @@ async function openClientDrawer(clientId, configure = false, targetOptions = {})
   const seq = ++store.drawerSeq;
   await ensureGithubAccounts();
   if (store.drawerSeq !== seq) return;
-  const targetProvider = targetOptions.provider && (
-    targetOptions.provider === 'unified'
-      || store.snapshot.providers.find(item => item.id === targetOptions.provider)?.supported
-  ) ? targetOptions.provider : 'unified';
-  const targetAccount = targetOptions.account !== undefined
-    ? targetOptions.account
-    : (targetProvider === 'unified' ? '' : selectedProviderAccount(targetProvider));
+  const saved = !targetOptions.provider && Boolean(client.provider);
+  const targetProvider = targetOptions.provider || client.provider || 'unified';
+  const targetAccount = targetOptions.account ?? (saved ? client.providerAccount : null) ?? '';
+  const targetModel = targetOptions.model ?? (saved ? client.model : null);
   openDrawer({
     eyebrow: clientId === 'codex' ? 'ChatGPT / Codex' : 'Claude Desktop',
     title: '配置本机 Gateway',
     body: `<div class="callout warning">${icon('alert')}<span>将先展示脱敏变更预览，再由你确认仅写入或同时重启；不会泄露本机密钥。</span></div>
       <div class="loading-shell" style="padding-top:20px"><div class="skeleton skeleton-card"></div></div>`,
   });
+  const available = targetProvider === 'unified' || (providerState(targetProvider)?.supported
+    && targetAccount && providerAccountState(targetProvider).accounts?.some(item => accountValue(item) === targetAccount));
+  if (!available) {
+    elements.drawerBody.innerHTML = emptyState('原路由不可用', '未切换至默认账户。请恢复原账户或明确选择其他路由。',
+      '<button class="button secondary" data-action="hub-accounts">管理账户</button>', true);
+    elements.drawerFooter.innerHTML = `<button class="button secondary" data-action="close-drawer">取消</button>
+      <button class="button" data-action="use-unified" data-client="${esc(clientId)}">改用统一 Gateway</button>`;
+    return;
+  }
   await ensureModels(targetProvider, false, targetAccount || undefined);
   if (store.drawerSeq !== seq || elements.drawerLayer.hidden) return;
   if (clientId === 'codex') {
-    renderCodexConfiguration(client, targetProvider, targetAccount, targetOptions.model);
+    renderCodexConfiguration(client, targetProvider, targetAccount, targetModel);
   } else {
     renderClaudeConfiguration(client, targetProvider, targetAccount);
   }
@@ -1733,7 +1743,7 @@ function renderCodexConfiguration(client, provider, account = selectedProviderAc
     && supportsCodexResponses(model));
   const preferred = selectedModel ? models.find(item => item.id === selectedModel) : preferredModel(models);
   const accounts = provider === 'unified' ? [] : (providerAccountState(provider).accounts || []);
-  if ((selectedModel && !preferred) || (effectiveAccount && !accounts.some(item => accountValue(item) === effectiveAccount))) {
+  if (effectiveAccount && !accounts.some(item => accountValue(item) === effectiveAccount)) {
     elements.drawerBody.innerHTML = emptyState('所选目标已不可用', '请刷新目录并重新选择账户与模型。', '', true);
     elements.drawerFooter.innerHTML = '<button class="button" data-action="close-drawer">关闭</button>';
     return;
@@ -1752,14 +1762,13 @@ function renderCodexConfiguration(client, provider, account = selectedProviderAc
         <select id="configProviderAccount" data-client="codex">${accountSelectOptionsForDrawer(provider, effectiveAccount)}</select>
       </label>` : ''}
       <div class="client-endpoint">${esc(providerEndpoint(provider, effectiveAccount))}</div>
-      ${models.length ? `<label class="field"><span class="field-label">Responses 模型</span>
-        <select id="configModel">${models.map(model =>
-          `<option value="${esc(model.id)}" ${model.id === preferred?.id ? 'selected' : ''}>${esc(model.display_name || model.id)} — ${esc(model.id)}</option>`).join('')}</select>
-      </label>` : '<p class="field-note">未找到可用的 Responses 模型，请切换供应商或账户。</p>'}
+      ${selectedModel && !preferred ? `<p role="alert">原模型 ${esc(selectedModel)} 已不可用，请重新选择。未自动切换模型。</p>` : ''}
+      ${models.length ? clientModelPicker('configModel', 'Responses 模型', models, preferred?.id, { required: !preferred })
+        : '<p class="field-note">未找到兼容模型，请切换供应商或账户。</p>'}
     </section>
     <div class="callout">${icon('shield')}<span>本机网关密钥会写入私有 Codex 配置；预览与界面均做脱敏处理，不会显示明文密钥。</span></div>`;
   elements.drawerFooter.innerHTML = `<button class="button secondary" data-action="close-drawer">取消</button>
-    <button class="button" data-action="preview-client-config" data-client="codex" ${models.length ? '' : 'disabled'}>预览变更</button>`;
+    <button class="button" data-action="preview-client-config" data-client="codex" ${preferred ? '' : 'disabled'}>预览变更</button>`;
 }
 
 function renderClaudeConfiguration(client, provider, account = selectedProviderAccount(provider)) {
@@ -1914,7 +1923,8 @@ function openClientDetails(client) {
     ['最近检测', installation?.checkedAt && formatTime(installation.checkedAt, true)],
     ['运行状态', installation?.running == null ? '无法确认' : installation.running ? '运行中' : '未运行'],
     ['Copilot 扩展', installation?.extensionDetected == null ? null : installation.extensionDetected ? '已发现' : '未在默认目录发现'],
-    ['调用验证', '无法仅凭客户端配置判断，请查看请求诊断。'],
+    ['调用验证', member?.lastCall ? `${outcomeLabel(member.lastCall.outcome)} · ${formatTime(member.lastCall.timestamp, true)}`
+      : '近 24 小时暂无可归属的调用记录'],
     ['配置状态', clientStatus(client)],
     ['接入方式', client.sessionClient && 'Enterprise Gateway · Gemini · Chat Completions'],
     ['读取提示', ERROR_LABELS[client.error] || client.error],
@@ -1933,8 +1943,7 @@ function openClientDetails(client) {
       <section class="drawer-section" style="margin-top:20px">
         <dl class="key-value-list">${rows.map(([label, value]) => `<div class="key-value-row"><dt>${esc(label)}</dt><dd>${esc(value || '—')}</dd></div>`).join('')}</dl>
       </section>`,
-    footer: `<button class="button secondary" data-action="hub-remove" data-client="${esc(client.id)}">从我的客户端移除</button>
-      <button class="button" data-action="close-drawer">完成</button>`,
+    footer: '<button class="button" data-action="close-drawer">完成</button>',
   });
 }
 
@@ -1956,6 +1965,7 @@ function openAntigravityGuide(client) {
   const render = () => {
     const parts = antigravityGuide(state);
     body.innerHTML = parts.body;
+    if (state.saving) body.querySelectorAll('input, select').forEach(control => { control.disabled = true; });
     elements.drawerFooter.innerHTML = parts.footer;
     if (parts.footer) {
       const save = document.querySelector('#antigravitySave');
@@ -2331,6 +2341,16 @@ function handlePageClick(event) {
   if (action === 'open-model-compare') openModelCompareDrawer();
   if (action === 'hub-catalog') return clientHub.catalog();
   if (action === 'hub-refresh') return clientHub.refresh(button);
+  if (action === 'client-run') return clientHub.run(button);
+  if (action === 'client-remove') return clientHub.remove(button.dataset.client);
+  if (action === 'client-diagnostics') {
+    if (button.dataset.requestId) return openDiagnosticById(button.dataset.requestId);
+    store.diagnosticSearch = '';
+    store.diagnosticProvider = 'all';
+    store.diagnosticAction = 'all';
+    store.diagnosticOutcome = 'all';
+    return navigate('diagnostics');
+  }
   if (action === 'open-client-backups') openClientBackupsDrawer(button.dataset.client);
   if (action === 'clear-usage-history') clearHistoryRecords();
   if (action === 'open-diagnostic-by-id') openDiagnosticById(button.dataset.requestId);
@@ -2373,6 +2393,7 @@ function handleDrawerClick(event) {
   const action = button.dataset.action;
   if (action.startsWith('hub-')) return clientHub.act(button);
   if (action === 'close-drawer') closeDrawer();
+  if (action === 'use-unified') return openClientDrawer(button.dataset.client, true, { provider: 'unified', account: '' });
   if (action === 'submit-smoke') submitSmoke();
   if (action === 'cancel-github-login') requestLoginFlow(store.loginSession, 'DELETE');
   if (action === 'confirm-remove-account') submitRemoveAccount(button.dataset.provider, button.dataset.account);
@@ -2466,6 +2487,14 @@ function bindEvents() {
     else handleDrawerClick(event);
   });
   elements.drawerClose.addEventListener('click', closeDrawer);
+  elements.drawerBody.addEventListener('input', event => {
+    if (event.target.dataset.modelFilter) filterClientModels(event.target);
+  });
+  elements.drawerBody.addEventListener('change', event => {
+    if (event.target.id !== 'configModel') return;
+    event.target.nextElementSibling.textContent = event.target.value;
+    elements.drawerFooter.querySelector('[data-action="preview-client-config"]').disabled = !event.target.value;
+  });
   elements.page.addEventListener('input', event => {
     if (event.target.id === 'modelSearch') {
       store.modelSearch = event.target.value;
@@ -2617,6 +2646,7 @@ function bindEvents() {
         || elements.drawerFooter.querySelector('[data-action="preview-client-config"]')?.dataset.client;
       const provider = document.querySelector('#configProvider')?.value || 'github';
       const seq = ++store.drawerSeq;
+      elements.drawerFooter.innerHTML = '';
       await ensureModels(provider, false, account);
       if (store.drawerSeq !== seq || elements.drawerLayer.hidden) return;
       const target = store.snapshot.clients.find(item => item.id === client);

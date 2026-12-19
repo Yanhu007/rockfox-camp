@@ -9,6 +9,48 @@ import {
   logDetailRow,
 } from './format.js';
 
+export function clientModelPicker(id, label, items, value, { emptyLabel, required = false } = {}) {
+  const groups = new Map();
+  for (const item of items) {
+    const model = typeof item === 'string' ? { id: item } : item;
+    const parts = model.id.split('/');
+    const source = model.groupLabel || (parts.length === 3 ? `${parts[0]} · ${parts[1]}` : '当前账户');
+    const name = model.display_name || model.name || model.catalogModelId || parts.at(-1);
+    if (!groups.has(source)) groups.set(source, []);
+    groups.get(source).push(`<option value="${esc(model.id)}" ${model.id === value ? 'selected' : ''}>${esc(name)}</option>`);
+  }
+  const options = [...groups].map(([name, rows]) => `<optgroup label="${esc(name)}">${rows.join('')}</optgroup>`).join('');
+  return `<div class="field client-picker"><label class="field-label" for="${id}">${esc(label)}</label>
+    ${items.length > 1 ? `<input type="search" data-model-filter="${id}" aria-label="搜索${esc(label)}" placeholder="搜索模型、供应商或账户">` : ''}
+    <select id="${id}">
+      ${required ? '<option disabled selected value="">请选择可用模型</option>' : ''}
+      ${emptyLabel ? `<option value="" ${value == null && !required ? 'selected' : ''}>${esc(emptyLabel)}</option>` : ''}
+      ${options}
+    </select>
+    <small class="field-note" aria-live="polite">${esc(value || emptyLabel || '')}</small></div>`;
+}
+
+// Rebuild option groups instead of relying on hidden options in native WebKit menus.
+export function filterClientModels(input) {
+  const select = document.getElementById(input.dataset.modelFilter);
+  const selected = select.value;
+  const query = input.value.trim().toLowerCase();
+  input.sourceGroups ??= [...select.querySelectorAll('optgroup')];
+  select.querySelectorAll('optgroup').forEach(group => group.remove());
+  let matches = 0;
+  for (const source of input.sourceGroups) {
+    const group = source.cloneNode(false);
+    for (const option of source.children) {
+      const match = `${source.label} ${option.textContent} ${option.value}`.toLowerCase().includes(query);
+      if (match) matches++;
+      if (match || option.value === selected) group.append(option.cloneNode(true));
+    }
+    if (group.children.length) select.append(group);
+  }
+  select.value = selected;
+  select.nextElementSibling.textContent = `${query ? `${matches} 个匹配 · ` : ''}当前：${selected || select.selectedOptions[0]?.textContent || '未选择'}`;
+}
+
 export function clientEntries({ clients, antigravity, storage }) {
   return [...clients, ...antigravity.map(({ client, saved, error }) => ({
     id: `antigravity-${client}`,
@@ -24,20 +66,42 @@ export function clientEntries({ clients, antigravity, storage }) {
   }))];
 }
 
-export function renderClientRows(entries) {
+export function renderClientRows(entries, providerName) {
   return entries.map(client => {
     const id = esc(client.id);
     const guide = client.actions.includes('guide');
     const logo = id.startsWith('antigravity-') ? 'antigravity' : id;
+    const { installation, lastCall } = client;
+    const missing = installation.status === 'missing';
+    const available = installation.status === 'installed';
+    const run = client.sessionClient === 'cli' ? 'session' : installation.running ? 'open' : 'start';
+    const runLabel = missing ? '安装' : { open: '打开', start: '启动', session: '新建会话' }[run];
+    const state = !available && installation.status !== 'unknown' ? 'attention'
+      : client.status !== 'configured' ? client.status
+        : lastCall ? (lastCall.outcome === 'success' ? 'success' : 'failed') : 'configured';
+    const label = { attention: client.installationLabel, success: '近期调用成功', failed: '近期调用异常' }[state] || clientStatus(client);
+    const metadata = [client.installationLabel, available && installation.running != null
+      ? (installation.running ? '运行中' : '未运行') : '', lastCall && `最近调用 ${formatTime(lastCall.timestamp)}`].filter(Boolean);
     return `<section class="client-quick-row">
       <span class="client-logo">${icon(`client-${logo}`)}</span>
       <div class="client-config-title"><h2>${esc(client.name)}</h2>
-        <p>${esc(client.installation)} · ${esc(clientDescription(client))}</p></div>
-      <span class="client-state" data-state="${esc(client.status)}">${clientStatus(client)}</span>
+        <p>${esc(clientDescription(client, providerName))}</p>
+        <p class="client-meta">${esc(metadata.join(' · '))}</p></div>
+      <span class="client-state" data-state="${esc(state)}">${esc(label)}</span>
       <div class="client-quick-actions">
-        <button class="button small secondary" data-action="client-details" data-client="${id}">详情</button>
-        ${guide ? '' : `<button class="button small secondary" data-action="open-client-backups" data-client="${id}">备份恢复</button>`}
-        <button class="button small" data-action="${guide ? 'client-guide' : 'configure-client'}" data-client="${id}">${guide ? '配置指引' : '配置'}</button>
+        <button class="button small" data-action="${missing ? 'hub-resume' : 'client-run'}" data-run="${run}" data-client="${id}"
+          ${missing || (available && (!client.sessionClient || client.status === 'configured')) ? '' : 'disabled'}>${runLabel}</button>
+        <button class="button small secondary" data-action="${guide ? 'client-guide' : 'configure-client'}" data-client="${id}">${guide ? '配置指引' : '配置'}</button>
+        <details class="connection-more" name="client-actions">
+          <summary aria-label="${esc(client.name)} 的更多操作" title="更多操作">•••</summary>
+          <div>
+            <button data-action="client-details" data-client="${id}">查看详情</button>
+            <button data-action="client-diagnostics" data-request-id="${esc(lastCall?.id)}">${lastCall ? '查看本次诊断' : '查看请求诊断'}</button>
+            ${guide ? '' : `<button data-action="open-client-backups" data-client="${id}">备份恢复</button>`}
+            <hr class="connection-more-sep">
+            <button class="danger" data-action="client-remove" data-client="${id}">从列表移除</button>
+          </div>
+        </details>
       </div>
     </section>`;
   }).join('');
@@ -57,11 +121,10 @@ export function antigravityGuide({ targets, target, plan, loading, error, gatewa
   }
   const choices = plan.choices;
   const selected = choices.find(item => item.model === model);
-  const picker = `<label class="field"><span class="field-label">允许使用的 Gemini 模型</span>
-    <select id="antigravityModel" ${saving ? 'disabled' : ''}>
-      ${selected ? '' : '<option value="unavailable" disabled selected>请重新选择可用模型</option>'}
-      ${choices.map(item => `<option value="${esc(item.model || '')}" ${item === selected ? 'selected' : ''}>${esc(item.model || `全部 ${choices.length - 1} 个兼容模型`)}</option>`).join('')}
-    </select></label>`;
+  const picker = clientModelPicker('antigravityModel', '允许使用的 Gemini 模型',
+    choices.map(item => item.model).filter(Boolean), model, {
+      required: !selected, emptyLabel: choices.some(item => !item.model) ? `全部 ${choices.length - 1} 个兼容模型` : '',
+    });
   const unchanged = plan.previous?.provider === target.provider
     && plan.previous.account === target.account && plan.previous.model === model;
   const hint = plan.issue ? errorMessage({ code: plan.issue }) : plan.running
@@ -86,16 +149,14 @@ export function antigravityGuide({ targets, target, plan, loading, error, gatewa
   return { body, footer };
 }
 
-function clientDescription(client) {
-  if (client.sessionClient && client.provider === 'unified') return `统一 Gateway · ${client.model}`;
-  if (client.sessionClient && client.provider) return `${client.provider} · ${client.providerAccount} · ${client.model}`;
-  return {
-    codex: '选择 Responses 模型，添加并切换供应商。',
-    claude: '新建并选用独立的 Claude-3p 配置。',
-    vscode: '在 VS Code 中添加自定义端点并保存密钥。',
-    'antigravity-app': '在 macOS 桌面应用中使用 Gemini。',
-    'antigravity-cli': '在独立终端中使用 Gemini，不影响已有 agy 会话。',
-  }[client.id] || '';
+function clientDescription(client, providerName) {
+  if (client.status === 'different_url') return '当前地址与本机网关不同，请核对配置。';
+  if (client.status === 'inactive') return '已有 Rockfox 配置，尚未在应用中启用。';
+  if (client.status === 'error') return '无法读取配置，请查看详情。';
+  if (!client.provider) return '尚未配置网关';
+  const route = [providerName(client.provider), client.providerAccount].filter(Boolean);
+  const name = client.model || (client.id === 'vscode' ? '自定义端点' : client.id === 'claude' ? '兼容的 Claude 模型' : '');
+  return [...route, name].filter(Boolean).join(' · ');
 }
 
 export function clientStatus(client) {

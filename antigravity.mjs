@@ -105,7 +105,7 @@ function scopeFor(input) {
 
 // The service owns the listener. Each immutable grant retains its original route
 // and menu, irrespective of later edits to either client's saved preferences.
-export function createAntigravityEndpoint({ directory, url, key }) {
+export function createAntigravityEndpoint({ directory, url, key, relayChat = fetch }) {
   const dir = directory && join(directory, `antigravity-https-${new URL(url).port}`);
   const file = dir && join(dir, 'identity.json');
   const cert = dir && join(dir, 'gateway.pem');
@@ -153,10 +153,10 @@ export function createAntigravityEndpoint({ directory, url, key }) {
           })) });
         }
         if (!available.some(item => item.id === body.model)) throw new ProxyError('MODEL_NOT_FOUND', 404);
-        const upstream = await fetch(`${scopedBase(url, provider, account)}/chat/completions`, {
+        const upstream = await relayChat(`${scopedBase(url, provider, account)}/chat/completions`, {
           method: 'POST', redirect: 'error', signal, body: JSON.stringify(body),
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
-        });
+        }, grant.scope.client);
         for (const header of ['content-type', 'cache-control', 'x-request-id', 'retry-after']) {
           if (upstream.headers.has(header)) res.setHeader(header, upstream.headers.get(header));
         }

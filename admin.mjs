@@ -1292,6 +1292,11 @@ export function createAdminConsole({
     try {
       await initializeHub(runtime, inspection, sessions);
       clientHub = { members: hub.members(), job: hub.currentJob() };
+      for (const member of clientHub.members) {
+        const last = records.findLast(record => record.clientId === member.id && record.action === 'chat'
+          && record.requestSource === 'client' && Date.now() - Date.parse(record.timestamp) < 24 * 60 * 60_000);
+        if (last) member.lastCall = { id: last.id, outcome: last.outcome, timestamp: last.timestamp };
+      }
     } catch (error) {
       clientHub = { members: [], error: error instanceof ProxyError ? error.code : 'CLIENT_STATE_WRITE_FAILED' };
     }
@@ -1668,6 +1673,14 @@ export function createAdminConsole({
     if (req.method === 'POST' && path === '/admin/api/clients/inspect') {
       const { client } = await requestJson(req);
       reply(res, 200, await hub.inspect(client));
+      return;
+    }
+    if (req.method === 'POST' && path === '/admin/api/clients/run') {
+      const body = await requestJson(req);
+      if (body.confirm !== true) throwAdmin('CONFIGURATION_CONFIRMATION_REQUIRED', 409);
+      const result = await hub.runClient(body.client, body.action,
+        client => antigravity.launchSaved(runtime, client, body.target));
+      reply(res, 200, result);
       return;
     }
     if (req.method === 'POST' && path === '/admin/api/clients/connect/preview') {

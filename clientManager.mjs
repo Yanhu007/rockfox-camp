@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { CLIENT_REGISTRY, detectClient, supportsClient } from './clientRegistry.mjs';
+import { CLIENT_REGISTRY, detectClient, openDesktop, supportsClient } from './clientRegistry.mjs';
 import { installClient, resolveClientRelease } from './clientInstaller.mjs';
 import { ProxyError, writePrivate } from './state.mjs';
 
@@ -11,12 +11,13 @@ const active = job => job && !terminal.has(job.phase);
 
 export function createClientManager({
   directory, home, platform, env, arch = process.arch, registry = CLIENT_REGISTRY,
-  detect = detectClient, resolve = resolveClientRelease, install = installClient,
+  detect = detectClient, resolve = resolveClientRelease, install = installClient, open = openDesktop,
 }) {
   const byId = new Map(registry.map(entry => [entry.id, entry]));
   const file = directory && join(directory, 'client-hub.json');
   const inspections = new Map();
   const probes = new Map();
+  const launching = new Set();
   let data;
   let queue = Promise.resolve();
   let task;
@@ -160,9 +161,11 @@ export function createClientManager({
     catalog({ q = '', kind = '', cursor = '0', all = 'false' }) {
       if (!/^\d{1,8}$/.test(cursor) || q.length > 128) throw new ProxyError('INVALID_CLIENT_QUERY', 400);
       const query = q.trim().toLowerCase();
+      const added = new Set(data.members);
       const found = registry.filter(item => (all === 'true' || supportsClient(item, platform, arch))
         && (!kind || kind === item.kind)
-        && [item.name, item.publisher, item.id, ...(item.aliases || [])].some(text => text.toLowerCase().includes(query)));
+        && [item.name, item.publisher, item.id, ...(item.aliases || [])].some(text => text.toLowerCase().includes(query)))
+        .sort((a, b) => Number(added.has(a.id)) - Number(added.has(b.id)));
       const start = Number(cursor);
       return { entries: found.slice(start, start + 24).map(item => summarize(item.id)),
         next: start + 24 < found.length ? String(start + 24) : null, total: found.length };
@@ -170,6 +173,24 @@ export function createClientManager({
     async inspect(id) {
       await inspect(id);
       return summarize(id);
+    },
+    async runClient(id, action, launchSaved) {
+      const item = entry(id);
+      if (!data.members.includes(id)) throw new ProxyError('INVALID_CLIENT', 400);
+      if (launching.has(id) || (active(data.job) && data.job.client === id)) throw new ProxyError('CLIENT_BUSY', 409);
+      launching.add(id);
+      try {
+        const installed = await inspect(id);
+        const expected = item.kind === 'cli' ? 'session' : installed.running ? 'open' : 'start';
+        if (installed.status !== 'installed' || action !== expected || !data.members.includes(id)) {
+          throw new ProxyError('CLIENT_STATE_CHANGED', 409);
+        }
+        if (id.startsWith('antigravity-') && action !== 'open') return await launchSaved(id.slice('antigravity-'.length));
+        await open(item, { home, platform, running: installed.running });
+        return { outcome: installed.running ? 'opened' : 'started' };
+      } finally {
+        launching.delete(id);
+      }
     },
     async plan(id) {
       const release = await plan(id);

@@ -159,6 +159,26 @@ export function createAntigravityClients({ directory, home, platform, key, catal
       }));
     },
     preview,
+    async launchSaved(runtime, client, expected) {
+      if (busy.has(client)) throw new ProxyError('ANTIGRAVITY_BUSY', 409);
+      busy.add(client);
+      try {
+        const target = await saved(client);
+        if (!target || target.provider !== expected?.provider || target.account !== expected.account
+          || target.model !== expected.model) throw new ProxyError('CLIENT_STATE_CHANGED', 409);
+        const plan = await preview(runtime, { client, ...target });
+        if (plan.issue) throw new ProxyError(plan.issue, 409);
+        if (plan.running || !plan.choices.some(choice => choice.model === target.model)
+          || JSON.stringify(plan.previous) !== JSON.stringify(target)) throw new ProxyError('CLIENT_STATE_CHANGED', 409);
+        const outcome = await launcher.launch({
+          ...target, model: target.model ?? undefined, client, key, directory, url: runtime.url,
+          expectedSnapshot: plan.snapshot, restart: false,
+        });
+        return { outcome };
+      } finally {
+        busy.delete(client);
+      }
+    },
     async configure(runtime, body) {
       const { client, launch, restart } = body;
       if (!clients.includes(client)) throw new ProxyError('INVALID_CLIENT', 400);

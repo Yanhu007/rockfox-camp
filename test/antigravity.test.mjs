@@ -104,6 +104,7 @@ test('Antigravity HTTPS exposes only live Gemini chat models and keeps tool, str
   assert.deepEqual(calls[0], { provider: 'msft-ghe', account: 'demo', path: '/chat/completions', body });
   const record = records.find(r => r.id === answer.headers['x-request-id']);
   assert.equal(record.requestSource, 'client');
+  assert.equal(record.clientId, 'antigravity-app');
   assert.equal(record.usage.totalTokens, 17);
   assert(!JSON.stringify(records).includes('synthetic prompt'));
   const stream = await call(path, { ...body, stream: true });
@@ -113,6 +114,11 @@ test('Antigravity HTTPS exposes only live Gemini chat models and keeps tool, str
   state.stale = true;
   assert.equal((await call('/v1/models')).status, 503);
   assert.equal(calls.length, 2);
+  await fetch(`${options.url}/providers/msft-ghe/accounts/demo/v1/chat/completions`, {
+    method: 'POST', headers: { Authorization: `Bearer ${options.key}`, 'Content-Type': 'application/json',
+      'X-Rockfox-Relay': 'antigravity-app' }, body: JSON.stringify(body),
+  });
+  assert.equal(records.findLast(item => item.action === 'chat').clientId, undefined);
 });
 
 test('Antigravity defaults to unified and routes only exact, non-alias Gemini instances', async t => {

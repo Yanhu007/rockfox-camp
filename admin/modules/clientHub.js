@@ -1,4 +1,5 @@
 import { codeBlock, emptyState, errorMessage, esc, icon, logDetailRow } from './format.js';
+import { clientEntries, clientModelPicker } from './clients.js';
 
 const kinds = { desktop: '桌面应用', cli: 'CLI', ide: 'IDE / 扩展' };
 const statuses = {
@@ -31,12 +32,15 @@ export function pendingConnection(hub) {
     <button class="button small secondary" data-action="hub-resume" data-client="${esc(job.client)}">${isActive(job) ? '查看进度' : '继续接入'}</button></div>`;
 }
 
-export function createHubUI({ store, elements, api, post, openDrawer, closeDrawer, renderCurrent, configure, showToast, loadState }) {
+export function createHubUI({ store, elements, api, post, openDrawer, closeDrawer, renderCurrent, configure,
+  showToast, loadState, navigate, ensureModels, openClientDetails }) {
   const path = '/admin/api/clients';
   let search;
   let selected;
   let timer;
   let plan;
+  let observer;
+  let retryPreview;
   let request = 0;
   let refreshing = false;
   const current = seq => store.drawerSeq === seq && !elements.drawerLayer.hidden;
@@ -48,12 +52,15 @@ export function createHubUI({ store, elements, api, post, openDrawer, closeDrawe
 
   function stop() {
     clearTimeout(timer);
+    observer?.disconnect();
+    retryPreview = null;
     elements.drawerLayer.querySelector('.hub-navigation')?.remove();
     request++;
     search = selected = plan = null;
   }
 
   function show(title, body, footer = previous()) {
+    observer?.disconnect();
     const seq = ++store.drawerSeq;
     openDrawer({ title, eyebrow: selected?.name || '客户端接入', body, footer });
     elements.drawerBody.scrollTop = 0;
@@ -61,6 +68,7 @@ export function createHubUI({ store, elements, api, post, openDrawer, closeDrawe
   }
 
   async function results(append = false) {
+    observer?.disconnect();
     const seq = ++request;
     const box = elements.drawerBody.querySelector('#clientResults');
     if (!box) return;
@@ -78,17 +86,52 @@ export function createHubUI({ store, elements, api, post, openDrawer, closeDrawe
     }
   }
 
+  function optionState(item) {
+    const inspection = !item.supported ? statuses.unsupported : installationLabel(item);
+    const ability = item.automatic ? '支持自动安装' : '手动安装';
+    return `${esc(inspection)}<small>${item.added ? '已添加'
+      : item.installation.status === 'installed' ? (item.id === 'vscode' ? '配置指引' : '可配置') : ability}</small>`;
+  }
+
   function renderResults(box) {
     box.innerHTML = search.entries.map(item => {
       const logo = item.id.startsWith('antigravity-') ? 'antigravity' : item.id;
-      const status = !item.supported ? statuses.unsupported : item.added ? '已添加'
-        : item.installation.status !== 'unknown' ? installationLabel(item) : item.automatic ? '可自动安装' : '官方指引';
       return `<button class="hub-option" data-action="hub-select" data-client="${esc(item.id)}" ${item.supported || item.added ? '' : 'disabled'}>
         <span class="client-logo">${icon(`client-${esc(logo)}`)}</span>
         <span><strong>${esc(item.name)}</strong><small>${esc(item.publisher)} · ${esc(kinds[item.kind])}</small></span>
-        <small>${esc(status)}</small>${icon('chevron')}</button>`;
+        <span class="hub-option-state">${optionState(item)}</span>${icon('chevron')}</button>`;
     }).join('') || emptyState('未找到匹配的客户端', '可尝试其他名称，或使用通用 API 接入。', command('manual', '通用 API 接入', true), true);
     if (search.next) box.insertAdjacentHTML('beforeend', command('more', '加载更多', true));
+    // Probe only visible rows, without moving focus or reordering while the user types.
+    observer?.disconnect();
+    const queue = [];
+    let busy = 0;
+    const visible = new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        if (entry.isIntersecting) queue.push(entry.target);
+        else if (queue.includes(entry.target)) queue.splice(queue.indexOf(entry.target), 1);
+      }
+      pump();
+    }, { root: elements.drawerBody });
+    function pump() {
+      while (visible === observer && box.isConnected && queue.length && busy < 2) {
+        const row = queue.shift();
+        visible.unobserve(row);
+        busy++;
+        post(`${path}/inspect`, { client: row.dataset.client }).then(item => {
+          if (visible !== observer || !row.isConnected) return;
+          search.entries = search.entries.map(entry => entry.id === item.id ? item : entry);
+          row.querySelector('.hub-option-state').innerHTML = optionState(item);
+        }).catch(error => {
+          if (row.isConnected) row.querySelector('.hub-option-state').textContent = errorMessage(error);
+        }).finally(() => { busy--; pump(); });
+      }
+    }
+    observer = visible;
+    for (const row of box.querySelectorAll('.hub-option:enabled')) {
+      const item = search.entries.find(entry => entry.id === row.dataset.client);
+      if (item.supported && !item.installation.checkedAt) visible.observe(row);
+    }
   }
 
   function catalog(restore = false) {
@@ -134,19 +177,46 @@ export function createHubUI({ store, elements, api, post, openDrawer, closeDrawe
     const members = store.snapshot.clientHub.members;
     if (item.job) store.snapshot.clientHub.job = item.job;
     const index = members.findIndex(member => member.id === item.id);
-    if (index !== -1) members[index] = item;
+    if (index !== -1) members[index] = { ...members[index], ...item };
     else if (item.added) members.push(item);
     if (store.view === 'clients') renderCurrent();
   }
 
   function showInstall(item) {
     const reason = item.installation.code || (item.job?.phase === 'failed' && item.job.code);
+    const blocked = ['ANTIGRAVITY_GATEWAY_CONFLICT', 'ANTIGRAVITY_MANAGED_SETTINGS_UNREADABLE'].includes(reason);
     show(installationLabel(item), `
       <p class="callout">${esc(reason ? errorMessage({ code: reason }) : '安装后重新检测，即可继续原来的配置流程。')}</p>
-      <p><a href="${esc(item.url)}" target="_blank" rel="noopener noreferrer">前往 ${esc(item.publisher)} 官方安装页面 ↗</a></p>
+      ${blocked ? '' : `<p><a href="${esc(item.url)}" target="_blank" rel="noopener noreferrer">前往 ${esc(item.publisher)} 官方${item.installation.status === 'incompatible' ? '更新' : '安装'}页面 ↗</a></p>`}
       ${item.id === 'vscode' ? '<p>请在 VS Code 中确认 GitHub Copilot 扩展已安装并启用。</p>' : ''}
       ${['missing', 'unknown'].includes(item.installation.status) ? command('configure', '手动配置', true) : ''}`,
     previous() + command('retry', '重新检测'));
+  }
+
+  function recovery(error, item) {
+    const code = error.code || '';
+    const model = {
+      LIVE_CLAUDE_MESSAGES_MODEL_REQUIRED: 'Claude',
+      LIVE_RESPONSES_MODEL_REQUIRED: 'Responses',
+      ANTIGRAVITY_GEMINI_MODEL_REQUIRED: 'Gemini',
+      MODEL_NOT_FOUND: '所选',
+    }[code];
+    const auth = /LOGIN_REQUIRED|ACCOUNT_UNAVAILABLE|ACCOUNT_NOT_FOUND|ACCOUNT_CLASSIFICATION/.test(code);
+    const stale = /CATALOG|MODEL_CURSOR/.test(code);
+    const installed = item?.installation.status === 'installed';
+    const title = model ? `当前没有可用的${model === '所选' ? '' : ` ${model} `}模型`
+      : auth ? '请检查账户认证' : stale ? '模型目录暂不可用' : '暂时无法自动接入';
+    const text = model ? '当前路由下没有匹配的模型。请刷新模型目录、切换路由或添加有权限的账户。'
+      : auth ? '请到供应商连接页面登录或更新认证。' : stale ? '请先刷新模型目录，或检查异常账户。' : errorMessage(error);
+    const technical = model || auth || stale;
+    const actions = technical
+      ? command('accounts', auth || stale ? '管理账户' : '添加账户', !auth) + (auth ? '' : command('refresh-models', '刷新模型目录'))
+      : command('retry', '重新检测');
+    show(title, `${installed ? `<p>${icon('check')} ${esc(item.name)} 已安装</p>` : ''}
+      <p role="alert">${esc(text)}</p><div class="hub-inline">${actions}</div>
+      ${technical ? `<details class="hub-advanced"><summary>技术详情</summary><p>${esc(errorMessage(error))}</p></details>` : ''}
+      ${item?.installation.status === 'missing' ? `<p><a href="${esc(item.url)}" target="_blank" rel="noopener noreferrer">官方安装指引 ↗</a></p>` : ''}`,
+    previous() + command('configure', '高级配置', true));
   }
 
   function routes() {
@@ -162,6 +232,7 @@ export function createHubUI({ store, elements, api, post, openDrawer, closeDrawe
 
   async function preview(target = {}, advanced = false, launch = true) {
     const item = selected;
+    retryPreview = { target, advanced, launch };
     const seq = show('正在准备接入', '<p role="status">正在核对安装条件、当前配置和可用模型…</p>');
     plan = null;
     const targets = routes();
@@ -177,14 +248,17 @@ export function createHubUI({ store, elements, api, post, openDrawer, closeDrawe
       const details = release ? `${logDetailRow('安装版本', `${item.publisher} · ${release.version}`)}
         ${logDetailRow('安装位置', release.target)}${logDetailRow('下载来源', new URL(release.url).hostname)}` : '';
       const next = running ? '重启应用' : item.kind === 'cli' ? '新建终端会话' : '启动应用';
-      const body = `<dl class="key-value-list">
-        ${logDetailRow('安装状态', release ? '将自动下载并安装' : installationLabel(item))}
-        ${details}${logDetailRow('路由目标', route?.label || [provider, account].filter(Boolean).join(' / '))}
-        ${logDetailRow('模型', model || all)}
-        ${logDetailRow('配置完成后', launch ? next : '仅保存配置')}
-      </dl>
-      <p class="callout">${release ? '核对安装包摘要和发布者签名后安装。' : ''}${plan.unchanged
-        ? '沿用已有配置，不重复写入。' : '自动备份已有配置，写入成功后加入「我的客户端」。'}</p>
+      const step = (symbol, title, description) => `<li>${icon(symbol)}<div><strong>${esc(title)}</strong><p>${esc(description)}</p></div></li>`;
+      const body = `<ol class="hub-steps">
+        ${step(release ? 'box' : 'check', release ? '自动下载安装' : '已安装',
+          release ? `${item.publisher} · ${release.version} · 校验摘要与签名` : `${item.name} ${item.installation.version || ''}`)}
+        ${step('sliders', plan.unchanged ? '沿用已有配置' : '自动备份并配置网关',
+          `${route?.label || [provider, account].filter(Boolean).join(' / ')} · ${model || all}`)}
+        ${step('bolt', launch ? next : '仅保存配置', launch
+          ? (item.kind === 'cli' ? '不打断已有终端会话' : '完成后请在客户端发起一次对话') : '不启动或重启应用')}
+      </ol>
+      ${release ? `<details class="hub-advanced"><summary>安装详情 · ${esc(release.target)}</summary>
+        <dl class="key-value-list">${details}${logDetailRow('下载地址', release.url)}</dl></details>` : ''}
       ${conflict ? '<label class="hub-confirm"><input type="checkbox" id="hubReplace">当前使用其他配置，确认切换到 Rockfox</label>' : ''}
       ${running && launch ? '<label class="hub-confirm"><input type="checkbox" id="hubRestart">应用正在运行，我已保存工作并同意重启</label>' : ''}
       <details class="hub-advanced" ${advanced ? 'open' : ''}><summary>高级配置</summary>
@@ -192,11 +266,9 @@ export function createHubUI({ store, elements, api, post, openDrawer, closeDrawe
           ${route ? '' : '<option selected disabled>原路由</option>'}
           ${targets.map((t, i) => `<option value="${i}" ${t === route ? 'selected' : ''}>${esc(t.label)}</option>`).join('')}
         </select></label>
-        ${item.id !== 'claude' ? `<label class="field"><span class="field-label">模型</span><select id="hubModel">
-          ${choices.map(id => `<option value="${esc(id || '')}" ${id === model ? 'selected' : ''}>${esc(id || all)}</option>`).join('')}
-        </select></label>` : ''}
+        ${item.id !== 'claude' ? clientModelPicker('hubModel', '模型', choices.filter(Boolean), model,
+          { emptyLabel: choices.includes(null) ? all : '' }) : ''}
         <label class="hub-confirm"><input type="checkbox" id="hubLaunch" ${launch ? 'checked' : ''}>配置完成后${next}</label>
-        ${release ? `<dl class="key-value-list">${logDetailRow('下载地址', release.url)}</dl>` : ''}
         ${files.map(file => `<p class="field-note">${esc(file.path)}</p>${codeBlock(file.diff)}`).join('')}
       </details>`;
       show('确认接入', body, previous() + command('connect', '一键接入'));
@@ -214,9 +286,7 @@ export function createHubUI({ store, elements, api, post, openDrawer, closeDrawe
       };
     } catch (error) {
       if (!current(seq)) return;
-      show('暂时无法自动接入', `<p role="alert">${esc(errorMessage(error))}</p>
-        ${item.installation.status === 'missing' ? `<p><a href="${esc(item.url)}" target="_blank" rel="noopener noreferrer">官方安装指引 ↗</a></p>` : ''}
-        ${command('configure', '高级配置', true)}`, previous() + command('retry', '重新检测'));
+      recovery(error, item);
     }
   }
 
@@ -225,15 +295,24 @@ export function createHubUI({ store, elements, api, post, openDrawer, closeDrawe
       started: '已配置并启动应用。', restarted: '已配置并重启应用。',
       terminal: '已配置并请求打开新终端，请在终端确认运行状态。', saved: '配置已保存。',
     };
-    closeDrawer();
-    if (result.outcome === 'launch_failed') {
-      showToast('已配置，启动失败', result.code ? errorMessage({ code: result.code }) : '请手动启动客户端。', true);
-    } else showToast('已加入我的客户端', messages[result.outcome]);
+    const failed = result.outcome === 'launch_failed';
+    const message = failed ? (result.code ? errorMessage({ code: result.code }) : '请手动启动客户端。') : messages[result.outcome];
+    const installed = plan?.release || result.connect;
+    search = null;
+    show(failed ? '已配置，启动失败' : '客户端配置完成', `
+      <dl class="key-value-list">
+        ${logDetailRow('安装', installed ? '已安装并复检' : '沿用已有应用')}
+        ${logDetailRow('配置', '已加入我的客户端')}
+        ${logDetailRow('启动', message)}
+        ${logDetailRow('调用验证', '等待客户端发起新对话')}
+      </dl><p class="callout">配置已保存。请在客户端中发送消息，再查看请求诊断。</p>`,
+    command('diagnostics', '查看请求诊断', true) + '<button class="button" data-action="close-drawer">完成</button>');
     await loadState({ silent: true });
   }
 
   async function inspect(id) {
     clearTimeout(timer);
+    retryPreview = null;
     const seq = show('正在检测客户端', '<p role="status">正在检查安装位置与兼容性…</p>');
     try {
       const item = await post(`${path}/inspect`, { client: id });
@@ -241,6 +320,12 @@ export function createHubUI({ store, elements, api, post, openDrawer, closeDrawe
       selected = item;
       updateMember(item);
       if (isActive(item.job)) return follow(item.job);
+      if (search && item.added) {
+        const client = clientEntries(store.snapshot).find(entry => entry.id === id);
+        openClientDetails(client);
+        elements.drawerFooter.insertAdjacentHTML('afterbegin', back);
+        return;
+      }
       if (item.automatic && item.installation.status === 'missing') {
         if (item.id !== 'vscode') return preview();
         const release = await post(`${path}/install/preview`, { client: id });
@@ -304,6 +389,30 @@ export function createHubUI({ store, elements, api, post, openDrawer, closeDrawe
 
   async function act(button) {
     const action = button.dataset.action;
+    if (action === 'hub-accounts' || action === 'hub-diagnostics') {
+      const addAccount = button.textContent === '添加账户';
+      closeDrawer();
+      if (action === 'hub-diagnostics') {
+        store.diagnosticOutcome = 'all';
+        store.diagnosticProvider = 'all';
+        store.diagnosticAction = 'all';
+        store.diagnosticSearch = '';
+      }
+      navigate(action === 'hub-accounts' ? 'connections' : 'diagnostics');
+      if (addAccount) document.querySelector('#addAccountProvider')?.focus();
+      return;
+    }
+    if (action === 'hub-refresh-models') {
+      const seq = ++store.drawerSeq;
+      const retry = retryPreview;
+      const provider = retry?.target.provider || 'unified';
+      button.disabled = true;
+      button.textContent = '正在刷新…';
+      await ensureModels(provider, true, retry?.target.account || undefined);
+      if (!current(seq)) return;
+      if (retry) return preview(retry.target, retry.advanced, retry.launch);
+      return inspect(selected.id);
+    }
     if (action === 'hub-back') return catalog(true);
     if (action === 'hub-more') return results(true);
     if (action === 'hub-manual') {
@@ -321,12 +430,6 @@ export function createHubUI({ store, elements, api, post, openDrawer, closeDrawe
     }
     if (action === 'hub-retry') return inspect(selected.id);
     if (action === 'hub-configure') return openConfiguration(selected);
-    if (action === 'hub-remove') {
-      selected = store.snapshot.clientHub.members.find(item => item.id === button.dataset.client);
-      show('从我的客户端移除？', '<p>只移除列表条目。不会卸载应用、停止进程、删除配置或备份，也不会撤销授权或停止已有同步。</p>',
-        cancel + command('confirm-remove', '确认移除'));
-      return;
-    }
     const id = selected?.id || button.dataset.client;
     const seq = ++store.drawerSeq;
     button.disabled = true;
@@ -367,6 +470,29 @@ export function createHubUI({ store, elements, api, post, openDrawer, closeDrawe
   }
   return {
     catalog, inspect, act, stop,
+    remove(id) {
+      selected = store.snapshot.clientHub.members.find(item => item.id === id);
+      show('从我的客户端移除？', '<p>只移除列表条目。不会卸载应用、停止进程、删除配置或备份，也不会撤销授权或停止已有同步。</p>',
+        cancel + command('confirm-remove', '确认移除'));
+    },
+    async run(button) {
+      const id = button.dataset.client;
+      const session = store.snapshot.antigravity.find(item => `antigravity-${item.client}` === id);
+      button.disabled = true;
+      try {
+        const result = await post(`${path}/run`, { client: id, action: button.dataset.run, target: session?.saved, confirm: true });
+        showToast({ opened: '已打开应用', started: '已启动应用', terminal: '已请求新建终端会话' }[result.outcome],
+          '未修改配置或重启已有进程。');
+      } catch (error) {
+        showToast('未能打开客户端', errorMessage(error), true);
+      } finally {
+        button.disabled = false;
+        const item = await post(`${path}/inspect`, { client: id }).catch(error => {
+          showToast('检测失败', errorMessage(error), true);
+        });
+        if (item && store.snapshot.clientHub.members.some(member => member.id === id)) updateMember(item);
+      }
+    },
     get fromCatalog() { return Boolean(search && selected); },
     async refresh(button) {
       if (refreshing || !store.snapshot?.clientHub) return;
@@ -378,7 +504,7 @@ export function createHubUI({ store, elements, api, post, openDrawer, closeDrawe
           if (!button && installation.checkedAt) continue;
           const item = await post(`${path}/inspect`, { client: id });
           const index = store.snapshot.clientHub.members.findIndex(member => member.id === id);
-          if (index !== -1) store.snapshot.clientHub.members[index] = item;
+          if (index !== -1) Object.assign(store.snapshot.clientHub.members[index], item);
         }
       } catch (error) {
         showToast('检测失败', errorMessage(error), true);

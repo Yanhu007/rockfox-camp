@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -23,6 +23,8 @@ const calls = [];
 const launches = [];
 let appRunning = false;
 let cliInstalled = false;
+let hasClaude = false;
+const opened = [];
 const providers = {
   providerIds: () => ['github-personal'],
   providerDefinitions: () => [{ id: 'github-personal', name: 'GitHub Personal', kind: 'github', host: 'github.com' }],
@@ -31,7 +33,7 @@ const providers = {
   githubAccount: async login => login || 'alice',
   githubAccountList: async () => ({ host: 'github.com', defaultAccount: 'alice', activeAccount: 'alice',
     accounts: ['alice', 'bob'].map(login => ({ login, state: 'success', isDefault: login === 'alice' })) }),
-  models: async () => examples.map(([wire, endpoint]) => ({
+  models: async () => examples.filter(([wire]) => hasClaude || wire !== 'messages').map(([wire, endpoint]) => ({
     id: wire === 'responses' ? 'long-model-identifier-for-mobile-layout' : wire === 'chat' ? 'gemini-demo'
       : wire === 'messages' ? 'claude-demo' : `fixture-${wire}`,
     supported_endpoints: [endpoint],
@@ -45,7 +47,9 @@ const gateway = await startGateway({ port: 0, key: 'fixture', home: join(root, '
   directory, env: {}, platform: 'darwin', providers, audit: async () => {},
   clientHubOptions: {
     arch: 'arm64',
-    detect: async entry => ({ status: entry.id === 'antigravity-cli' && !cliInstalled ? 'missing' : 'installed' }),
+    detect: async entry => ({ status: entry.id === 'antigravity-cli' && !cliInstalled ? 'missing' : 'installed',
+      running: entry.id === 'vscode' }),
+    open: async (entry, { running }) => opened.push([entry.id, running]),
     resolve: async () => ({ version: '1.6.1', revision: 'fixture', platform: 'darwin-arm64',
       target: '~/.local/bin/agy', url: 'https://example.invalid/fixture' }),
     install: async ({ phase }) => {
@@ -107,7 +111,7 @@ async function check(browser, viewport) {
         const connect = page.getByRole('button', { name: '一键接入', exact: true });
         await connect.waitFor();
         assert.equal(await page.locator('[data-action="hub-add"]').count(), 0);
-        assert.equal(await page.locator('.hub-advanced').evaluate(el => el.open), false);
+        assert.equal(await page.locator('.hub-advanced[open]').count(), 0);
         await page.keyboard.press('Escape');
         assert.equal(await page.locator('#clientSearch').inputValue(), 'AGY');
         await options.first().click();
@@ -115,11 +119,19 @@ async function check(browser, viewport) {
         assert.equal(cliInstalled, false);
         assert.equal(await page.locator('.client-quick-row').count(), 0);
         await connect.click();
+        await page.getByRole('heading', { name: '客户端配置完成' }).waitFor();
+        await page.getByRole('button', { name: '完成', exact: true }).click();
         await page.locator('.client-quick-row [data-client="antigravity-cli"]').first().waitFor();
         assert.deepEqual(launches, [{ client: 'cli', account: null, model: undefined, restart: false }]);
         for (const id of ['codex', 'claude', 'vscode', 'antigravity-app']) {
           await add.click();
           await page.locator(`.hub-option[data-client="${id}"]`).click();
+          if (id === 'claude') {
+            await page.getByRole('heading', { name: '当前没有可用的 Claude 模型' }).waitFor();
+            await page.locator('[data-action="hub-accounts"]').waitFor();
+            hasClaude = true;
+            await page.locator('[data-action="hub-refresh-models"]').click();
+          }
           if (id === 'vscode') {
             const dir = join(root, 'home', 'Library', 'Application Support', 'Code', 'User');
             await mkdir(dir, { recursive: true });
@@ -136,6 +148,8 @@ async function check(browser, viewport) {
               await page.getByText('仅保存配置', { exact: true }).waitFor();
             }
             await connect.click();
+            await page.getByRole('heading', { name: '客户端配置完成' }).waitFor();
+            await page.getByRole('button', { name: '完成', exact: true }).click();
           }
           await page.locator(`.client-quick-row [data-client="${id}"]`).first().waitFor();
         }
@@ -146,7 +160,7 @@ async function check(browser, viewport) {
       const [refreshContrast] = await page.locator('[data-action="hub-refresh"]').evaluateAll(buttonContrasts);
       assert(refreshContrast >= 4.5, `Client refresh contrast: ${refreshContrast}`);
       const columns = await page.locator('.client-quick-row').evaluateAll(rows => rows.map(row =>
-        ['h2', '.client-state', '[data-action="client-details"]'].map(selector =>
+        ['h2', '.client-state', '[data-action="client-run"]'].map(selector =>
           Math.round(row.querySelector(selector).getBoundingClientRect().left))));
       assert.equal(columns.length, 5);
       for (const positions of columns) assert.deepEqual(positions, columns[0]);
@@ -160,22 +174,62 @@ async function check(browser, viewport) {
       const checkActions = async () => {
         const rows = await page.locator('.client-quick-row').evaluateAll(items => items.map(item => ({
           client: item.querySelector('[data-action="client-details"]').dataset.client,
-          buttons: [...item.querySelectorAll('button')].map(button => button.textContent),
-          primary: [...item.querySelectorAll('.button:not(.secondary)')].map(button => button.textContent),
+          buttons: [...item.querySelectorAll('.client-quick-actions > button')].map(button => button.textContent),
+          menu: [...item.querySelectorAll('.connection-more button')].map(button => button.dataset.action),
         })));
         for (const row of rows) {
-          assert.deepEqual(row.buttons, row.client === 'vscode' ? ['详情', '配置指引'] : ['详情', '备份恢复', '配置']);
-          assert.deepEqual(row.primary, [row.buttons.at(-1)]);
+          assert.equal(row.buttons[0], row.client === 'antigravity-cli' ? '新建会话' : row.client === 'vscode' ? '打开' : '启动');
+          assert.equal(row.buttons[1], row.client === 'vscode' ? '配置指引' : '配置');
+          assert.equal(row.menu.includes('open-client-backups'), row.client !== 'vscode');
         }
       };
       await checkActions();
+      await page.locator('[data-action="client-run"][data-client="vscode"]').click();
+      await page.getByText('已打开应用', { exact: true }).waitFor();
+      assert.deepEqual(opened.at(-1), ['vscode', true]);
+      const codex = page.locator('[data-action="configure-client"][data-client="codex"]');
+      await codex.click();
+      const searchModel = page.locator('[data-model-filter="configModel"]');
+      await searchModel.waitFor();
+      const before = await page.locator('#configModel').inputValue();
+      await searchModel.fill('bob');
+      assert.equal(await page.locator('#configModel').inputValue(), before);
+      await page.keyboard.press('Escape');
+      const configFile = join(root, 'home', '.codex', 'config.toml');
+      const originalConfig = await readFile(configFile, 'utf8');
+      const scopedConfig = `model_provider = "copilot_local_github_personal_bob"
+model = "long-model-identifier-for-mobile-layout"
+[model_providers.copilot_local_github_personal_bob]
+base_url = "${gateway.url}/providers/github-personal/accounts/bob/v1"
+`;
+      try {
+        await writeFile(configFile, scopedConfig);
+        await page.reload();
+        await codex.click();
+        await page.locator('#configModel').waitFor();
+        assert.equal(await page.locator('#configProvider').inputValue(), 'github-personal');
+        assert.equal(await page.locator('#configProviderAccount').inputValue(), 'bob');
+        assert.equal(await page.locator('#configModel').inputValue(), 'long-model-identifier-for-mobile-layout');
+        await page.keyboard.press('Escape');
+        await writeFile(configFile, scopedConfig.replace('long-model-identifier-for-mobile-layout', 'retired-model'));
+        await page.reload();
+        await codex.click();
+        await page.locator('#configModel').waitFor();
+        assert.equal(await page.locator('#configModel').inputValue(), '');
+        assert(await page.locator('[data-action="preview-client-config"]').isDisabled());
+        await page.keyboard.press('Escape');
+      } finally {
+        await writeFile(configFile, originalConfig);
+      }
       for (const [client, account] of [['app', 'bob'], ['cli', 'alice']]) {
         const row = page.locator('.client-quick-row').filter({ hasText: `Google Antigravity ${client === 'app' ? 'App' : 'CLI'}` });
         const configure = row.locator('[data-action="configure-client"]');
-        await row.getByRole('button', { name: '详情' }).click();
+        await row.locator('.connection-more summary').click();
+        await row.getByRole('button', { name: '查看详情' }).click();
         await page.getByText('配置详情', { exact: true }).waitFor();
         assert((await page.locator('#drawerBody').textContent()).includes(`antigravity-${client}.json`));
         await page.keyboard.press('Escape');
+        await row.locator('.connection-more summary').click();
         await row.getByRole('button', { name: '备份恢复' }).click();
         await page.getByText('受管配置备份恢复', { exact: true }).waitFor();
         await page.locator('#drawerBody').getByText(/尚无可用备份|预览恢复/).first().waitFor();
@@ -204,9 +258,8 @@ async function check(browser, viewport) {
         await checkActions();
       }
       assert.deepEqual(launches, [{ client: 'app', account: 'bob', model: 'gemini-demo', restart: false }]);
-      await page.locator('[data-action="configure-client"][data-client="antigravity-cli"]').click();
-      await page.getByRole('button', { name: '新建会话', exact: true }).click();
-      await page.getByText('已请求在新终端启动 agy，请在终端确认运行状态。', { exact: true }).waitFor();
+      await page.locator('[data-action="client-run"][data-client="antigravity-cli"]').click();
+      await page.getByText('已请求新建终端会话', { exact: true }).waitFor();
       assert.deepEqual(launches.at(-1), { client: 'cli', account: null, model: 'github-personal/alice/gemini-demo', restart: false });
       const app = page.locator('[data-action="configure-client"][data-client="antigravity-app"]');
       await app.click();
@@ -232,8 +285,9 @@ async function check(browser, viewport) {
       await page.keyboard.press('Escape');
       assert.equal(launches.length, 3);
       await checkActions();
-      await page.locator('[data-action="client-details"][data-client="antigravity-cli"]').click();
-      await page.locator('[data-action="hub-remove"]').click();
+      const cliRow = page.locator('.client-quick-row').filter({ hasText: 'Google Antigravity CLI' });
+      await cliRow.locator('.connection-more summary').click();
+      await cliRow.locator('[data-action="client-remove"]').click();
       await page.locator('[data-action="hub-confirm-remove"]').click();
       await page.locator('[data-action="client-details"][data-client="antigravity-cli"]').waitFor({ state: 'detached' });
       await page.reload();
@@ -244,7 +298,8 @@ async function check(browser, viewport) {
       await page.locator('#hubModel').waitFor({ state: 'attached' });
       assert.equal(await page.locator('#hubModel').inputValue(), 'github-personal/alice/gemini-demo');
       await page.locator('[data-action="hub-connect"]').click();
-      await page.locator('[data-action="client-details"][data-client="antigravity-cli"]').waitFor();
+      await page.getByRole('button', { name: '完成', exact: true }).click();
+      await cliRow.waitFor();
     }
     if (view !== 'models') continue;
     const groups = page.locator('.catalog-group');

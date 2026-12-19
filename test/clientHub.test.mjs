@@ -28,6 +28,7 @@ test('large catalog searches metadata only and never repopulates deliberately re
   assert.equal(first.total, 500);
   assert.equal(first.entries.length, 24);
   assert.notEqual(hub.catalog({ cursor: first.next }).entries[0].id, first.entries[0].id);
+  assert(!first.entries.some(item => item.added));
   assert.deepEqual(hub.catalog({ q: 'AgY', kind: 'cli' }).entries.map(item => item.id), ['antigravity-cli']);
   assert.equal(probes, 0);
   await hub.inspect('claude');
@@ -38,6 +39,23 @@ test('large catalog searches metadata only and never repopulates deliberately re
   const reopened = createClientManager({ ...options, registry });
   await reopened.initialize(() => assert.fail('must not repeat migration'));
   assert.deepEqual(reopened.members(), []);
+});
+
+test('quick open never starts an exited app or launches a removed member', async t => {
+  const calls = [];
+  let running = true;
+  const hub = createClientManager({
+    ...await fixture(t),
+    detect: async () => ({ status: 'installed', running }),
+    open: async (item, options) => calls.push([item.id, options.running]),
+  });
+  await hub.initialize(() => ['codex']);
+  await hub.runClient('codex', 'open');
+  running = false;
+  await assert.rejects(hub.runClient('codex', 'open'), { code: 'CLIENT_STATE_CHANGED' });
+  await hub.membership('codex', false);
+  await assert.rejects(hub.runClient('codex', 'start'), { code: 'INVALID_CLIENT' });
+  assert.deepEqual(calls, [['codex', true]]);
 });
 
 test('installation requires a confirmed current release, deduplicates, cancels and recovers without replay', async t => {

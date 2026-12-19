@@ -102,6 +102,7 @@ export async function startGateway({
   let closePromise;
   let authority;
   let antigravity;
+  const relays = new Map();
   const admin = createAdminConsole({
     key, providers, directory, home, platform, env,
     maximum, timeoutMs, maximumConcurrent, accountUsage, antigravityLauncher, clientHubOptions,
@@ -120,6 +121,9 @@ export async function startGateway({
     let action = 'unknown';
     let stream = false;
     const requestSource = req.headers['x-rockfox-source'] === 'admin' ? 'admin' : 'client';
+    const relay = req.headers['x-rockfox-relay'];
+    const clientId = relays.get(relay);
+    delete req.headers['x-rockfox-relay'];
     let admitted = false;
     let bytes = 0;
     let modelCount;
@@ -743,6 +747,7 @@ export async function startGateway({
       if (admitted) active--;
       try {
         const terminal = { id, requestSource, action, provider, outcome, phase, code, status: status ?? res.statusCode,
+          ...(clientId && action === 'chat' ? { clientId } : {}),
           durationMs: Date.now() - started, bytes, ...rejection,
           ...(model ? { model, wire: action, stream } : {}),
           ...(providerAccount ? { providerAccount } : {}),
@@ -776,7 +781,19 @@ export async function startGateway({
   });
   authority = `127.0.0.1:${server.address().port}`;
   const url = `http://${authority}`;
-  antigravity = createAntigravityEndpoint({ directory, url, key });
+  antigravity = createAntigravityEndpoint({
+    directory, url, key,
+    async relayChat(endpoint, options, client) {
+      // Only a validated local HTTPS grant can label an inference. Never trust a public client name.
+      const relay = randomUUID();
+      relays.set(relay, `antigravity-${client}`);
+      try {
+        return await fetch(endpoint, { ...options, headers: { ...options.headers, 'X-Rockfox-Relay': relay } });
+      } finally {
+        relays.delete(relay);
+      }
+    },
+  });
   try {
     await antigravity.restore();
   } catch (error) {

@@ -33,6 +33,27 @@ export function supportsClient(entry, platform, arch) {
   return entry.platforms.includes(platform) || entry.platforms.includes(`${platform}-${arch}`);
 }
 
+export async function openDesktop(entry, { home, platform, running }) {
+  if (home !== homedir() || platform !== 'darwin' || process.platform !== platform || !entry.app) {
+    throw new ProxyError('CLIENT_OPEN_UNAVAILABLE', 409);
+  }
+  try {
+    if (running) {
+      // Do not start another instance if the inspected application has exited.
+      await execute('/usr/bin/osascript', ['-e',
+        `if application id "${entry.bundle}" is running then
+           tell application id "${entry.bundle}" to activate
+         else
+           error "not running"
+         end if`], { timeout: 5000 });
+    } else {
+      await execute('/usr/bin/open', [entry.app], { timeout: 10000 });
+    }
+  } catch {
+    throw new ProxyError('CLIENT_OPEN_FAILED', 409);
+  }
+}
+
 export async function findAgy(home = homedir(), env = process.env) {
   const paths = [...(env.PATH || '').split(':'), join(home, '.local', 'bin')];
   if (home === homedir()) paths.push('/opt/homebrew/bin', '/usr/local/bin');
