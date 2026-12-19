@@ -1,0 +1,251 @@
+export const VIEW_META = {
+  overview: { title: '总览' },
+  connections: { title: '供应商连接', eyebrow: '账户管理', subtitle: '管理已添加的账户，复制接入地址或设置供应商默认账户。' },
+  models: { title: '模型目录', eyebrow: '实时目录', subtitle: '只显示当前账户可见模型，并明确 Gateway 实际支持的协议。' },
+  clients: { title: '客户端接入', eyebrow: '配置清单', subtitle: '预览变更、保留备份，再通过客户端完成一次原生验证。' },
+  usage: { title: '用量与配额', eyebrow: 'ACCOUNT & GATEWAY', subtitle: '分别查看账户周期额度、官方账单和经过 Gateway 的真实 Token 消耗。' },
+  diagnostics: { title: '请求诊断', eyebrow: '运行记录', subtitle: '默认关注异常；所有记录均已脱敏，不包含 Prompt 或响应正文。' },
+  settings: { title: '系统信息' },
+};
+
+export const ERROR_LABELS = {
+  ADMIN_SESSION_REQUIRED: '管理会话已过期，请刷新页面。',
+  INVALID_ADMIN_ORIGIN: '仅允许来自本机控制台的请求。',
+  ADMIN_CSRF_ORIGIN_REQUIRED: '管理操作缺少同源请求标识。',
+  GITHUB_LOGIN_REQUIRED: 'GitHub 尚未通过 gh 登录。',
+  GITHUB_LOGIN_IN_PROGRESS: '该 GitHub 域已有登录流程正在进行。',
+  GITHUB_ACCOUNT_CLASSIFICATION_REQUIRED: '请将该 github.com 账户明确归入 EMU 或 Personal Provider。',
+  GITHUB_ACCOUNT_NOT_FOUND: '所选账户不属于当前 Provider。',
+  PROVIDER_ACCOUNT_NOT_FOUND: '所选账户不属于当前 Provider。',
+  PROVIDER_LOGIN_CONFIRMATION_REQUIRED: '请确认启动该 Provider 的登录流程。',
+  M365_LOGIN_REQUIRED: 'Microsoft 365 尚未登录。',
+  M365_PROVIDER_DISABLED: '当前平台不支持 M365 Copilot。',
+  INVALID_LOCAL_KEY: '本机密钥无效。',
+  MODEL_NOT_FOUND: '所选模型不在实时目录中。',
+  MODEL_WIRE_NOT_SUPPORTED: '所选模型不支持这个协议。',
+  INCOMPLETE_MODEL_CATALOG: '模型目录不完整或处于陈旧缓存状态，为保护现有客户端配置已取消写入，请刷新确认目录完整后再重试。',
+  CONFIG_FILE_CHANGED_SINCE_PREVIEW: '目标配置文件在预览后已被外部修改，请重新预览最新差异后再写入。',
+  CLIENT_RESTART_CONFIRMATION_REQUIRED: '请先确认重启客户端应用。',
+  CATALOG_STALE: '目录刷新失败，当前展示的是上次成功缓存。',
+  CATALOG_SNAPSHOT_CHANGED: '读取分页目录期间快照发生变化，请重试。',
+  CATALOG_PAGINATION_LIMIT_EXCEEDED: '模型目录分页超出安全上限。',
+  CONCURRENCY_LIMIT_EXCEEDED: '本机并发请求已达上限，请稍后再试。',
+  LIVE_RESPONSES_MODEL_REQUIRED: 'Codex 需要支持 Responses 的实时模型。',
+  LIVE_CLAUDE_MESSAGES_MODEL_REQUIRED: '当前供应商没有支持 Anthropic Messages（/v1/messages）的可用 Claude 模型，无法配置 Claude Desktop / Claude Code。',
+  CODEX_PROVIDER_ALREADY_CONFIGURED: 'Codex 已存在本地 Gateway 配置，可先检查当前选择。',
+  CLAUDE_BOOTSTRAP_CONFIGURATION_PRESENT: 'Claude 存在 Bootstrap 配置，请先在客户端中处理。',
+  VSCODE_MANUAL_SECRET_REQUIRED: 'VS Code 必须使用原生 Secret Storage，不能在网页写入密钥。',
+  CONFIGURATION_CONFIRMATION_REQUIRED: '请先确认配置变更。',
+  SMOKE_CONFIRMATION_REQUIRED: '请确认发起固定的合成测试。',
+  ADMIN_REQUEST_TOO_LARGE: '管理请求超过大小限制。',
+  SMOKE_NO_TEXT: '测试响应没有返回文本。',
+  REQUEST_TIMEOUT: '请求超时。',
+  GATEWAY_BUSY: '网关并发已满。',
+  UPSTREAM_REJECTED: '上游拒绝了请求。请核对模型权限、协议与已发送参数。',
+  PROVIDER_CHECK_FAILED: '供应商目录查询失败。',
+  COPILOT_QUOTA_HTTP_401: 'GitHub 凭据已失效，请重新登录 gh。',
+  COPILOT_QUOTA_HTTP_403: '当前 GitHub 账户不能读取 Copilot 周期额度。',
+  COPILOT_FEATURE_NOT_AUTHORIZED: '账户已登录，但组织策略未允许当前 Copilot API/CLI 功能。',
+  INVALID_COPILOT_QUOTA: 'Copilot 返回了不可用的周期额度结构。',
+  BILLING_ACCOUNT_REQUIRED: '请选择账单作用域。',
+  INVALID_BILLING_ACCOUNT: '账单账户名称无效。',
+  INVALID_BILLING_SCOPE: '账单作用域无效。',
+  INVALID_BILLING_PERIOD: '账单月份无效。',
+};
+
+export function esc(value) {
+  return String(value ?? '').replace(/[&<>"']/g, character => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#39;',
+  })[character]);
+}
+
+export function icon(name, extra = '') {
+  return `<svg aria-hidden="true" ${extra}><use href="#icon-${name}"></use></svg>`;
+}
+
+export function errorMessage(error) {
+  return ERROR_LABELS[error?.code] || error?.message || '操作失败，请查看诊断日志。';
+}
+
+export function statusLabel(status) {
+  return {
+    success: '成功',
+    connected: '已连接',
+    configured: '已配置',
+    running: '运行中',
+    unverified: '待验证',
+    unsupported: '当前平台不支持',
+    not_configured: '未配置',
+    stale: '目录陈旧',
+    rate_limited: '请求受限',
+    policy_blocked: '策略受限',
+    auth_error: '需要重新认证',
+    error: '异常',
+    failure: '失败',
+    partial: '部分失败',
+    timeout: '超时',
+    cancelled: '已取消',
+    neutral: '未执行',
+    degraded: '已停止新请求',
+  }[status] || status || '未知';
+}
+
+export function statusBadge(status) {
+  return `<span class="status-badge ${esc(status || 'neutral')}">${esc(statusLabel(status))}</span>`;
+}
+
+export function actionLabel(action) {
+  return {
+    health: '健康检查',
+    models: '模型目录',
+    model: '模型详情',
+    messages: 'Messages',
+    responses: 'Responses',
+    tokens: 'Token 计数',
+    chat: 'Chat Completions',
+    embeddings: 'Embedding',
+    images: 'Image Gen',
+    decisions: 'Decision',
+    'client-sync': '客户端同步',
+    'login-m365': 'M365 登录',
+  }[action] || (action === 'unknown' ? '内部请求' : action || '未知操作');
+}
+
+export function outcomeLabel(outcome) {
+  return outcome === 'success' ? '成功' : statusLabel(outcome);
+}
+
+export function formatTime(value, withDate = false) {
+  if (!value) return '—';
+  const date = new Date(value);
+  if (Number.isNaN(date.valueOf())) return '—';
+  return new Intl.DateTimeFormat('zh-CN', withDate
+    ? { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' }
+    : { hour: '2-digit', minute: '2-digit', second: '2-digit' }).format(date);
+}
+
+export function relativeTime(value) {
+  if (!value) return '尚未执行';
+  const elapsed = Date.now() - Date.parse(value);
+  if (!Number.isFinite(elapsed) || elapsed < 0) return formatTime(value);
+  if (elapsed < 60_000) return '刚刚';
+  if (elapsed < 3_600_000) return `${Math.floor(elapsed / 60_000)} 分钟前`;
+  if (elapsed < 86_400_000) return `${Math.floor(elapsed / 3_600_000)} 小时前`;
+  return `${Math.floor(elapsed / 86_400_000)} 天前`;
+}
+
+export function formatDuration(value) {
+  if (!Number.isFinite(value)) return '—';
+  if (value < 1000) return `${Math.round(value)} ms`;
+  if (value < 60_000) return `${(value / 1000).toFixed(value < 10_000 ? 1 : 0)} s`;
+  return `${(value / 60_000).toFixed(1)} min`;
+}
+
+export function formatUptime(seconds) {
+  if (!Number.isFinite(seconds)) return '—';
+  const days = Math.floor(seconds / 86_400);
+  const hours = Math.floor(seconds % 86_400 / 3600);
+  const minutes = Math.floor(seconds % 3600 / 60);
+  if (days) return `${days} 天 ${hours} 小时`;
+  if (hours) return `${hours} 小时 ${minutes} 分钟`;
+  return minutes ? `${minutes} 分钟` : '不到 1 分钟';
+}
+
+export function formatBytes(bytes) {
+  if (!Number.isFinite(bytes)) return '—';
+  if (bytes >= 1024 * 1024) return `${Math.round(bytes / 1024 / 1024)} MiB`;
+  if (bytes >= 1024) return `${Math.round(bytes / 1024)} KiB`;
+  return `${bytes} B`;
+}
+
+export function formatTokens(value) {
+  if (!Number.isFinite(value)) return '—';
+  if (value >= 1_000_000_000) return `${(value / 1_000_000_000).toFixed(value >= 10_000_000_000 ? 0 : 1)}B`;
+  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(value >= 10_000_000 ? 0 : 1)}M`;
+  if (value >= 1000) return `${(value / 1000).toFixed(value >= 100_000 ? 0 : 1)}K`;
+  return Math.round(value).toLocaleString('zh-CN');
+}
+
+export function formatPercent(value, fraction = 0) {
+  return Number.isFinite(value) ? `${value.toFixed(fraction)}%` : '—';
+}
+
+export function formatQuantity(value) {
+  return Number.isFinite(value)
+    ? value.toLocaleString('zh-CN', { maximumFractionDigits: 3 })
+    : '—';
+}
+
+export function formatAmount(value) {
+  return Number.isFinite(value)
+    ? value.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 3 })
+    : '—';
+}
+
+export function planLabel(plan) {
+  if (!plan) return 'GitHub Copilot';
+  const normalized = String(plan)
+    .split(/[_\s-]+/)
+    .filter(Boolean)
+    .map(part => part[0].toUpperCase() + part.slice(1).toLowerCase())
+    .join(' ');
+  return /\bcopilot\b/i.test(normalized) ? normalized : `Copilot ${normalized}`;
+}
+
+export function rangeLabel(range) {
+  return { '1h': '最近 1 小时', '24h': '最近 24 小时', '7d': '最近 7 天', '30d': '最近 30 天' }[range]
+    || range;
+}
+
+export function pageHeader(meta, actions = '') {
+  return `<section class="page-header">
+    <h1>${esc(meta.title)}</h1>
+    ${actions ? `<div class="page-actions">${actions}</div>` : ''}
+  </section>`;
+}
+
+export function emptyState(title, description, action = '', compact = false) {
+  return `<div class="empty-state ${compact ? 'compact' : ''}">
+    <div>
+      <div class="empty-state-icon">${icon('activity')}</div>
+      <h3>${esc(title)}</h3>
+      <p>${esc(description)}</p>
+      ${action}
+    </div>
+  </div>`;
+}
+
+export function overviewMetric(label, value, detail) {
+  return `<div class="overview-metric">
+    <span>${esc(label)}</span>
+    <strong>${esc(value)}</strong>
+    <small>${esc(detail)}</small>
+  </div>`;
+}
+
+export function codeBlock(value) {
+  return `<div class="code-wrap"><pre class="code-block">${esc(value)}</pre><button class="code-copy" data-action="copy-text" data-text="${esc(value)}" aria-label="复制内容">${icon('copy')}</button></div>`;
+}
+
+export function logDetailRow(label, value) {
+  return `<div class="key-value-row"><dt>${esc(label)}</dt><dd class="mono">${esc(value)}</dd></div>`;
+}
+
+export function modelLimit(label, value, suffix = '') {
+  const formatted = Number.isFinite(value) ? Number(value).toLocaleString('zh-CN') : String(value ?? '—');
+  return `<div><span>${esc(label)}</span><strong>${esc(formatted)}${suffix ? `<small>${esc(suffix)}</small>` : ''}</strong></div>`;
+}
+
+export function capabilityLabel(value) {
+  return {
+    tool_calls: '工具调用',
+    parallel_tool_calls: '并行工具',
+    structured_outputs: '结构化输出',
+    vision: '视觉输入',
+    streaming: '流式输出',
+  }[value] || value.replaceAll('_', ' ');
+}

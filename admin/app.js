@@ -1,57 +1,62 @@
-const VIEW_META = {
-  overview: { title: '总览' },
-  connections: { title: '供应商连接', eyebrow: '账户管理', subtitle: '管理已添加的账户，复制接入地址或设置供应商默认账户。' },
-  models: { title: '模型目录', eyebrow: '实时目录', subtitle: '只显示当前账户可见模型，并明确 Gateway 实际支持的协议。' },
-  clients: { title: '客户端接入', eyebrow: '配置清单', subtitle: '预览变更、保留备份，再通过客户端完成一次原生验证。' },
-  usage: { title: '用量与配额', eyebrow: 'ACCOUNT & GATEWAY', subtitle: '分别查看账户周期额度、官方账单和经过 Gateway 的真实 Token 消耗。' },
-  diagnostics: { title: '请求诊断', eyebrow: '运行记录', subtitle: '默认关注异常；所有记录均已脱敏，不包含 Prompt 或响应正文。' },
-  settings: { title: '系统信息' },
-};
-
-const ERROR_LABELS = {
-  ADMIN_SESSION_REQUIRED: '管理会话已过期，请刷新页面。',
-  INVALID_ADMIN_ORIGIN: '仅允许来自本机控制台的请求。',
-  ADMIN_CSRF_ORIGIN_REQUIRED: '管理操作缺少同源请求标识。',
-  GITHUB_LOGIN_REQUIRED: 'GitHub 尚未通过 gh 登录。',
-  GITHUB_LOGIN_IN_PROGRESS: '该 GitHub 域已有登录流程正在进行。',
-  GITHUB_ACCOUNT_CLASSIFICATION_REQUIRED: '请将该 github.com 账户明确归入 EMU 或 Personal Provider。',
-  GITHUB_ACCOUNT_NOT_FOUND: '所选账户不属于当前 Provider。',
-  PROVIDER_ACCOUNT_NOT_FOUND: '所选账户不属于当前 Provider。',
-  PROVIDER_LOGIN_CONFIRMATION_REQUIRED: '请确认启动该 Provider 的登录流程。',
-  M365_LOGIN_REQUIRED: 'Microsoft 365 尚未登录。',
-  M365_PROVIDER_DISABLED: '当前平台不支持 M365 Copilot。',
-  INVALID_LOCAL_KEY: '本机密钥无效。',
-  MODEL_NOT_FOUND: '所选模型不在实时目录中。',
-  MODEL_WIRE_NOT_SUPPORTED: '所选模型不支持这个协议。',
-  INCOMPLETE_MODEL_CATALOG: '模型目录不完整或处于陈旧缓存状态，为保护现有客户端配置已取消写入，请刷新确认目录完整后再重试。',
-  CONFIG_FILE_CHANGED_SINCE_PREVIEW: '目标配置文件在预览后已被外部修改，请重新预览最新差异后再写入。',
-  CLIENT_RESTART_CONFIRMATION_REQUIRED: '请先确认重启客户端应用。',
-  CATALOG_STALE: '目录刷新失败，当前展示的是上次成功缓存。',
-  CATALOG_SNAPSHOT_CHANGED: '读取分页目录期间快照发生变化，请重试。',
-  CATALOG_PAGINATION_LIMIT_EXCEEDED: '模型目录分页超出安全上限。',
-  CONCURRENCY_LIMIT_EXCEEDED: '本机并发请求已达上限，请稍后再试。',
-  LIVE_RESPONSES_MODEL_REQUIRED: 'Codex 需要支持 Responses 的实时模型。',
-  LIVE_CLAUDE_MESSAGES_MODEL_REQUIRED: '当前供应商没有支持 Anthropic Messages（/v1/messages）的可用 Claude 模型，无法配置 Claude Desktop / Claude Code。',
-  CODEX_PROVIDER_ALREADY_CONFIGURED: 'Codex 已存在本地 Gateway 配置，可先检查当前选择。',
-  CLAUDE_BOOTSTRAP_CONFIGURATION_PRESENT: 'Claude 存在 Bootstrap 配置，请先在客户端中处理。',
-  VSCODE_MANUAL_SECRET_REQUIRED: 'VS Code 必须使用原生 Secret Storage，不能在网页写入密钥。',
-  CONFIGURATION_CONFIRMATION_REQUIRED: '请先确认配置变更。',
-  SMOKE_CONFIRMATION_REQUIRED: '请确认发起固定的合成测试。',
-  ADMIN_REQUEST_TOO_LARGE: '管理请求超过大小限制。',
-  SMOKE_NO_TEXT: '测试响应没有返回文本。',
-  REQUEST_TIMEOUT: '请求超时。',
-  GATEWAY_BUSY: '网关并发已满。',
-  UPSTREAM_REJECTED: '上游拒绝了请求。请核对模型权限、协议与已发送参数。',
-  PROVIDER_CHECK_FAILED: '供应商目录查询失败。',
-  COPILOT_QUOTA_HTTP_401: 'GitHub 凭据已失效，请重新登录 gh。',
-  COPILOT_QUOTA_HTTP_403: '当前 GitHub 账户不能读取 Copilot 周期额度。',
-  COPILOT_FEATURE_NOT_AUTHORIZED: '账户已登录，但组织策略未允许当前 Copilot API/CLI 功能。',
-  INVALID_COPILOT_QUOTA: 'Copilot 返回了不可用的周期额度结构。',
-  BILLING_ACCOUNT_REQUIRED: '请选择账单作用域。',
-  INVALID_BILLING_ACCOUNT: '账单账户名称无效。',
-  INVALID_BILLING_SCOPE: '账单作用域无效。',
-  INVALID_BILLING_PERIOD: '账单月份无效。',
-};
+import {
+  ERROR_LABELS,
+  VIEW_META,
+  actionLabel,
+  capabilityLabel,
+  codeBlock,
+  emptyState,
+  errorMessage,
+  esc,
+  formatAmount,
+  formatBytes,
+  formatDuration,
+  formatPercent,
+  formatQuantity,
+  formatTime,
+  formatTokens,
+  formatUptime,
+  icon,
+  logDetailRow,
+  modelLimit,
+  outcomeLabel,
+  overviewMetric,
+  pageHeader,
+  planLabel,
+  rangeLabel,
+  relativeTime,
+  statusBadge,
+  statusLabel,
+} from './modules/format.js';
+import {
+  WIRE_LABELS,
+  classifyModelCategory as modelCategoryOf,
+  endpointLabel,
+  modelCategoryLabel,
+  modelProtocolSummary,
+  modelSupportedWires as modelWires,
+  preferredModel,
+  renderModelDrawerParts,
+  renderModelTableContent,
+  wireForEndpoint,
+} from './modules/models.js';
+import {
+  accountStatus,
+  accountSummaryFromProviders,
+  renderProviderAccountsView,
+} from './modules/accounts.js';
+import {
+  renderUsageModels as renderUsageModelsTable,
+  renderUsageTimeline,
+} from './modules/usage.js';
+import {
+  filterLogRows,
+  logAccount,
+} from './modules/diagnostics.js';
+import {
+  clientDescription,
+  clientStatus,
+  renderClientPreviewParts,
+} from './modules/clients.js';
 
 const store = {
   view: readView(),
@@ -108,24 +113,6 @@ let refreshTimer;
 function readView() {
   const view = window.location.hash.replace(/^#/, '');
   return Object.hasOwn(VIEW_META, view) ? view : 'overview';
-}
-
-function esc(value) {
-  return String(value ?? '').replace(/[&<>"']/g, character => ({
-    '&': '&amp;',
-    '<': '&lt;',
-    '>': '&gt;',
-    '"': '&quot;',
-    "'": '&#39;',
-  })[character]);
-}
-
-function icon(name, extra = '') {
-  return `<svg aria-hidden="true" ${extra}><use href="#icon-${name}"></use></svg>`;
-}
-
-function errorMessage(error) {
-  return ERROR_LABELS[error?.code] || error?.message || '操作失败，请查看诊断日志。';
 }
 
 async function api(path, options = {}) {
@@ -191,33 +178,6 @@ function navigate(view) {
   }
 }
 
-function statusLabel(status) {
-  return {
-    success: '成功',
-    connected: '已连接',
-    configured: '已配置',
-    running: '运行中',
-    unverified: '待验证',
-    unsupported: '当前平台不支持',
-    not_configured: '未配置',
-    stale: '目录陈旧',
-    rate_limited: '请求受限',
-    policy_blocked: '策略受限',
-    auth_error: '需要重新认证',
-    error: '异常',
-    failure: '失败',
-    partial: '部分失败',
-    timeout: '超时',
-    cancelled: '已取消',
-    neutral: '未执行',
-    degraded: '已停止新请求',
-  }[status] || status || '未知';
-}
-
-function statusBadge(status) {
-  return `<span class="status-badge ${esc(status || 'neutral')}">${esc(statusLabel(status))}</span>`;
-}
-
 function providerName(provider) {
   if (provider === 'unified') return '统一 Gateway';
   const state = store.snapshot?.providers?.find(item => item.id === provider);
@@ -278,127 +238,6 @@ function syncProviderSelection() {
     ? selectedProviderAccount()
     : null;
   store.githubAccounts = state?.kind === 'github' ? providerAccountState() : null;
-}
-
-function actionLabel(action) {
-  return {
-    health: '健康检查',
-    models: '模型目录',
-    model: '模型详情',
-    messages: 'Messages',
-    responses: 'Responses',
-    tokens: 'Token 计数',
-    chat: 'Chat Completions',
-    embeddings: 'Embedding',
-    images: 'Image Gen',
-    decisions: 'Decision',
-    'client-sync': '客户端同步',
-    'login-m365': 'M365 登录',
-  }[action] || (action === 'unknown' ? '内部请求' : action || '未知操作');
-}
-
-function outcomeLabel(outcome) {
-  return outcome === 'success' ? '成功' : statusLabel(outcome);
-}
-
-function formatTime(value, withDate = false) {
-  if (!value) return '—';
-  const date = new Date(value);
-  if (Number.isNaN(date.valueOf())) return '—';
-  return new Intl.DateTimeFormat('zh-CN', withDate
-    ? { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' }
-    : { hour: '2-digit', minute: '2-digit', second: '2-digit' }).format(date);
-}
-
-function relativeTime(value) {
-  if (!value) return '尚未执行';
-  const elapsed = Date.now() - Date.parse(value);
-  if (!Number.isFinite(elapsed) || elapsed < 0) return formatTime(value);
-  if (elapsed < 60_000) return '刚刚';
-  if (elapsed < 3_600_000) return `${Math.floor(elapsed / 60_000)} 分钟前`;
-  if (elapsed < 86_400_000) return `${Math.floor(elapsed / 3_600_000)} 小时前`;
-  return `${Math.floor(elapsed / 86_400_000)} 天前`;
-}
-
-function formatDuration(value) {
-  if (!Number.isFinite(value)) return '—';
-  if (value < 1000) return `${Math.round(value)} ms`;
-  if (value < 60_000) return `${(value / 1000).toFixed(value < 10_000 ? 1 : 0)} s`;
-  return `${(value / 60_000).toFixed(1)} min`;
-}
-
-function formatUptime(seconds) {
-  if (!Number.isFinite(seconds)) return '—';
-  const days = Math.floor(seconds / 86_400);
-  const hours = Math.floor(seconds % 86_400 / 3600);
-  const minutes = Math.floor(seconds % 3600 / 60);
-  if (days) return `${days} 天 ${hours} 小时`;
-  if (hours) return `${hours} 小时 ${minutes} 分钟`;
-  return minutes ? `${minutes} 分钟` : '不到 1 分钟';
-}
-
-function formatBytes(bytes) {
-  if (!Number.isFinite(bytes)) return '—';
-  if (bytes >= 1024 * 1024) return `${Math.round(bytes / 1024 / 1024)} MiB`;
-  if (bytes >= 1024) return `${Math.round(bytes / 1024)} KiB`;
-  return `${bytes} B`;
-}
-
-function formatTokens(value) {
-  if (!Number.isFinite(value)) return '—';
-  if (value >= 1_000_000_000) return `${(value / 1_000_000_000).toFixed(value >= 10_000_000_000 ? 0 : 1)}B`;
-  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(value >= 10_000_000 ? 0 : 1)}M`;
-  if (value >= 1000) return `${(value / 1000).toFixed(value >= 100_000 ? 0 : 1)}K`;
-  return Math.round(value).toLocaleString('zh-CN');
-}
-
-function formatPercent(value, fraction = 0) {
-  return Number.isFinite(value) ? `${value.toFixed(fraction)}%` : '—';
-}
-
-function formatQuantity(value) {
-  return Number.isFinite(value)
-    ? value.toLocaleString('zh-CN', { maximumFractionDigits: 3 })
-    : '—';
-}
-
-function formatAmount(value) {
-  return Number.isFinite(value)
-    ? value.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 3 })
-    : '—';
-}
-
-function planLabel(plan) {
-  if (!plan) return 'GitHub Copilot';
-  const normalized = String(plan)
-    .split(/[_\s-]+/)
-    .filter(Boolean)
-    .map(part => part[0].toUpperCase() + part.slice(1).toLowerCase())
-    .join(' ');
-  return /\bcopilot\b/i.test(normalized) ? normalized : `Copilot ${normalized}`;
-}
-
-function rangeLabel(range) {
-  return { '1h': '最近 1 小时', '24h': '最近 24 小时', '7d': '最近 7 天', '30d': '最近 30 天' }[range]
-    || range;
-}
-
-function pageHeader(meta, actions = '') {
-  return `<section class="page-header">
-    <h1>${esc(meta.title)}</h1>
-    ${actions ? `<div class="page-actions">${actions}</div>` : ''}
-  </section>`;
-}
-
-function emptyState(title, description, action = '', compact = false) {
-  return `<div class="empty-state ${compact ? 'compact' : ''}">
-    <div>
-      <div class="empty-state-icon">${icon('activity')}</div>
-      <h3>${esc(title)}</h3>
-      <p>${esc(description)}</p>
-      ${action}
-    </div>
-  </div>`;
 }
 
 function pauseRefresh() {
@@ -733,26 +572,7 @@ function renderCurrent() {
 }
 
 function accountSummary() {
-  const accounts = availableProviders().flatMap(provider => provider.accounts.map(account => ({
-    provider: provider.id,
-    account: accountValue(account),
-    label: `${providerName(provider.id)} / ${account.label || accountValue(account)}`,
-    status: accountStatus(account),
-    stale: Boolean(account.catalog?.stale),
-    error: account.catalog?.error || account.inference?.error || account.auth?.error || null,
-    lastSuccessAt: account.catalog?.lastSuccessAt || account.catalog?.checkedAt || null,
-    count: account.catalog?.modelCount,
-  })));
-  const catalogs = accounts.filter(item => Number.isFinite(item.count));
-  const staleAccounts = accounts.filter(item => item.stale);
-  return {
-    total: accounts.length,
-    usable: accounts.filter(item => item.status === '可用').length,
-    connected: accounts.filter(item => ['可用', '已连接'].includes(item.status)).length,
-    staleCount: staleAccounts.length,
-    issues: accounts.filter(item => !['可用', '已连接'].includes(item.status)),
-    models: catalogs.length ? catalogs.reduce((sum, item) => sum + item.count, 0) : null,
-  };
+  return accountSummaryFromProviders(availableProviders(), { providerName, accountValue });
 }
 
 function renderOverview() {
@@ -826,40 +646,6 @@ function renderOverview() {
     </section>`;
 }
 
-function overviewMetric(label, value, detail) {
-  return `<div class="overview-metric">
-    <span>${esc(label)}</span>
-    <strong>${esc(value)}</strong>
-    <small>${esc(detail)}</small>
-  </div>`;
-}
-
-function accountStatus(account) {
-  if (account.overallState) {
-    if (account.overallState === 'auth_error') return '需要重新认证';
-    if (account.overallState === 'rate_limited') return '请求受限';
-    if (account.overallState === 'policy_blocked') return '策略受限';
-    if (account.overallState === 'stale') return '目录陈旧';
-    if (account.overallState === 'error') return '连接失败';
-    if (account.overallState === 'connected') {
-      return account.inference?.outcome === 'success' ? '可用' : '已连接';
-    }
-    return '待验证';
-  }
-  const { state, catalog, inference } = account;
-  const errors = [catalog?.error, inference?.error];
-  if ((state && !['success', 'unknown'].includes(state))
-    || errors.some(code => ['GITHUB_LOGIN_REQUIRED', 'M365_LOGIN_REQUIRED', 'M365_AUTH_FAILED', 'INVALID_PROVIDER_TOKEN'].includes(code))) {
-    return '需要重新认证';
-  }
-  if (errors.some(code => /429|RATE_LIMIT/i.test(String(code || '')))) return '请求受限';
-  if (errors.includes('COPILOT_FEATURE_NOT_AUTHORIZED')) return '策略受限';
-  if (catalog?.stale) return '目录陈旧';
-  if (errors.some(Boolean) || (inference && inference.outcome !== 'success')) return '连接失败';
-  if (inference?.outcome === 'success') return '可用';
-  return catalog ? '已连接' : '待验证';
-}
-
 function renderConnections() {
   const providers = store.snapshot.providers;
   const connected = providers.filter(provider => provider.accounts?.length);
@@ -872,89 +658,16 @@ function renderConnections() {
       </select>
     </label>
   `)}
-    ${renderProviderAccounts(connected)}`;
-}
-
-function renderProviderAccounts(providers) {
-  const unassigned = providerState('github-personal')?.unassignedAccounts || [];
-  const rows = providers.flatMap(provider =>
-    provider.accounts.map(account => {
-      const accountId = accountValue(account);
-      const accountUrl = providerEndpoint(provider.id, accountId);
-      const label = account.label || account.login || account.id;
-      const { auth, catalog, inference } = account;
-      const status = accountStatus(account);
-      const ready = provider.supported && status !== '需要重新认证';
-      const multiple = provider.accounts.length > 1;
-      const busy = store.loadingModels.has(modelCacheKey(provider.id, accountId));
-      const target = `data-provider="${esc(provider.id)}" data-account="${esc(accountId)}"`;
-      const authText = auth?.state === 'ready' || !auth ? '身份正常' : '需重新认证';
-      const catalogText = !catalog ? '目录未检查'
-        : catalog.stale
-          ? `目录陈旧（${catalog.modelCount ?? 0} 模型缓存）`
-          : catalog.error
-            ? (catalog.state === 'rate_limited' ? '目录受限 (429)' : '目录异常')
-            : `目录 ${catalog.modelCount} 个模型`;
-      const catalogTip = catalog?.error
-        ? `${ERROR_LABELS[catalog.error] || catalog.error}${catalog.lastSuccessAt ? ` · 上次成功 ${relativeTime(catalog.lastSuccessAt)}` : ''}`
-        : relativeTime(catalog?.lastSuccessAt || catalog?.checkedAt);
-      const inferenceText = !inference ? '推理未验证'
-        : inference.outcome === 'success' ? '推理成功'
-          : inference.category === 'rate_limited' ? '推理受限 (429)'
-            : inference.category === 'local_limit' ? '本机并发受限'
-              : `推理${outcomeLabel(inference.outcome)}`;
-      return `<article class="connection-row">
-        ${providerLogo(provider.id)}
-        <div class="connection-info">
-          <div class="connection-title">
-            <strong>${esc(provider.shortName || provider.name)}</strong>
-            <span>${esc(label)}</span>
-            ${multiple && account.isDefault ? '<span class="account-tag default">默认</span>' : ''}
-            <span class="connection-status" data-status="${status}">${provider.supported ? status : '平台不支持'}</span>
-          </div>
-          <div class="connection-checks">
-            <span>${esc(authText)}</span>
-            <span title="${esc(catalogTip)}">${esc(catalogText)}</span>
-            <span title="${esc(ERROR_LABELS[inference?.error] || inference?.error || relativeTime(inference?.checkedAt))}">${esc(inferenceText)}</span>
-          </div>
-        </div>
-        <div class="connection-actions">
-          <button class="button small secondary" data-action="copy-text" data-text="${esc(accountUrl)}" title="${esc(accountUrl)}">${icon('copy')}复制地址</button>
-          <button class="button small" data-action="open-provider-test" ${target} ${!ready || busy ? 'disabled' : ''}>${icon('bolt')}${busy ? '检查中…' : '测试'}</button>
-          <details class="connection-more" name="connection-actions">
-            <summary aria-label="${esc(label)} 的更多操作" title="更多操作">•••</summary>
-            <div>
-              <button data-action="refresh-provider" ${target} ${!ready || busy ? 'disabled' : ''}>刷新目录</button>
-              <button data-action="account-models" ${target}>查看模型</button>
-              <button data-action="account-usage" ${target}>查看用量</button>
-              ${multiple && !account.isDefault ? `<button data-action="set-default-provider-account" ${target}>设为默认</button>` : ''}
-              <button data-action="account-reauth" ${target} ${provider.supported ? '' : 'disabled'}>重新认证</button>
-            </div>
-          </details>
-        </div>
-      </article>`;
-    }));
-  const unassignedRows = unassigned.length
-    ? `<section class="github-accounts-panel"><header class="github-accounts-heading"><div><span class="account-panel-kicker">GITHUB.COM CLASSIFICATION</span><h2>等待分类的 github.com 账户</h2><p>自动识别失败时必须明确归入 EMU 或 Personal，不能跨 Provider 复用。</p></div></header><div class="github-account-list">${unassigned.map(account =>
-      `<div class="github-account-row"><div class="github-account-avatar">${esc(account.login.slice(0, 2).toUpperCase())}</div><div class="github-account-main"><strong>${esc(account.login)}</strong><small>${esc(account.classificationError || '')}</small></div><div class="github-account-actions"><button class="button small" data-action="assign-provider-account" data-provider="github-emu" data-account="${esc(account.login)}">归入 EMU</button><button class="button small secondary" data-action="assign-provider-account" data-provider="github-personal" data-account="${esc(account.login)}">归入 Personal</button></div></div>`,
-    ).join('')}</div></section>`
-    : '';
-  return `<div class="provider-account-workspace">
-    <section class="github-accounts-panel account-directory">
-      <header class="panel-header compact"><h2>已添加的账户 · ${rows.length}</h2>
-        <div class="github-accounts-actions">
-          <button class="button small secondary" data-action="refresh-github-accounts">刷新账户</button>
-          ${rows.length ? `<button class="button small secondary" data-action="refresh-models-all">${icon('refresh')}刷新全部目录</button>` : ''}
-        </div>
-      </header>
-      <div class="github-account-list">${rows.join('') || emptyState('尚未添加账户', '点击「添加账户」，选择供应商并完成登录。', '', true)}</div>
-      <div class="unified-account-route">
-      <div><strong>统一 Gateway 接入</strong><span>合并所有已登录 GitHub 账户与支持的其他 Provider，模型按来源分组。</span></div>
-      <code>${esc(store.snapshot.gateway.url)}/v1</code>
-      <button class="button small secondary" data-action="copy-text" data-text="${esc(`${store.snapshot.gateway.url}/v1`)}">${icon('copy')}复制统一地址</button>
-    </div></section>
-    ${unassignedRows}
-  </div>`;
+    ${renderProviderAccountsView({
+      providers: connected,
+      unassigned: providerState('github-personal')?.unassignedAccounts || [],
+      gatewayUrl: store.snapshot.gateway.url,
+      loadingModels: store.loadingModels,
+      accountValue,
+      providerEndpoint,
+      providerLogo,
+      modelCacheKey,
+    })}`;
 }
 
 function availableProviders() {
@@ -1056,187 +769,21 @@ function renderModels() {
   </section>`;
 }
 
-function endpointLabel(endpoint) {
-  if (endpoint === '/responses') return 'Responses';
-  if (endpoint === '/v1/messages') return 'Messages';
-  if (endpoint === '/chat/completions') return 'Chat';
-  if (endpoint === '/embeddings' || endpoint === '/v1/embeddings') return 'Embeddings';
-  if (endpoint === 'ws:/responses') return 'WS Responses';
-  if (endpoint.includes('count_tokens')) return '计数';
-  if (endpoint.includes('compact')) return '压缩';
-  if (endpoint.includes('/images/')) return 'Images';
-  if (endpoint.includes('/decisions')) return 'Decisions';
-  if (endpoint.includes('/systemone')) return 'SystemOne';
-  return endpoint;
-}
-
-function wireForEndpoint(endpoint) {
-  if (endpoint === '/responses') return 'responses';
-  if (endpoint === '/v1/messages') return 'messages';
-  if (endpoint === '/chat/completions') return 'chat';
-  if (endpoint === '/embeddings' || endpoint === '/v1/embeddings') return 'embeddings';
-  if (endpoint === '/v1/images/generations') return 'images';
-  if (endpoint === '/v1/decisions') return 'decisions';
-  if (endpoint === '/v1/systemone') return 'systemone';
-  return '';
-}
-
-function preferredModel(models) {
-  const preferredIds = [
-    'gpt-6.1-sol',
-    'gpt-5.6-sol',
-    'gpt-61-sol',
-    'claude-haiku-5.5',
-    'claude-sonnet-4.5',
-  ];
-  for (const id of preferredIds) {
-    const match = models.find(model => model.id === id);
-    if (match) return match;
-  }
-  return models.find(model =>
-    Array.isArray(model.supported_endpoints)
-      && model.supported_endpoints.includes('/responses'))
-    || models[0];
-}
-
-function modelCategoryOf(model) {
-  if (model?.category) return model.category;
-  const endpoints = Array.isArray(model?.supported_endpoints) ? model.supported_endpoints : [];
-  const type = typeof model?.capabilities?.type === 'string' ? model.capabilities.type.toLowerCase() : '';
-  if (endpoints.some(ep => ['/responses', '/v1/messages', '/chat/completions'].includes(ep))) return 'chat';
-  if (type === 'embeddings' || endpoints.some(ep => ep === '/embeddings' || ep === '/v1/embeddings')) return 'embedding';
-  if (type === 'image' || endpoints.some(ep => ep.startsWith('/v1/images/'))) return 'image';
-  if (type === 'decisions' || endpoints.some(ep => ep === '/v1/decisions' || ep === '/v1/systemone')) return 'decision';
-  return 'others';
-}
-
-function modelCategoryLabel(category) {
-  return {
-    chat: 'Chat',
-    embedding: 'Embedding',
-    image: 'Image Gen',
-    decision: 'Decision',
-    others: 'Others',
-  }[category] || 'Others';
-}
-
-function modelWires(model) {
-  const endpoints = Array.isArray(model?.supported_endpoints) ? model.supported_endpoints : [];
-  const category = modelCategoryOf(model);
-  const wires = [];
-  if (endpoints.includes('/responses')) wires.push('responses');
-  if (endpoints.includes('/v1/messages')) wires.push('messages');
-  if (endpoints.includes('/chat/completions')) wires.push('chat');
-  if (category === 'embedding') wires.push('embeddings');
-  if (endpoints.includes('/v1/images/generations') || category === 'image') wires.push('images');
-  if (endpoints.includes('/v1/decisions')) wires.push('decisions');
-  if (endpoints.includes('/v1/systemone')) wires.push('systemone');
-  return [...new Set(wires)];
-}
-
-function modelProtocolSummary(model, category, protocols) {
-  if (category === 'chat') return protocols.join(' · ');
-  if (category === 'embedding') return '/v1/embeddings';
-  if (category === 'image') {
-    const endpoints = (model.supported_endpoints || []).filter(ep => ep.startsWith('/v1/images/'));
-    return endpoints.length ? endpoints.join(' · ') : '/v1/images/generations';
-  }
-  if (category === 'decision') {
-    const endpoints = (model.supported_endpoints || []).filter(ep => ep === '/v1/decisions' || ep === '/v1/systemone');
-    return endpoints.length ? endpoints.join(' · ') : '/v1/decisions';
-  }
-  return '暂不对外提供';
-}
-
-function filteredModels(models) {
-  const query = store.modelSearch.trim().toLowerCase();
-  return models.filter(model => {
-    const category = modelCategoryOf(model);
-    if (!store.modelCategories.has(category)) return false;
-    const text = [model.id, model.display_name, model.name, model.groupLabel, modelCategoryLabel(category)].join(' ').toLowerCase();
-    return text.includes(query) && (store.wireFilter === 'all'
-      || modelWires(model).includes(store.wireFilter));
-  });
-}
-
-function renderCatalogRow(model) {
-  const endpoints = Array.isArray(model.supported_endpoints) ? model.supported_endpoints : [];
-  const protocols = endpoints.filter(wireForEndpoint).map(endpointLabel);
-  const category = modelCategoryOf(model);
-  const wires = modelWires(model);
-  const protocolText = modelProtocolSummary(model, category, protocols);
-  const id = esc(model.id);
-  const name = model.display_name || model.name || model.catalogModelId;
-  const exactProvider = store.selectedProvider === 'unified'
-    ? (model.provider || 'unified')
-    : store.selectedProvider;
-  const exactAccount = model.providerAccount || model.githubAccount
-    || (exactProvider === 'unified' ? '' : selectedProviderAccount(exactProvider) || '');
-  const exactModelId = store.selectedProvider === 'unified'
-    ? (model.catalogModelId || model.id)
-    : model.id;
-  const target = `data-provider="${esc(exactProvider)}" data-account="${esc(exactAccount)}" data-model="${esc(exactModelId)}" data-list-model="${id}"`;
-  return `<tr>
-    <td><button class="catalog-name" data-action="open-model" ${target} title="${id}">
-      <strong>${esc(name || model.id)}</strong>
-    </button></td>
-    <td class="catalog-category"><span class="category-badge ${esc(category)}">${esc(modelCategoryLabel(category))}</span></td>
-    <td class="catalog-protocol">${esc(protocolText)}</td>
-    <td><div class="catalog-actions">
-      <button class="model-test-button" data-action="copy-text" data-text="${id}" title="复制模型 ID: ${id}" aria-label="复制模型 ID ${id}">${icon('copy')}</button>
-      <button class="model-test-button" data-action="test-model" ${target} ${wires.length ? '' : 'disabled title="Others 类别暂不对外提供"'}>${icon('bolt')}测试推理</button>
-    </div></td>
-  </tr>`;
-}
-
 function renderModelTable() {
-  if (store.loadingModels.has(modelCacheKey())) {
-    return `<div class="loading-shell" style="padding:28px"><div class="skeleton skeleton-card"></div></div>`;
-  }
-  const models = store.models[modelCacheKey()];
-  const provider = store.snapshot.providers.find(item => item.id === store.selectedProvider);
-  if (store.selectedProvider !== 'unified' && !provider?.supported) {
-    return emptyState('当前平台不支持该供应商', provider?.platformNote || '');
-  }
-  if (!models) {
-    return emptyState('尚未读取实时模型目录', '模型名称与协议会随当前账户授权实时变化。',
-      `<button class="button small" data-action="refresh-provider" data-provider="${esc(store.selectedProvider)}">${icon('refresh')}读取实时目录</button>`);
-  }
-  const unified = store.selectedProvider === 'unified';
-  const catalog = unified ? models.filter(model => !model.isDefaultAlias) : models;
-  const filtered = filteredModels(catalog);
-  const catalogResult = store.modelCatalogs[modelCacheKey()];
-  const groups = new Map();
-  for (const model of filtered) {
-    const key = unified ? model.group || model.provider : store.selectedProvider;
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key).push(model);
-  }
-  const count = new Set(filtered.map(model => model.catalogModelId || model.id)).size;
-  const tables = [...groups.values()].map(rows => {
-    const first = rows[0];
-    const label = first.groupLabel || first.group || providerName(first.provider || store.selectedProvider);
-    const table = `<table aria-label="${esc(label)}">
-      <thead><tr><th>模型</th><th>类别</th><th>协议 / 端点</th><th>操作</th></tr></thead>
-      <tbody>${rows.map(renderCatalogRow).join('')}</tbody>
-    </table>`;
-    return unified ? `<details class="catalog-group" open>
-      <summary>${esc(label)} <span>${rows.length} 个模型</span></summary>${table}
-    </details>` : table;
-  }).join('');
-  const staleWarning = catalogResult?.stale || catalogResult?.refresh?.ok === false
-    ? `<div class="callout warning model-catalog-warning">${icon('alert')}<span>目录刷新失败（${esc(ERROR_LABELS[catalogResult.refresh?.error || catalogResult.refresh_error?.code] || catalogResult.refresh?.error || catalogResult.refresh_error?.code || '上游暂不可用')}），当前展示上次成功缓存${catalogResult.lastSuccessAt ? `（${esc(formatTime(catalogResult.lastSuccessAt, true))}）` : ''}；客户端自动同步已暂停以保护现有配置。</span></div>`
-    : '';
-  const partialWarning = catalogResult?.partial
-    ? `<div class="callout warning model-catalog-warning">${icon('alert')}<span>统一目录已跳过 ${catalogResult.errors.length} 个当前不可用或陈旧实例；可用 Provider 仍可正常使用，但客户端目录写入会等待目录完整。</span></div>`
-    : '';
-  return `${staleWarning}${partialWarning}
-  <div class="model-table-summary" role="status">
-    <span><strong>${count}</strong> 个模型 · <strong>${groups.size}</strong> 个账户实例</span>
-    <span>显示 ${filtered.length} / ${catalog.length} 条记录${unified ? ' · 已隐藏默认别名' : ''}${catalogResult?.lastSuccessAt ? ` · 目录时间 ${esc(relativeTime(catalogResult.lastSuccessAt))}` : ''}</span>
-  </div>
-  <div class="catalog-results" data-layout="${store.modelLayout}">${tables ||
-    emptyState('没有匹配的模型', '调整搜索关键词或协议筛选。', '', true)}</div>`;
+  const key = modelCacheKey();
+  return renderModelTableContent({
+    loading: store.loadingModels.has(key),
+    models: store.models[key],
+    provider: store.snapshot.providers.find(item => item.id === store.selectedProvider),
+    selectedProvider: store.selectedProvider,
+    selectedAccount: selectedProviderAccount(),
+    catalogResult: store.modelCatalogs[key],
+    search: store.modelSearch,
+    categories: store.modelCategories,
+    wireFilter: store.wireFilter,
+    layout: store.modelLayout,
+    providerName,
+  });
 }
 
 async function ensureModels(provider, force = false, account = selectedProviderAccount(provider)) {
@@ -1283,30 +830,6 @@ async function ensureModels(provider, force = false, account = selectedProviderA
   }
 }
 
-function capabilityLabel(value) {
-  return {
-    tool_calls: '工具调用',
-    parallel_tool_calls: '并行工具',
-    structured_outputs: '结构化输出',
-    vision: '视觉输入',
-    streaming: '流式输出',
-  }[value] || value.replaceAll('_', ' ');
-}
-
-function renderModelCapability(model) {
-  const capabilities = model.capabilities || {};
-  const limits = capabilities.limits || {};
-  const vision = limits.vision || {};
-  const supports = Object.entries(capabilities.supports || {})
-    .filter(([, value]) => value === true || Array.isArray(value) && value.length)
-    .map(([name, value]) => ({
-      name: capabilityLabel(name),
-      value: Array.isArray(value) ? value.join(' / ') : null,
-    }));
-  const endpoints = Array.isArray(model.supported_endpoints) ? model.supported_endpoints : [];
-  return { capabilities, limits, vision, supports, endpoints };
-}
-
 async function openModelDrawer(provider, modelId, account = '', listModelId = '') {
   const list = store.models[modelCacheKey(store.selectedProvider)] || store.models[modelCacheKey(provider, account)] || [];
   const model = list.find(item =>
@@ -1332,90 +855,11 @@ async function openModelDrawer(provider, modelId, account = '', listModelId = ''
 }
 
 function renderModelDrawer(model, provider, usage, account = '', exactModelId = model.catalogModelId || model.id) {
-  const { capabilities, limits, vision, supports, endpoints } = renderModelCapability(model);
-  const stats = usage?.byModel?.find(item =>
-    (provider !== 'unified' ? item.provider === provider : item.provider === model.provider)
-    && item.model === (model.catalogModelId || model.id)
-    && (!model.providerAccount || item.providerAccount === model.providerAccount)
-    && (!model.githubAccount || item.githubAccount === model.githubAccount));
-  const policyState = model.policy?.state || '未声明';
-  const category = modelCategoryOf(model);
-  const declaredEndpoints = [...endpoints];
-  if (category === 'embedding' && !declaredEndpoints.some(ep => ep === '/embeddings' || ep === '/v1/embeddings')) {
-    declaredEndpoints.push('/v1/embeddings');
-  } else if (category === 'image' && !declaredEndpoints.includes('/v1/images/generations')) {
-    declaredEndpoints.push('/v1/images/generations');
-  }
-  const endpointRows = declaredEndpoints.map(endpoint => ({
-    endpoint,
-    status: wireForEndpoint(endpoint) ? 'Gateway 已实现'
-      : endpoint === 'ws:/responses' ? '上游 WebSocket 声明 · Gateway 未代理'
-        : '目录声明 · 当前未使用',
-  }));
-  elements.drawerBody.innerHTML = `
-    <section class="model-identity">
-      <span class="model-id-badge">${esc(model.vendor || providerName(provider))}</span>
-      <code>${esc(model.id)}</code>
-      <p>${esc(model.preview ? 'Preview 模型' : '正式模型')} · ${esc(policyState)} · ${esc(model.model_picker_category || '未分类')}</p>
-      ${model.policy?.terms ? `<p>${esc(model.policy.terms)}</p>` : ''}
-    </section>
-    <section class="drawer-section model-detail-section">
-      <p class="drawer-section-title">容量与类型</p>
-      <div class="model-limit-grid">
-        ${modelLimit('Context', limits.max_context_window_tokens, 'tokens')}
-        ${modelLimit('Prompt', limits.max_prompt_tokens, 'tokens')}
-        ${modelLimit('Output', limits.max_output_tokens, 'tokens')}
-        ${modelLimit('类型', capabilities.type || '—')}
-      </div>
-    </section>
-    <section class="drawer-section model-detail-section">
-      <p class="drawer-section-title">能力</p>
-      <div class="model-capability-list">${supports.length
-        ? supports.map(item => `<div><span>${esc(item.name)}</span><strong>${esc(item.value || '支持')}</strong></div>`).join('')
-        : '<p class="field-note">目录没有声明额外能力。</p>'}</div>
-      ${vision && Object.keys(vision).length ? `<dl class="key-value-list">
-        ${logDetailRow('图片上限', vision.max_prompt_images === undefined ? '—' : `${vision.max_prompt_images} 张`)}
-        ${logDetailRow('单图上限', formatBytes(vision.max_prompt_image_size))}
-        ${logDetailRow('图片类型', Array.isArray(vision.supported_media_types)
-          ? vision.supported_media_types.join(', ') : '—')}
-      </dl>` : ''}
-    </section>
-    <details class="drawer-section model-detail-section catalog-technical">
-      <summary>技术信息与协议支持</summary>
-      <dl class="key-value-list">
-        ${logDetailRow('Vendor', model.vendor || '—')}
-        ${logDetailRow('Family', capabilities.family || model.version || '—')}
-        ${logDetailRow('Tokenizer', capabilities.tokenizer || '—')}
-        ${logDetailRow('Version', model.version || '—')}
-      </dl>
-      <div class="model-endpoint-list">${endpointRows.map(item =>
-        `<div><code>${esc(item.endpoint)}</code><span>${esc(item.status)}</span></div>`).join('')}</div>
-    </details>
-    <section class="drawer-section model-detail-section">
-      <p class="drawer-section-title">Gateway 近 30 天统计</p>
-      ${stats ? `<div class="model-stats-grid">
-        ${modelLimit('请求', stats.requests)}
-        ${modelLimit('Total tokens', stats.totalTokens)}
-        ${modelLimit('缓存读取', stats.cachedTokens)}
-        ${modelLimit('P95', stats.p95LatencyMs, 'ms')}
-      </div>` : `<div class="callout">${icon('info')}<span>当前 Gateway 尚无该模型的成功 usage 记录。</span></div>`}
-    </section>
-    ${model.warning_message ? `<div class="callout warning">${icon('alert')}<span>${esc(model.warning_message)}</span></div>` : ''}
-  `;
-  const wires = modelWires(model);
-  const canCodex = wires.includes('responses');
-  const canClaude = /^claude-/i.test(exactModelId) && wires.includes('messages');
-  const targetAttrs = `data-provider="${esc(provider)}" data-account="${esc(account)}" data-model="${esc(exactModelId)}"`;
-  elements.drawerFooter.innerHTML = `
-    <button class="button secondary" data-action="copy-text" data-text="${esc(model.id)}">${icon('copy')}复制模型 ID</button>
-    ${canCodex ? `<button class="button secondary" data-action="configure-from-model" data-client="codex" ${targetAttrs}>配置 Codex</button>` : ''}
-    ${canClaude ? `<button class="button secondary" data-action="configure-from-model" data-client="claude" ${targetAttrs}>配置 Claude</button>` : ''}
-    <button class="button" data-action="test-model" ${targetAttrs} ${wires.length ? '' : 'disabled'}>${icon('bolt')}测试推理</button>`;
-}
-
-function modelLimit(label, value, suffix = '') {
-  const formatted = Number.isFinite(value) ? Number(value).toLocaleString('zh-CN') : String(value ?? '—');
-  return `<div><span>${esc(label)}</span><strong>${esc(formatted)}${suffix ? `<small>${esc(suffix)}</small>` : ''}</strong></div>`;
+  const { body, footer } = renderModelDrawerParts({
+    model, provider, usage, account, exactModelId, providerName,
+  });
+  elements.drawerBody.innerHTML = body;
+  elements.drawerFooter.innerHTML = footer;
 }
 
 async function refreshAllProviders() {
@@ -1431,24 +875,6 @@ async function refreshAllProviders() {
   showToast(failures ? '部分连接未验证' : '连接已刷新',
     failures ? `${failures} 个账户未能读取实时模型目录。` : '账户状态已按实时模型目录更新。',
     Boolean(failures));
-}
-
-function clientDescription(client) {
-  return {
-    codex: '选择 Responses 模型，添加并切换供应商。',
-    claude: '新建并选用独立的 Claude-3p 配置。',
-    vscode: '在 VS Code 中添加自定义端点并保存密钥。',
-  }[client.id] || '';
-}
-
-function clientStatus(client) {
-  return {
-    configured: '已接入',
-    different_url: '未接入',
-    inactive: '未接入',
-    not_configured: '未接入',
-    error: '配置异常',
-  }[client.status] || '未接入';
 }
 
 function renderClients() {
@@ -1619,54 +1045,8 @@ function renderOverviewTrend(usage) {
   </section>`;
 }
 
-function renderUsageTimeline(summary, showCache = false) {
-  if (!summary || !summary.timeline?.some(bucket => bucket.totalTokens > 0)) {
-    return emptyState('这段时间还没有可统计的 usage',
-      '请求成功并返回 token usage 后，会在这里显示输入、输出与缓存趋势。', '', true);
-  }
-  const maximum = Math.max(1, ...summary.timeline.map(bucket => bucket.totalTokens));
-  return `<div class="usage-timeline">${summary.timeline.map((bucket, index) => {
-    const input = bucket.totalTokens ? bucket.inputTokens / maximum * 100 : 0;
-    const output = bucket.totalTokens ? bucket.outputTokens / maximum * 100 : 0;
-    const label = summary.range === '7d' || summary.range === '30d'
-      ? new Intl.DateTimeFormat('zh-CN', { month: '2-digit', day: '2-digit' }).format(new Date(bucket.timestamp))
-      : new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit' }).format(new Date(bucket.timestamp));
-    const tooltip = `${label} · 输入 ${formatTokens(bucket.inputTokens)} · 输出 ${formatTokens(bucket.outputTokens)}`
-      + (showCache ? ` · 缓存命中率 ${formatPercent(bucket.cacheHitRate, 1)}` : '');
-    return `<div class="usage-time-bucket" title="${esc(tooltip)}" aria-label="${esc(tooltip)}" role="img">
-      ${showCache && Number.isFinite(bucket.cacheHitRate) ? `<i class="cache-point" style="bottom:${bucket.cacheHitRate}%"></i>` : ''}
-      <div class="usage-time-bars">
-        <span class="usage-input" style="height:${Math.max(bucket.inputTokens ? 4 : 0, input)}%"></span>
-        <span class="usage-output" style="height:${Math.max(bucket.outputTokens ? 4 : 0, output)}%"></span>
-      </div>
-      <span>${index === 0 || index === summary.timeline.length - 1
-        || index === Math.floor(summary.timeline.length / 2) ? esc(label) : ''}</span>
-    </div>`;
-  }).join('')}</div>
-  <div class="usage-legend"><span><i class="usage-input"></i>输入</span><span><i class="usage-output"></i>输出</span>
-    ${showCache ? '<span><i class="cache-point"></i>缓存命中率（0–100%）</span>' : ''}</div>`;
-}
-
 function renderUsageModels(summary) {
-  if (!summary?.byModel?.length) {
-    return emptyState('暂无模型消耗', '完成一次经过网关的推理请求后，模型统计会出现在这里。', '', true);
-  }
-  return `<div class="table-wrap"><table class="data-table">
-    <thead><tr><th>模型</th><th>请求</th><th>Total tokens</th><th>Input / Output</th><th>缓存命中</th><th>P95 / tok/s</th></tr></thead>
-    <tbody>${summary.byModel.map(item => {
-      const hitRate = item.cacheHitRate;
-      const successful = item.successfulRequests ?? item.requests;
-      const failed = item.failedRequests ?? 0;
-      return `<tr>
-        <td><div class="table-primary mono">${esc(item.model)}</div><div class="table-secondary">${esc(providerName(item.provider))}${item.providerAccount || item.githubAccount ? ` · ${esc(item.providerAccount || item.githubAccount)}` : ''} · ${item.measuredRequests}/${successful} 成功请求有 usage${failed ? ` · ${failed} 失败` : ''}</div></td>
-        <td>${item.requests}${failed ? `<div class="table-secondary">${successful} 成功</div>` : ''}</td>
-        <td class="mono">${formatTokens(item.totalTokens)}</td>
-        <td class="mono">${formatTokens(item.inputTokens)} / ${formatTokens(item.outputTokens)}</td>
-        <td>${hitRate === null ? '—' : formatPercent(hitRate, hitRate % 1 ? 1 : 0)}</td>
-        <td class="mono">${formatDuration(item.p95LatencyMs)}<div class="table-secondary">${Number.isFinite(item.averageOutputTokensPerSecond) ? `${item.averageOutputTokensPerSecond.toFixed(1)} tok/s` : '— tok/s'}</div></td>
-      </tr>`;
-    }).join('')}</tbody>
-  </table></div>`;
+  return renderUsageModelsTable(summary, { providerName });
 }
 
 function renderUsage() {
@@ -1736,24 +1116,14 @@ function renderUsage() {
   </section></div>`;
 }
 
-function logAccount(record) {
-  return record.providerAccount || record.githubAccount || '';
-}
-
 function logRows() {
-  const query = store.diagnosticSearch.trim().toLowerCase();
-  const outcome = store.diagnosticOutcome;
-  return (store.logs || []).filter(record => {
-    const provider = record.provider || '';
-    const account = logAccount(record);
-    const text = [record.id, record.action, record.code, record.model, provider, account,
-      providerName(provider), record.status, record.requestSource].join(' ').toLowerCase();
-    return (!query || text.includes(query))
-      && (outcome === 'all' || (outcome === 'issues'
-        ? record.action !== 'unknown' && record.outcome !== 'success' : record.outcome === outcome))
-      && (store.diagnosticAction === 'all' || record.action === store.diagnosticAction)
-      && ['all', provider, `${provider}/${account}`].includes(store.diagnosticProvider);
-  }).reverse();
+  return filterLogRows(store.logs, {
+    search: store.diagnosticSearch,
+    outcome: store.diagnosticOutcome,
+    providerFilter: store.diagnosticProvider,
+    actionFilter: store.diagnosticAction,
+    providerName,
+  });
 }
 
 function renderDiagnostics() {
@@ -1824,10 +1194,6 @@ async function ensureLogs(force = false, automatic = false) {
     store.logsLoading = false;
   }
   if (store.view === 'diagnostics') renderCurrent();
-}
-
-function codeBlock(value) {
-  return `<div class="code-wrap"><pre class="code-block">${esc(value)}</pre><button class="code-copy" data-action="copy-text" data-text="${esc(value)}" aria-label="复制内容">${icon('copy')}</button></div>`;
 }
 
 function renderSettings() {
@@ -2347,36 +1713,9 @@ async function previewClientConfig(clientId, explicitTarget = null) {
 }
 
 function renderClientPreview(plan) {
-  const filesHtml = (plan.targetFiles || []).map(file => `
-    <div class="drawer-section" style="margin-top:14px">
-      <p class="drawer-section-title">${esc(file.action === 'create' ? '新建文件' : '更新文件')} · ${esc(file.path)}${file.backupWillBeCreated ? '（自动备份）' : ''}</p>
-      <p class="field-note" style="margin:0 0 8px">${esc(file.summary)}</p>
-      ${codeBlock(file.diffPreview)}
-    </div>`).join('');
-  elements.drawerBody.innerHTML = `
-    <div class="callout">${icon('shield')}<span>${esc(plan.compatibilityNote)}</span></div>
-    <section class="drawer-section" style="margin-top:16px">
-      <dl class="key-value-list">
-        ${logDetailRow('目标客户端', plan.client === 'codex' ? 'ChatGPT / Codex' : 'Claude Desktop')}
-        ${logDetailRow('供应商', providerName(plan.provider))}
-        ${plan.providerAccount ? logDetailRow('账户', plan.providerAccount) : ''}
-        ${plan.model ? logDetailRow('绑定模型', plan.model) : ''}
-        ${logDetailRow('接入地址', plan.endpoint)}
-      </dl>
-    </section>
-    ${filesHtml}
-    <label class="field" style="margin-top:18px">
-      <span class="field-label">确认写入</span>
-      <span style="display:flex;gap:8px;align-items:flex-start;color:var(--muted);font-size:12px">
-        <input id="configConfirmed" type="checkbox" style="width:16px;height:16px">我已核对以上脱敏差异，确认备份原文件并写入配置。</span>
-    </label>
-    <label class="field" style="margin-top:10px">
-      <span style="display:flex;gap:8px;align-items:flex-start;color:var(--muted);font-size:12px">
-        <input id="configRestart" type="checkbox" style="width:16px;height:16px">写入后同时重启客户端应用（默认仅写入，不自动重启）。</span>
-    </label>`;
-  elements.drawerFooter.innerHTML = `
-    <button class="button secondary" data-action="back-client-config" data-client="${esc(plan.client)}">返回修改</button>
-    <button class="button" data-action="submit-client-config" data-client="${esc(plan.client)}" disabled>仅写入配置</button>`;
+  const { body, footer } = renderClientPreviewParts(plan, { providerName });
+  elements.drawerBody.innerHTML = body;
+  elements.drawerFooter.innerHTML = footer;
 }
 
 async function submitClientConfiguration(clientId) {
@@ -2533,10 +1872,6 @@ function openLogDrawer(record) {
       <details class="drawer-section"><summary>完整脱敏记录</summary>${codeBlock(JSON.stringify(record, null, 2))}</details>`,
     footer: `<button class="button secondary" data-action="copy-current-log">${icon('copy')}复制记录</button><button class="button" data-action="close-drawer">完成</button>`,
   });
-}
-
-function logDetailRow(label, value) {
-  return `<div class="key-value-row"><dt>${esc(label)}</dt><dd class="mono">${esc(value)}</dd></div>`;
 }
 
 async function copyTextValue(text) {

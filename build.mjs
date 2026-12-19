@@ -15,4 +15,9 @@ for (const name of ['styles', 'console', 'accounts', 'models', 'clients', 'usage
 }
 await access(new URL('./admin/app.js', root));
 execFileSync(process.execPath, ['--check', fileURLToPath(new URL('./admin/app.js', root))]);
+for (const name of ['format', 'models', 'accounts', 'usage', 'diagnostics', 'clients']) {
+  const mod = new URL(`./admin/modules/${name}.js`, root);
+  await access(mod);
+  execFileSync(process.execPath, ['--check', fileURLToPath(mod)]);
+}
 console.log('Standalone gateway, local admin console and repository-owned broker worker are ready.');

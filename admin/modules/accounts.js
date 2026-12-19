@@ -1,0 +1,147 @@
+import {
+  ERROR_LABELS,
+  emptyState,
+  esc,
+  icon,
+  outcomeLabel,
+  relativeTime,
+} from './format.js';
+
+export function accountStatus(account) {
+  if (account.overallState) {
+    if (account.overallState === 'auth_error') return '需要重新认证';
+    if (account.overallState === 'rate_limited') return '请求受限';
+    if (account.overallState === 'policy_blocked') return '策略受限';
+    if (account.overallState === 'stale') return '目录陈旧';
+    if (account.overallState === 'error') return '连接失败';
+    if (account.overallState === 'connected') {
+      return account.inference?.outcome === 'success' ? '可用' : '已连接';
+    }
+    return '待验证';
+  }
+  const { state, catalog, inference } = account;
+  const errors = [catalog?.error, inference?.error];
+  if ((state && !['success', 'unknown'].includes(state))
+    || errors.some(code => ['GITHUB_LOGIN_REQUIRED', 'M365_LOGIN_REQUIRED', 'M365_AUTH_FAILED', 'INVALID_PROVIDER_TOKEN'].includes(code))) {
+    return '需要重新认证';
+  }
+  if (errors.some(code => /429|RATE_LIMIT/i.test(String(code || '')))) return '请求受限';
+  if (errors.includes('COPILOT_FEATURE_NOT_AUTHORIZED')) return '策略受限';
+  if (catalog?.stale) return '目录陈旧';
+  if (errors.some(Boolean) || (inference && inference.outcome !== 'success')) return '连接失败';
+  if (inference?.outcome === 'success') return '可用';
+  return catalog ? '已连接' : '待验证';
+}
+
+export function accountSummaryFromProviders(providers, { providerName, accountValue }) {
+  const accounts = providers.flatMap(provider => provider.accounts.map(account => ({
+    provider: provider.id,
+    account: accountValue(account),
+    label: `${providerName(provider.id)} / ${account.label || accountValue(account)}`,
+    status: accountStatus(account),
+    stale: Boolean(account.catalog?.stale),
+    error: account.catalog?.error || account.inference?.error || account.auth?.error || null,
+    lastSuccessAt: account.catalog?.lastSuccessAt || account.catalog?.checkedAt || null,
+    count: account.catalog?.modelCount,
+  })));
+  const catalogs = accounts.filter(item => Number.isFinite(item.count));
+  const staleAccounts = accounts.filter(item => item.stale);
+  return {
+    total: accounts.length,
+    usable: accounts.filter(item => item.status === '可用').length,
+    connected: accounts.filter(item => ['可用', '已连接'].includes(item.status)).length,
+    staleCount: staleAccounts.length,
+    issues: accounts.filter(item => !['可用', '已连接'].includes(item.status)),
+    models: catalogs.length ? catalogs.reduce((sum, item) => sum + item.count, 0) : null,
+  };
+}
+
+export function renderProviderAccountsView({
+  providers,
+  unassigned,
+  gatewayUrl,
+  loadingModels,
+  accountValue,
+  providerEndpoint,
+  providerLogo,
+  modelCacheKey,
+}) {
+  const rows = providers.flatMap(provider =>
+    provider.accounts.map(account => {
+      const accountId = accountValue(account);
+      const accountUrl = providerEndpoint(provider.id, accountId);
+      const label = account.label || account.login || account.id;
+      const { auth, catalog, inference } = account;
+      const status = accountStatus(account);
+      const ready = provider.supported && status !== '需要重新认证';
+      const multiple = provider.accounts.length > 1;
+      const busy = loadingModels.has(modelCacheKey(provider.id, accountId));
+      const target = `data-provider="${esc(provider.id)}" data-account="${esc(accountId)}"`;
+      const authText = auth?.state === 'ready' || !auth ? '身份正常' : '需重新认证';
+      const catalogText = !catalog ? '目录未检查'
+        : catalog.stale
+          ? `目录陈旧（${catalog.modelCount ?? 0} 模型缓存）`
+          : catalog.error
+            ? (catalog.state === 'rate_limited' ? '目录受限 (429)' : '目录异常')
+            : `目录 ${catalog.modelCount} 个模型`;
+      const catalogTip = catalog?.error
+        ? `${ERROR_LABELS[catalog.error] || catalog.error}${catalog.lastSuccessAt ? ` · 上次成功 ${relativeTime(catalog.lastSuccessAt)}` : ''}`
+        : relativeTime(catalog?.lastSuccessAt || catalog?.checkedAt);
+      const inferenceText = !inference ? '推理未验证'
+        : inference.outcome === 'success' ? '推理成功'
+          : inference.category === 'rate_limited' ? '推理受限 (429)'
+            : inference.category === 'local_limit' ? '本机并发受限'
+              : `推理${outcomeLabel(inference.outcome)}`;
+      return `<article class="connection-row">
+        ${providerLogo(provider.id)}
+        <div class="connection-info">
+          <div class="connection-title">
+            <strong>${esc(provider.shortName || provider.name)}</strong>
+            <span>${esc(label)}</span>
+            ${multiple && account.isDefault ? '<span class="account-tag default">默认</span>' : ''}
+            <span class="connection-status" data-status="${status}">${provider.supported ? status : '平台不支持'}</span>
+          </div>
+          <div class="connection-checks">
+            <span>${esc(authText)}</span>
+            <span title="${esc(catalogTip)}">${esc(catalogText)}</span>
+            <span title="${esc(ERROR_LABELS[inference?.error] || inference?.error || relativeTime(inference?.checkedAt))}">${esc(inferenceText)}</span>
+          </div>
+        </div>
+        <div class="connection-actions">
+          <button class="button small secondary" data-action="copy-text" data-text="${esc(accountUrl)}" title="${esc(accountUrl)}">${icon('copy')}复制地址</button>
+          <button class="button small" data-action="open-provider-test" ${target} ${!ready || busy ? 'disabled' : ''}>${icon('bolt')}${busy ? '检查中…' : '测试'}</button>
+          <details class="connection-more" name="connection-actions">
+            <summary aria-label="${esc(label)} 的更多操作" title="更多操作">•••</summary>
+            <div>
+              <button data-action="refresh-provider" ${target} ${!ready || busy ? 'disabled' : ''}>刷新目录</button>
+              <button data-action="account-models" ${target}>查看模型</button>
+              <button data-action="account-usage" ${target}>查看用量</button>
+              ${multiple && !account.isDefault ? `<button data-action="set-default-provider-account" ${target}>设为默认</button>` : ''}
+              <button data-action="account-reauth" ${target} ${provider.supported ? '' : 'disabled'}>重新认证</button>
+            </div>
+          </details>
+        </div>
+      </article>`;
+    }));
+  const unassignedRows = unassigned.length
+    ? `<section class="github-accounts-panel"><header class="github-accounts-heading"><div><span class="account-panel-kicker">GITHUB.COM CLASSIFICATION</span><h2>等待分类的 github.com 账户</h2><p>自动识别失败时必须明确归入 EMU 或 Personal，不能跨 Provider 复用。</p></div></header><div class="github-account-list">${unassigned.map(account =>
+      `<div class="github-account-row"><div class="github-account-avatar">${esc(account.login.slice(0, 2).toUpperCase())}</div><div class="github-account-main"><strong>${esc(account.login)}</strong><small>${esc(account.classificationError || '')}</small></div><div class="github-account-actions"><button class="button small" data-action="assign-provider-account" data-provider="github-emu" data-account="${esc(account.login)}">归入 EMU</button><button class="button small secondary" data-action="assign-provider-account" data-provider="github-personal" data-account="${esc(account.login)}">归入 Personal</button></div></div>`,
+    ).join('')}</div></section>`
+    : '';
+  return `<div class="provider-account-workspace">
+    <section class="github-accounts-panel account-directory">
+      <header class="panel-header compact"><h2>已添加的账户 · ${rows.length}</h2>
+        <div class="github-accounts-actions">
+          <button class="button small secondary" data-action="refresh-github-accounts">刷新账户</button>
+          ${rows.length ? `<button class="button small secondary" data-action="refresh-models-all">${icon('refresh')}刷新全部目录</button>` : ''}
+        </div>
+      </header>
+      <div class="github-account-list">${rows.join('') || emptyState('尚未添加账户', '点击「添加账户」，选择供应商并完成登录。', '', true)}</div>
+      <div class="unified-account-route">
+      <div><strong>统一 Gateway 接入</strong><span>合并所有已登录 GitHub 账户与支持的其他 Provider，模型按来源分组。</span></div>
+      <code>${esc(gatewayUrl)}/v1</code>
+      <button class="button small secondary" data-action="copy-text" data-text="${esc(`${gatewayUrl}/v1`)}">${icon('copy')}复制统一地址</button>
+    </div></section>
+    ${unassignedRows}
+  </div>`;
+}

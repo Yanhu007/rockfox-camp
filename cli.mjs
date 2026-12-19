@@ -13,6 +13,7 @@ import {
   syncClientModelCatalogs,
 } from './clients.mjs';
 import { notifyClientRestartRequired, restartClientApp } from './clientApps.mjs';
+import { createCatalogSyncCoordinator } from './clientSync.mjs';
 import { PROVIDER_IDS, providerDefinition } from './providerRegistry.mjs';
 
 const { values, positionals } = parseArgs({
@@ -96,60 +97,43 @@ GitHub authentication: existing gh keychain login; injected tokens are ignored.`
       source: 'admin',
       timeoutMs: 30_000,
     });
-    const pendingChangedKeys = new Set();
-    let hadSkippedTargets = false;
-    let syncRunning = false;
-    const drainSyncQueue = async () => {
-      if (syncRunning) return;
-      syncRunning = true;
-      try {
-        while (pendingChangedKeys.size > 0) {
-          const batch = new Set(pendingChangedKeys);
-          pendingChangedKeys.clear();
-          const effectiveKeys = hadSkippedTargets ? null : batch;
-          const result = await syncClientModelCatalogs({
-            url: gateway.url,
-            changedKeys: effectiveKeys,
-            getCatalog: fetchLocalCatalog,
-          });
-          hadSkippedTargets = result.results.some(item => item.skipped);
-          if (result.updatedClients.length) {
-            await audit({
-              action: 'client-sync',
-              outcome: 'success',
-              phase: 'complete',
-              status: 200,
-              requestSource: 'admin',
-              clients: result.updatedClients,
-              restartRequired: result.restartRequired,
-            });
-            const restartTargets = result.results
-              .filter(item => item.updated && item.restartRequired)
-              .map(item => item.client);
-            if (restartTargets.length) {
-              void notifyClientRestartRequired(restartTargets).catch(() => {});
-            }
-          } else if (hadSkippedTargets) {
-            const skipped = result.results.filter(item => item.skipped);
-            await audit({
-              action: 'client-sync',
-              outcome: 'skipped',
-              phase: 'catalog',
-              code: skipped[0]?.reason || 'INCOMPLETE_MODEL_CATALOG',
-              status: 200,
-              requestSource: 'admin',
-              clients: skipped.map(item => item.client),
-            });
-          }
+    const coordinator = createCatalogSyncCoordinator({
+      runSync: effectiveKeys => syncClientModelCatalogs({
+        url: gateway.url,
+        changedKeys: effectiveKeys,
+        getCatalog: fetchLocalCatalog,
+      }),
+      onUpdated: async result => {
+        await audit({
+          action: 'client-sync',
+          outcome: 'success',
+          phase: 'complete',
+          status: 200,
+          requestSource: 'admin',
+          clients: result.updatedClients,
+          restartRequired: result.restartRequired,
+        });
+        const restartTargets = result.results
+          .filter(item => item.updated && item.restartRequired)
+          .map(item => item.client);
+        if (restartTargets.length) {
+          void notifyClientRestartRequired(restartTargets).catch(() => {});
         }
-      } catch {}
-      finally {
-        syncRunning = false;
-      }
-    };
+      },
+      onSkipped: async skipped => {
+        await audit({
+          action: 'client-sync',
+          outcome: 'skipped',
+          phase: 'catalog',
+          code: skipped[0]?.reason || 'INCOMPLETE_MODEL_CATALOG',
+          status: 200,
+          requestSource: 'admin',
+          clients: skipped.map(item => item.client),
+        });
+      },
+    });
     providers.setCatalogChangeListener(({ changedKeys }) => {
-      for (const key of changedKeys || []) pendingChangedKeys.add(key);
-      void drainSyncQueue();
+      coordinator.enqueue(changedKeys);
     });
     providers.startCatalogRefresh?.();
     console.log(`Copilot gateway listening on ${gateway.url}`);

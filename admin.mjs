@@ -14,6 +14,14 @@ import { ProxyError } from './state.mjs';
 import { summarizeInferenceUsage } from './usage.mjs';
 import { validateGithubAccount } from './githubAccounts.mjs';
 import {
+  GATEWAY_WIRES,
+  smokeRequestSpec,
+  supportsClaudeMessages,
+  supportsCodexResponses,
+  supportsWire,
+  validateSmokePayload,
+} from './capabilities.mjs';
+import {
   isProviderId,
   providerDefinition,
   validateProviderAccount,
@@ -25,12 +33,15 @@ const MAX_ADMIN_BODY = 64 * 1024;
 const MAX_RECENT_RECORDS = 750;
 const MAX_USAGE_RECORDS = 10_000;
 const STATIC_ASSETS = new Map([
-  ['/admin', ['index.html', 'text/html; charset=utf-8']],
-  ['/admin/', ['index.html', 'text/html; charset=utf-8']],
-  ['/admin/app.js', ['app.js', 'text/javascript; charset=utf-8']],
-  ['/admin/styles.css', ['styles.css', 'text/css; charset=utf-8']],
+  ['/admin', ['./admin/index.html', 'text/html; charset=utf-8']],
+  ['/admin/', ['./admin/index.html', 'text/html; charset=utf-8']],
+  ['/admin/app.js', ['./admin/app.js', 'text/javascript; charset=utf-8']],
+  ['/admin/shared/capabilities.mjs', ['./capabilities.mjs', 'text/javascript; charset=utf-8']],
+  ...['format', 'models', 'accounts', 'usage', 'diagnostics', 'clients'].map(name =>
+    [`/admin/modules/${name}.js`, [`./admin/modules/${name}.js`, 'text/javascript; charset=utf-8']]),
+  ['/admin/styles.css', ['./admin/styles.css', 'text/css; charset=utf-8']],
   ...['console', 'accounts', 'models', 'clients', 'usage'].map(name =>
-    [`/admin/${name}.css`, [`${name}.css`, 'text/css; charset=utf-8']]),
+    [`/admin/${name}.css`, [`./admin/${name}.css`, 'text/css; charset=utf-8']]),
 ]);
 
 function safeTokenEqual(actual, expected) {
@@ -1000,8 +1011,7 @@ export function createAdminConsole({
     const providerAccount = body.providerAccount || githubAccount || null;
     if (!validProvider(provider)) throwAdmin('INVALID_PROVIDER');
     if (typeof model !== 'string' || !model || model.length > 200) throwAdmin('INVALID_MODEL');
-    const supportedWires = ['responses', 'messages', 'chat', 'embeddings', 'images', 'decisions', 'systemone'];
-    if (!supportedWires.includes(wire)) throwAdmin('INVALID_WIRE');
+    if (!GATEWAY_WIRES.includes(wire)) throwAdmin('INVALID_WIRE');
     if (body.confirm !== true) throwAdmin('SMOKE_CONFIRMATION_REQUIRED', 409);
     const started = Date.now();
     let selected;
@@ -1009,50 +1019,12 @@ export function createAdminConsole({
       const catalog = await queryModels(runtime, provider, providerAccount);
       selected = catalog.data.find(item => item.id === model);
       if (!selected) throwAdmin('MODEL_NOT_FOUND', 404);
-      const endpoints = Array.isArray(selected.supported_endpoints) ? selected.supported_endpoints : [];
-      const wireSupported = {
-        responses: endpoints.includes('/responses'),
-        messages: endpoints.includes('/v1/messages'),
-        chat: endpoints.includes('/chat/completions'),
-        embeddings: selected.category === 'embedding'
-          || selected.capabilities?.type === 'embeddings'
-          || endpoints.includes('/embeddings')
-          || endpoints.includes('/v1/embeddings'),
-        images: endpoints.includes('/v1/images/generations')
-          || selected.category === 'image'
-          || selected.capabilities?.type === 'image',
-        decisions: endpoints.includes('/v1/decisions'),
-        systemone: endpoints.includes('/v1/systemone'),
-      }[wire];
-      if (!wireSupported) throwAdmin('MODEL_WIRE_NOT_SUPPORTED', 409);
+      if (!supportsWire(selected, wire)) throwAdmin('MODEL_WIRE_NOT_SUPPORTED', 409);
     } catch (error) {
       if (error && typeof error === 'object' && !error.phase) error.phase = 'catalog_precheck';
       throw error;
     }
-    const requests = {
-      responses: { route: 'responses', body: { model, input: 'Reply with exactly OK.', max_output_tokens: 32, stream: false } },
-      messages: { route: 'messages', body: { model, messages: [{ role: 'user', content: 'Reply with exactly OK.' }], max_tokens: 8, stream: false } },
-      chat: { route: 'chat/completions', body: { model, messages: [{ role: 'user', content: 'Reply with exactly OK.' }], max_tokens: 8, stream: false } },
-      embeddings: { route: 'embeddings', body: { model, input: ['OK'] } },
-      images: { route: 'images/generations', body: { model, prompt: 'A minimal solid white square.', size: '1024x1024', n: 1 } },
-      decisions: {
-        route: 'decisions',
-        body: {
-          model,
-          input: '2 + 2 equals 4.',
-          questions: [{ type: 'predicate', name: 'is_true', instructions: 'Is the statement true?' }],
-        },
-      },
-      systemone: {
-        route: 'systemone',
-        body: {
-          model,
-          input: '2 + 2 equals 4.',
-          questions: [{ type: 'predicate', name: 'is_true', instructions: 'Is the statement true?' }],
-        },
-      },
-    };
-    const spec = requests[wire];
+    const spec = smokeRequestSpec(wire, model);
     const path = `${scopedGatewayBase(provider, providerAccount)}/v1/${spec.route}`;
     let result;
     let requestId;
@@ -1065,23 +1037,7 @@ export function createAdminConsole({
       if (error && typeof error === 'object') error.phase = 'inference';
       throw error;
     }
-    let ok = false;
-    if (wire === 'responses') {
-      ok = Boolean(result.output?.some(item =>
-        item.content?.some(content => content.type === 'output_text' && String(content.text).trim())));
-    } else if (wire === 'messages') {
-      ok = Boolean(result.content?.some(item => item.type === 'text' && String(item.text).trim()));
-    } else if (wire === 'chat') {
-      ok = Boolean(String(result.choices?.[0]?.message?.content || '').trim());
-    } else if (wire === 'embeddings') {
-      ok = Array.isArray(result.data) && Array.isArray(result.data[0]?.embedding) && result.data[0].embedding.length > 0;
-    } else if (wire === 'images') {
-      ok = Array.isArray(result.data) && result.data.length > 0 && Boolean(result.data[0]?.b64_json || result.data[0]?.url);
-    } else if (wire === 'decisions') {
-      ok = Array.isArray(result.answers) && result.answers.length > 0;
-    } else if (wire === 'systemone') {
-      ok = Boolean(result && typeof result === 'object' && !result.error);
-    }
+    const ok = validateSmokePayload(wire, result);
     if (!ok) {
       const error = new ProxyError('SMOKE_NO_TEXT', 502);
       if (requestId) error.requestId = requestId;
@@ -1138,10 +1094,7 @@ export function createAdminConsole({
     const catalog = await queryModels(runtime, provider, providerAccount);
     assertCompleteCatalog(catalog);
     const hasClaudeMessages = catalog.data.some(item =>
-      (!item.isDefaultAlias || provider !== 'unified')
-      && /^claude-/i.test(item.catalogModelId || item.id)
-      && Array.isArray(item.supported_endpoints)
-      && item.supported_endpoints.includes('/v1/messages'));
+      (!item.isDefaultAlias || provider !== 'unified') && supportsClaudeMessages(item));
     if (!hasClaudeMessages) throwAdmin('LIVE_CLAUDE_MESSAGES_MODEL_REQUIRED', 409);
     const plan = await planClientConfiguration({
       client: 'claude', url: runtime.url, provider, home, platform, env,
@@ -1577,7 +1530,7 @@ export function createAdminConsole({
           if (requestUrl.pathname === '/admin' || requestUrl.pathname === '/admin/') {
             if (!validSession(req)) issueSession(res);
           }
-          const data = await readFile(new URL(`./admin/${asset[0]}`, import.meta.url));
+          const data = await readFile(new URL(asset[0], import.meta.url));
           send(res, 200, asset[1], data);
           return;
         }

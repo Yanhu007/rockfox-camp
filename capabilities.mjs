@@ -1,0 +1,201 @@
+export const MODEL_CATEGORIES = new Set(['chat', 'embedding', 'image', 'decision', 'others']);
+
+export const GATEWAY_WIRES = [
+  'responses',
+  'messages',
+  'chat',
+  'embeddings',
+  'images',
+  'decisions',
+  'systemone',
+];
+
+export const WIRE_LABELS = [
+  ['responses', 'OpenAI Responses (/v1/responses)'],
+  ['messages', 'Anthropic Messages (/v1/messages)'],
+  ['chat', 'Chat Completions (/v1/chat/completions)'],
+  ['embeddings', 'Embedding (/v1/embeddings)'],
+  ['images', 'Image Gen (/v1/images/generations)'],
+  ['decisions', 'Decision (/v1/decisions)'],
+  ['systemone', 'Decision · SystemOne (/v1/systemone)'],
+];
+
+export function classifyModelCategory(model) {
+  const endpoints = Array.isArray(model?.supported_endpoints) ? model.supported_endpoints : [];
+  const type = typeof model?.capabilities?.type === 'string'
+    ? model.capabilities.type.toLowerCase()
+    : '';
+  if (endpoints.some(ep => ['/responses', '/v1/messages', '/chat/completions'].includes(ep))) {
+    return 'chat';
+  }
+  if (type === 'embeddings' || endpoints.some(ep => ep === '/embeddings' || ep === '/v1/embeddings')) {
+    return 'embedding';
+  }
+  if (type === 'image' || endpoints.some(ep => ep.startsWith('/v1/images/'))) {
+    return 'image';
+  }
+  if (type === 'decisions' || endpoints.some(ep => ep === '/v1/decisions' || ep === '/v1/systemone')) {
+    return 'decision';
+  }
+  return 'others';
+}
+
+export function endpointLabel(endpoint) {
+  if (endpoint === '/responses') return 'Responses';
+  if (endpoint === '/v1/messages') return 'Messages';
+  if (endpoint === '/chat/completions') return 'Chat';
+  if (endpoint === '/embeddings' || endpoint === '/v1/embeddings') return 'Embeddings';
+  if (endpoint === 'ws:/responses') return 'WS Responses';
+  if (endpoint.includes('count_tokens')) return '计数';
+  if (endpoint.includes('compact')) return '压缩';
+  if (endpoint.includes('/images/')) return 'Images';
+  if (endpoint.includes('/decisions')) return 'Decisions';
+  if (endpoint.includes('/systemone')) return 'SystemOne';
+  return endpoint;
+}
+
+export function wireForEndpoint(endpoint) {
+  if (endpoint === '/responses') return 'responses';
+  if (endpoint === '/v1/messages') return 'messages';
+  if (endpoint === '/chat/completions') return 'chat';
+  if (endpoint === '/embeddings' || endpoint === '/v1/embeddings') return 'embeddings';
+  if (endpoint === '/v1/images/generations') return 'images';
+  if (endpoint === '/v1/decisions') return 'decisions';
+  if (endpoint === '/v1/systemone') return 'systemone';
+  return '';
+}
+
+export function modelSupportedWires(model) {
+  const endpoints = Array.isArray(model?.supported_endpoints) ? model.supported_endpoints : [];
+  const category = model?.category || classifyModelCategory(model);
+  const wires = [];
+  if (endpoints.includes('/responses')) wires.push('responses');
+  if (endpoints.includes('/v1/messages')) wires.push('messages');
+  if (endpoints.includes('/chat/completions')) wires.push('chat');
+  if (category === 'embedding'
+    || model?.capabilities?.type === 'embeddings'
+    || endpoints.includes('/embeddings')
+    || endpoints.includes('/v1/embeddings')) {
+    wires.push('embeddings');
+  }
+  if (endpoints.includes('/v1/images/generations')
+    || category === 'image'
+    || model?.capabilities?.type === 'image') {
+    wires.push('images');
+  }
+  if (endpoints.includes('/v1/decisions')) wires.push('decisions');
+  if (endpoints.includes('/v1/systemone')) wires.push('systemone');
+  return [...new Set(wires)];
+}
+
+export function supportsWire(model, wire) {
+  return modelSupportedWires(model).includes(wire);
+}
+
+export function supportsCodexResponses(model) {
+  return Boolean(Array.isArray(model?.supported_endpoints)
+    && model.supported_endpoints.includes('/responses'));
+}
+
+export function supportsClaudeMessages(model) {
+  return Boolean(model
+    && /^claude-/i.test(model.catalogModelId || model.id || '')
+    && Array.isArray(model.supported_endpoints)
+    && model.supported_endpoints.includes('/v1/messages'));
+}
+
+export function modelCategoryLabel(category) {
+  return {
+    chat: 'Chat',
+    embedding: 'Embedding',
+    image: 'Image Gen',
+    decision: 'Decision',
+    others: 'Others',
+  }[category] || 'Others';
+}
+
+export function modelProtocolSummary(model, category = model?.category || classifyModelCategory(model)) {
+  const endpoints = Array.isArray(model?.supported_endpoints) ? model.supported_endpoints : [];
+  const protocols = endpoints.filter(wireForEndpoint).map(endpointLabel);
+  if (category === 'chat') return protocols.join(' · ');
+  if (category === 'embedding') return '/v1/embeddings';
+  if (category === 'image') {
+    const imageEndpoints = endpoints.filter(ep => ep.startsWith('/v1/images/'));
+    return imageEndpoints.length ? imageEndpoints.join(' · ') : '/v1/images/generations';
+  }
+  if (category === 'decision') {
+    const decisionEndpoints = endpoints.filter(ep => ep === '/v1/decisions' || ep === '/v1/systemone');
+    return decisionEndpoints.length ? decisionEndpoints.join(' · ') : '/v1/decisions';
+  }
+  return '暂不对外提供';
+}
+
+export function smokeRequestSpec(wire, model) {
+  return {
+    responses: {
+      route: 'responses',
+      body: { model, input: 'Reply with exactly OK.', max_output_tokens: 32, stream: false },
+    },
+    messages: {
+      route: 'messages',
+      body: { model, messages: [{ role: 'user', content: 'Reply with exactly OK.' }], max_tokens: 8, stream: false },
+    },
+    chat: {
+      route: 'chat/completions',
+      body: { model, messages: [{ role: 'user', content: 'Reply with exactly OK.' }], max_tokens: 8, stream: false },
+    },
+    embeddings: {
+      route: 'embeddings',
+      body: { model, input: ['OK'] },
+    },
+    images: {
+      route: 'images/generations',
+      body: { model, prompt: 'A minimal solid white square.', size: '1024x1024', n: 1 },
+    },
+    decisions: {
+      route: 'decisions',
+      body: {
+        model,
+        input: '2 + 2 equals 4.',
+        questions: [{ type: 'predicate', name: 'is_true', instructions: 'Is the statement true?' }],
+      },
+    },
+    systemone: {
+      route: 'systemone',
+      body: {
+        model,
+        input: '2 + 2 equals 4.',
+        questions: [{ type: 'predicate', name: 'is_true', instructions: 'Is the statement true?' }],
+      },
+    },
+  }[wire] || null;
+}
+
+export function validateSmokePayload(wire, result) {
+  if (!result || typeof result !== 'object') return false;
+  if (wire === 'responses') {
+    return Boolean(result.output?.some(item =>
+      item.content?.some(content => content.type === 'output_text' && String(content.text).trim())));
+  }
+  if (wire === 'messages') {
+    return Boolean(result.content?.some(item => item.type === 'text' && String(item.text).trim()));
+  }
+  if (wire === 'chat') {
+    return Boolean(String(result.choices?.[0]?.message?.content || '').trim());
+  }
+  if (wire === 'embeddings') {
+    return Array.isArray(result.data) && Array.isArray(result.data[0]?.embedding)
+      && result.data[0].embedding.length > 0;
+  }
+  if (wire === 'images') {
+    return Array.isArray(result.data) && result.data.length > 0
+      && Boolean(result.data[0]?.b64_json || result.data[0]?.url);
+  }
+  if (wire === 'decisions') {
+    return Array.isArray(result.answers) && result.answers.length > 0;
+  }
+  if (wire === 'systemone') {
+    return !result.error;
+  }
+  return false;
+}

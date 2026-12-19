@@ -27,27 +27,8 @@ const ROUTES = {
   '/v1/systemone': '/v1/systemone',
 };
 
-const MODEL_CATEGORIES = new Set(['chat', 'embedding', 'image', 'decision', 'others']);
-
-export function classifyModelCategory(model) {
-  const endpoints = Array.isArray(model?.supported_endpoints) ? model.supported_endpoints : [];
-  const type = typeof model?.capabilities?.type === 'string'
-    ? model.capabilities.type.toLowerCase()
-    : '';
-  if (endpoints.some(ep => ['/responses', '/v1/messages', '/chat/completions'].includes(ep))) {
-    return 'chat';
-  }
-  if (type === 'embeddings' || endpoints.some(ep => ep === '/embeddings' || ep === '/v1/embeddings')) {
-    return 'embedding';
-  }
-  if (type === 'image' || endpoints.some(ep => ep.startsWith('/v1/images/'))) {
-    return 'image';
-  }
-  if (type === 'decisions' || endpoints.some(ep => ep === '/v1/decisions' || ep === '/v1/systemone')) {
-    return 'decision';
-  }
-  return 'others';
-}
+import { MODEL_CATEGORIES, classifyModelCategory } from './capabilities.mjs';
+export { classifyModelCategory };
 
 function authorized(req, key) {
   const value = req.headers.authorization === undefined

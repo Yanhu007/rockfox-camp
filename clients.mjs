@@ -6,6 +6,13 @@ import { createHash, randomUUID } from 'node:crypto';
 import { writePrivate, ProxyError } from './state.mjs';
 import { validateGithubAccount } from './githubAccounts.mjs';
 import { isProviderId, validateProviderAccount } from './providerRegistry.mjs';
+import {
+  decideCodexSync,
+  decideVSCodeSync,
+  normalizeCatalogForSync,
+} from './clientSync.mjs';
+
+export { normalizeCatalogForSync };
 
 async function backup(path) {
   try {
@@ -710,31 +717,6 @@ export async function fetchCompleteCatalog({
   }
 }
 
-export function normalizeCatalogForSync(raw) {
-  if (Array.isArray(raw)) {
-    return { complete: true, models: raw, reason: null, errors: [] };
-  }
-  if (!raw || typeof raw !== 'object') {
-    return { complete: false, models: [], reason: 'catalog_error', errors: [] };
-  }
-  const errors = Array.isArray(raw.errors) ? raw.errors : [];
-  const list = Array.isArray(raw.models) ? raw.models : Array.isArray(raw.data) ? raw.data : null;
-  const hasMore = Boolean(raw.hasMore || raw.has_more);
-  const partial = Boolean(raw.partial || errors.length > 0);
-  const stale = Boolean(raw.stale);
-  const ok = raw.ok !== false;
-  const complete = raw.complete !== false;
-  if (!ok || !complete || partial || stale || hasMore || !list) {
-    const reason = raw.reason
-      || (stale ? 'stale_catalog'
-        : partial ? 'partial_catalog'
-          : hasMore ? 'incomplete_pagination'
-            : 'catalog_error');
-    return { complete: false, models: [], reason, errors };
-  }
-  return { complete: true, models: list, reason: null, errors: [] };
-}
-
 async function syncCodexCatalog({ url, home, changedKeys, getCatalog }) {
   const codexDir = join(home, '.codex');
   const configPath = join(codexDir, 'config.toml');
@@ -762,36 +744,26 @@ async function syncCodexCatalog({ url, home, changedKeys, getCatalog }) {
     return { client: 'codex', updated: false, reason: 'unaffected' };
   }
   const targetLabel = target.account ? `${target.provider}/${target.account}` : target.provider;
-  const catalog = normalizeCatalogForSync(await getCatalog(target.provider, target.account));
-  if (!catalog.complete) {
-    return {
-      client: 'codex',
-      updated: false,
-      skipped: true,
-      reason: catalog.reason,
-      target: targetLabel,
-    };
+  const rawCatalog = await getCatalog(target.provider, target.account);
+  let currentContent = '';
+  try { currentContent = await readFile(catalogPath, 'utf8'); } catch {}
+  const decision = decideCodexSync({
+    targetLabel,
+    rawCatalog,
+    currentContent,
+    buildCatalog: models => buildCodexModelCatalog(models, target.provider),
+  });
+  if (decision.action !== 'write') {
+    const { action: _action, ...rest } = decision;
+    return rest;
   }
-  if (!catalog.models.length) {
-    return { client: 'codex', updated: false, skipped: true, reason: 'empty_catalog', target: targetLabel };
-  }
-  const built = buildCodexModelCatalog(catalog.models, target.provider);
-  if (!built.models.length) {
-    return { client: 'codex', updated: false, skipped: true, reason: 'no_responses_models', target: targetLabel };
-  }
-  const serialized = `${JSON.stringify(built, null, 2)}\n`;
-  let current = '';
-  try { current = await readFile(catalogPath, 'utf8'); } catch {}
-  if (current === serialized) {
-    return { client: 'codex', updated: false, reason: 'unchanged', target: targetLabel, modelCount: built.models.length };
-  }
-  await writePrivate(catalogPath, serialized);
+  await writePrivate(catalogPath, decision.serialized);
   return {
     client: 'codex',
     updated: true,
     restartRequired: true,
-    target: targetLabel,
-    modelCount: built.models.length,
+    target: decision.target,
+    modelCount: decision.modelCount,
   };
 }
 
@@ -806,77 +778,41 @@ async function syncVSCodeCatalog({ url, home, platform, env, changedKeys, getCat
   try { groups = JSON.parse(raw); }
   catch { return { client: 'vscode', updated: false, reason: 'invalid_json' }; }
   if (!Array.isArray(groups)) return { client: 'vscode', updated: false, reason: 'invalid_json' };
-  let groupsUpdated = 0;
-  let totalModels = 0;
-  const skippedTargets = [];
-  const nextGroups = [];
-  const catalogCache = new Map();
-  const loadCatalog = async target => {
-    const key = `${target.provider}:${target.account || ''}`;
-    if (!catalogCache.has(key)) {
-      catalogCache.set(key, normalizeCatalogForSync(await getCatalog(target.provider, target.account)));
-    }
-    return catalogCache.get(key);
-  };
-  for (const group of groups) {
+  const groupTargets = groups.map(group => {
     if (group?.vendor !== 'customendpoint' || !Array.isArray(group.models) || !group.models.length) {
-      nextGroups.push(group);
-      continue;
+      return null;
     }
     const urls = [...new Set(group.models.map(item => item?.url).filter(Boolean))];
-    if (urls.length !== 1) {
-      nextGroups.push(group);
-      continue;
-    }
+    if (urls.length !== 1) return null;
     const target = parseGatewayTarget(urls[0], url);
-    if (!target || !targetAffected(target, changedKeys)) {
-      nextGroups.push(group);
-      continue;
-    }
+    if (!target || !targetAffected(target, changedKeys)) return null;
     const targetLabel = target.account ? `${target.provider}/${target.account}` : target.provider;
-    const catalog = await loadCatalog(target);
-    if (!catalog.complete) {
-      skippedTargets.push({ target: targetLabel, reason: catalog.reason });
-      nextGroups.push(group);
-      continue;
-    }
-    if (!catalog.models.length) {
-      skippedTargets.push({ target: targetLabel, reason: 'empty_catalog' });
-      nextGroups.push(group);
-      continue;
-    }
-    const updatedModels = buildVSCodeModelEntries(catalog.models, urls[0], target, group.models);
-    if (!updatedModels.length) {
-      skippedTargets.push({ target: targetLabel, reason: 'no_compatible_models' });
-      nextGroups.push(group);
-      continue;
-    }
-    if (JSON.stringify(group.models) !== JSON.stringify(updatedModels)) {
-      groupsUpdated++;
-      totalModels += updatedModels.length;
-      nextGroups.push({ ...group, models: updatedModels });
-    } else {
-      nextGroups.push(group);
+    return { target, url: urls[0], targetLabel, cacheKey: `${target.provider}:${target.account || ''}` };
+  });
+  const catalogsByKey = new Map();
+  for (const match of groupTargets) {
+    if (match && !catalogsByKey.has(match.cacheKey)) {
+      catalogsByKey.set(match.cacheKey, await getCatalog(match.target.provider, match.target.account));
     }
   }
-  if (skippedTargets.length) {
-    return {
-      client: 'vscode',
-      updated: false,
-      skipped: true,
-      reason: skippedTargets[0].reason,
-      skippedTargets,
-    };
+  const decision = decideVSCodeSync({
+    groups,
+    groupTargets,
+    catalogsByKey,
+    buildEntries: buildVSCodeModelEntries,
+  });
+  if (decision.action !== 'write') {
+    const { action: _action, ...rest } = decision;
+    return rest;
   }
-  if (!groupsUpdated) return { client: 'vscode', updated: false, reason: 'unchanged' };
   const saved = await backup(vscodePath);
-  await writePrivate(vscodePath, `${JSON.stringify(nextGroups, null, 2)}\n`);
+  await writePrivate(vscodePath, decision.serialized);
   return {
     client: 'vscode',
     updated: true,
     restartRequired: false,
-    groupsUpdated,
-    modelCount: totalModels,
+    groupsUpdated: decision.groupsUpdated,
+    modelCount: decision.modelCount,
     backupCreated: Boolean(saved),
   };
 }

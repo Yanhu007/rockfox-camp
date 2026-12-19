@@ -21,11 +21,10 @@ import {
   publicM365Accounts,
   readAccount,
   readM365Accounts,
-  readModelCatalogCache,
   setM365DefaultAccount,
-  writeModelCatalogCache,
   ProxyError,
 } from './state.mjs';
+import { createCatalogService } from './catalogService.mjs';
 
 const LEGACY_ORIGINS = {
   github: 'https://api.githubcopilot.com',
@@ -71,126 +70,15 @@ export function createProviders(directory, options = {}) {
   const cacheEnabled = options.catalogCache ?? (!injectedTokens && !legacyGithub);
   const catalogTtlMs = options.catalogTtlMs ?? 10 * 60_000;
   const catalogRefreshMs = options.catalogRefreshMs ?? 10 * 60_000;
-  const catalogEntries = new Map();
-  const inFlightCatalogs = new Map();
-  const catalogAttemptSeq = new Map();
-  let catalogVersion = 0;
-  let catalogLoaded = false;
-  let catalogLoadPromise = null;
-  let catalogWrite = Promise.resolve();
-  let catalogTimer = null;
-  let catalogChangeListener = options.onCatalogChange || null;
+  const catalogService = createCatalogService({
+    directory,
+    enabled: cacheEnabled,
+    ttlMs: catalogTtlMs,
+    refreshMs: catalogRefreshMs,
+    lifetimeSignal: lifetime.signal,
+    onCatalogChange: options.onCatalogChange || null,
+  });
   let m365LoginFlow;
-
-  const catalogDigest = models => JSON.stringify(
-    (Array.isArray(models) ? models : []).map(model => [
-      model.id,
-      model.display_name || model.name || model.id,
-      model.supported_endpoints || [],
-      model.capabilities?.limits?.max_context_window_tokens ?? null,
-      model.capabilities?.supports?.reasoning_effort || [],
-    ]),
-  );
-
-  const notifyCatalogChange = changedKeys => {
-    if (!catalogChangeListener || !changedKeys.size) return;
-    void Promise.resolve(catalogChangeListener({ changedKeys: new Set(changedKeys) })).catch(() => {});
-  };
-
-  const catalogKey = (providerId, accountName) =>
-    `${providerId}:${String(accountName || 'default').toLowerCase()}`;
-
-  const normalizeCatalogEntry = entry => {
-    if (!entry || typeof entry !== 'object' || !Array.isArray(entry.models)) return null;
-    const error = typeof entry.error === 'string' && entry.error ? entry.error : null;
-    const checkedAt = typeof entry.checkedAt === 'string' ? entry.checkedAt : null;
-    const lastSuccessAt = typeof entry.lastSuccessAt === 'string'
-      ? entry.lastSuccessAt
-      : (!error && entry.models.length ? checkedAt : null);
-    const lastAttemptAt = typeof entry.lastAttemptAt === 'string'
-      ? entry.lastAttemptAt
-      : (checkedAt || lastSuccessAt);
-    const stale = Boolean(entry.stale || (error && entry.models.length > 0));
-    return {
-      provider: entry.provider,
-      account: entry.account || null,
-      models: entry.models,
-      checkedAt: lastSuccessAt || checkedAt,
-      lastSuccessAt,
-      lastAttemptAt,
-      error,
-      status: entry.status ?? (error ? 502 : 200),
-      ...(entry.detail ? { detail: entry.detail } : {}),
-      stale,
-    };
-  };
-
-  const ensureCatalogLoaded = async () => {
-    if (!cacheEnabled || catalogLoaded) return;
-    if (!catalogLoadPromise) {
-      catalogLoadPromise = readModelCatalogCache(directory).then(saved => {
-        for (const [key, rawEntry] of Object.entries(saved.entries || {})) {
-          const entry = normalizeCatalogEntry(rawEntry);
-          if (entry && (entry.checkedAt || entry.lastAttemptAt) && !catalogEntries.has(key)) {
-            catalogEntries.set(key, entry);
-            catalogVersion++;
-          }
-        }
-        catalogLoaded = true;
-      }).catch(() => { catalogLoaded = true; }).finally(() => { catalogLoadPromise = null; });
-    }
-    await catalogLoadPromise;
-  };
-
-  const persistCatalog = () => {
-    if (!cacheEnabled || !directory) return Promise.resolve();
-    const entries = Object.fromEntries(catalogEntries.entries());
-    const op = catalogWrite.then(() =>
-      writeModelCatalogCache(directory, { version: 1, entries }));
-    catalogWrite = op.catch(() => {});
-    return op.catch(() => {});
-  };
-
-  const catalogFresh = entry => {
-    const timestamp = entry?.lastSuccessAt || entry?.checkedAt;
-    return Boolean(entry
-      && Number.isFinite(Date.parse(timestamp))
-      && (Date.now() - Date.parse(timestamp)) < catalogTtlMs);
-  };
-
-  const catalogErrorFresh = entry => {
-    const timestamp = entry?.lastAttemptAt || entry?.checkedAt;
-    return Boolean(entry
-      && Number.isFinite(Date.parse(timestamp))
-      && (Date.now() - Date.parse(timestamp)) < catalogTtlMs);
-  };
-
-  const waitWithSignal = (promise, signal) => {
-    if (!signal) return promise;
-    if (signal.aborted) return Promise.reject(signal.reason);
-    return new Promise((resolve, reject) => {
-      const onAbort = () => reject(signal.reason);
-      signal.addEventListener('abort', onAbort, { once: true });
-      promise.then(
-        value => {
-          signal.removeEventListener('abort', onAbort);
-          resolve(value);
-        },
-        error => {
-          signal.removeEventListener('abort', onAbort);
-          reject(error);
-        },
-      );
-    });
-  };
-
-  const throwCachedCatalogError = entry => {
-    throw new ProxyError(
-      entry.error || 'CATALOG_UNAVAILABLE',
-      Number.isInteger(entry.status) ? entry.status : 502,
-      entry.detail,
-    );
-  };
 
   const canonicalProvider = async (provider, account, signal) => {
     if (provider !== 'github') return provider;
@@ -463,39 +351,22 @@ export function createProviders(directory, options = {}) {
       return this.cancelProviderLogin('github-personal');
     },
     close() {
-      if (catalogTimer) {
-        clearInterval(catalogTimer);
-        catalogTimer = null;
-      }
+      catalogService.stop();
       lifetime.abort();
       cancelM365Login();
       githubAccounts.close?.();
     },
     setCatalogChangeListener(listener) {
-      catalogChangeListener = typeof listener === 'function' ? listener : null;
+      catalogService.setChangeListener(listener);
     },
     catalogVersion() {
-      return catalogVersion;
+      return catalogService.version();
     },
     catalogSnapshot() {
-      const snapshot = {};
-      for (const [key, entry] of catalogEntries.entries()) {
-        snapshot[key] = {
-          provider: entry.provider,
-          account: entry.account,
-          checkedAt: entry.lastSuccessAt || entry.checkedAt || null,
-          lastSuccessAt: entry.lastSuccessAt || null,
-          lastAttemptAt: entry.lastAttemptAt || entry.checkedAt || null,
-          modelCount: entry.models.length > 0 || !entry.error ? entry.models.length : null,
-          error: entry.error || null,
-          status: entry.status ?? null,
-          stale: Boolean(entry.stale),
-        };
-      }
-      return snapshot;
+      return catalogService.snapshot();
     },
     async refreshCatalog(signal, target = {}) {
-      await ensureCatalogLoaded();
+      await catalogService.ensureLoaded();
       const refreshSignal = signal || lifetime.signal;
       const attemptedAt = new Date().toISOString();
       const runTarget = async (providerId, accountName) => {
@@ -519,7 +390,7 @@ export function createProviders(directory, options = {}) {
           if (refreshSignal?.aborted) throw refreshSignal.reason;
           const resolvedProvider = metadata.providerId || providerId;
           const resolvedAccount = metadata.providerAccount || accountName || null;
-          const entry = catalogEntries.get(catalogKey(resolvedProvider, resolvedAccount));
+          const entry = catalogService.getEntry(resolvedProvider, resolvedAccount);
           const code = error instanceof ProxyError ? error.code : 'CATALOG_REFRESH_FAILED';
           const status = error instanceof ProxyError ? error.status : 502;
           return {
@@ -569,14 +440,7 @@ export function createProviders(directory, options = {}) {
       };
     },
     startCatalogRefresh() {
-      if (!cacheEnabled || catalogTimer) return;
-      void ensureCatalogLoaded().then(() => {
-        if (!lifetime.signal.aborted) return this.refreshCatalog(lifetime.signal);
-      }).catch(() => {});
-      catalogTimer = setInterval(() => {
-        if (!lifetime.signal.aborted) void this.refreshCatalog(lifetime.signal).catch(() => {});
-      }, catalogRefreshMs);
-      catalogTimer.unref?.();
+      catalogService.startRefreshLoop(sig => this.refreshCatalog(sig));
     },
     async send(provider, endpoint, body, signal, clientHeaders = {}, metadata = {}) {
       const accountHeader = typeof clientHeaders['x-rockfox-provider-account'] === 'string'
@@ -635,58 +499,25 @@ export function createProviders(directory, options = {}) {
       const candidate = await canonicalProvider(provider, account, signal);
       const providerInfo = definition(candidate);
       if (cacheEnabled) {
-        await ensureCatalogLoaded();
         const resolved = await resolveAccount(candidate, account, signal);
         metadata.providerId = resolved.provider;
         metadata.providerAccount = resolved.account || null;
         if (providerInfo.kind === 'github' || resolved.provider === 'github') {
           metadata.githubAccount = resolved.account || null;
         }
-        const key = catalogKey(resolved.provider, resolved.account);
-        if (!force) {
-          const cached = catalogEntries.get(key);
-          if (cached) {
-            if (cached.error && !cached.models.length && catalogErrorFresh(cached)) {
-              throwCachedCatalogError(cached);
-            }
-            if (!cached.error && catalogFresh(cached)) {
-              metadata.catalogSource = 'cache';
-              metadata.catalogStale = false;
-              metadata.lastSuccessAt = cached.lastSuccessAt || cached.checkedAt || null;
-              metadata.lastAttemptAt = cached.lastAttemptAt || cached.checkedAt || null;
-              return cached.models;
-            }
-            if (cached.stale && cached.models.length > 0 && catalogErrorFresh(cached)) {
-              metadata.catalogSource = 'stale-cache';
-              metadata.catalogStale = true;
-              metadata.catalogError = cached.error;
-              metadata.catalogErrorStatus = cached.status;
-              metadata.lastSuccessAt = cached.lastSuccessAt || cached.checkedAt || null;
-              metadata.lastAttemptAt = cached.lastAttemptAt || null;
-              return cached.models;
-            }
-          }
-        }
-        if (inFlightCatalogs.has(key)) {
-          const shared = await waitWithSignal(inFlightCatalogs.get(key), signal);
-          metadata.catalogSource = shared.source;
-          metadata.catalogStale = shared.stale;
-          metadata.catalogChanged = shared.changed;
-          metadata.lastSuccessAt = shared.lastSuccessAt;
-          metadata.lastAttemptAt = shared.lastAttemptAt;
-          return shared.models;
-        }
-        const seq = (catalogAttemptSeq.get(key) || 0) + 1;
-        catalogAttemptSeq.set(key, seq);
-        const sharedSignal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(120_000)]);
-        const fetchCatalog = (async () => {
-          const headers = resolved.account
-            ? {
-              'x-rockfox-provider-account': resolved.account,
-              ...(providerInfo.kind === 'github' ? { 'x-rockfox-github-account': resolved.account } : {}),
-            }
-            : {};
-          try {
+        return catalogService.getOrFetch({
+          provider: resolved.provider,
+          account: resolved.account,
+          force,
+          signal,
+          metadata,
+          fetcher: async sharedSignal => {
+            const headers = resolved.account
+              ? {
+                'x-rockfox-provider-account': resolved.account,
+                ...(providerInfo.kind === 'github' ? { 'x-rockfox-github-account': resolved.account } : {}),
+              }
+              : {};
             const response = await this.send(
               resolved.provider, '/models', undefined, sharedSignal, headers, metadata,
             );
@@ -706,103 +537,14 @@ export function createProviders(directory, options = {}) {
             }
             const catalog = await limitedJson(response, 8 * 1024 * 1024);
             if (!Array.isArray(catalog?.data)) throw new ProxyError('INVALID_MODEL_CATALOG');
-            const models = catalog.data.filter(model => typeof model?.id === 'string').map(model => ({
+            return catalog.data.filter(model => typeof model?.id === 'string').map(model => ({
               ...model, object: 'model', type: 'model',
               display_name: model.display_name || model.name || model.id,
               created_at: model.created_at || '1970-01-01T00:00:00Z',
               created: model.created || 0, owned_by: providerInfo.id,
             }));
-            const nowIso = new Date().toISOString();
-            const previous = catalogEntries.get(key);
-            const recovered = Boolean(previous?.error || previous?.stale);
-            const changed = !previous || recovered
-              || catalogDigest(previous.models) !== catalogDigest(models);
-            if ((catalogAttemptSeq.get(key) || 0) === seq) {
-              catalogEntries.set(key, {
-                provider: resolved.provider,
-                account: resolved.account || null,
-                models,
-                checkedAt: nowIso,
-                lastSuccessAt: nowIso,
-                lastAttemptAt: nowIso,
-                error: null,
-                status: 200,
-                stale: false,
-              });
-              catalogVersion++;
-              await persistCatalog();
-              if (changed) notifyCatalogChange(new Set([key]));
-            }
-            return {
-              models,
-              source: 'live',
-              stale: false,
-              changed,
-              lastSuccessAt: nowIso,
-              lastAttemptAt: nowIso,
-            };
-          } catch (error) {
-            const nowIso = new Date().toISOString();
-            const code = error instanceof ProxyError ? error.code : 'CATALOG_FETCH_FAILED';
-            const status = error instanceof ProxyError ? error.status : 502;
-            const detail = error instanceof ProxyError ? error.detail : undefined;
-            if ((catalogAttemptSeq.get(key) || 0) === seq && !lifetime.signal.aborted) {
-              const previous = catalogEntries.get(key);
-              if ([401, 403].includes(status)) {
-                catalogEntries.set(key, {
-                  provider: resolved.provider,
-                  account: resolved.account || null,
-                  models: [],
-                  checkedAt: nowIso,
-                  lastSuccessAt: previous?.lastSuccessAt || null,
-                  lastAttemptAt: nowIso,
-                  error: code,
-                  status,
-                  ...(detail ? { detail } : {}),
-                  stale: false,
-                });
-              } else if (previous?.models?.length) {
-                const preservedSuccess = previous.lastSuccessAt || previous.checkedAt || null;
-                catalogEntries.set(key, {
-                  provider: resolved.provider,
-                  account: resolved.account || null,
-                  models: previous.models,
-                  checkedAt: preservedSuccess,
-                  lastSuccessAt: preservedSuccess,
-                  lastAttemptAt: nowIso,
-                  error: code,
-                  status,
-                  ...(detail ? { detail } : {}),
-                  stale: true,
-                });
-              } else {
-                catalogEntries.set(key, {
-                  provider: resolved.provider,
-                  account: resolved.account || null,
-                  models: [],
-                  checkedAt: nowIso,
-                  lastSuccessAt: null,
-                  lastAttemptAt: nowIso,
-                  error: code,
-                  status,
-                  ...(detail ? { detail } : {}),
-                  stale: false,
-                });
-              }
-              catalogVersion++;
-              await persistCatalog();
-            }
-            throw error;
-          }
-        })().finally(() => { inFlightCatalogs.delete(key); });
-        inFlightCatalogs.set(key, fetchCatalog);
-        const result = await waitWithSignal(fetchCatalog, signal);
-        metadata.catalogSource = result.source;
-        metadata.catalogStale = result.stale;
-        metadata.catalogChanged = result.changed;
-        metadata.lastSuccessAt = result.lastSuccessAt;
-        metadata.lastAttemptAt = result.lastAttemptAt;
-        return result.models;
+          },
+        });
       }
       const headers = account
         ? {
