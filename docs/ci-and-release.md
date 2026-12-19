@@ -1,0 +1,68 @@
+# CI 与发布规范
+
+**现状：** 仓库提供 [npm 脚本](../package.json)，未检入 GitHub Actions 工作流。下表是建议的自动化流程；在工作流落地前由维护者手工执行并记录结果。包标记为 `private: true`，交付物是独立 `.tgz`，不执行 `npm publish`，也不自动部署到用户设备。
+
+## 持续集成
+
+| 时机 | 检查内容 | 通过条件 |
+|---|---|---|
+| PR | 按[测试规范](engineering-handbook.md#测试规范)选择回归场景；代码变更执行干净安装、全量测试、构建和打包预览 | 相关平台通过，包内容符合预期。纯文档变更检查链接、命令和平台描述 |
+| 合入 `main` | 在干净工作区重复代码检查，并从实际安装包验证入口和资源 | 不依赖源码目录或其 `node_modules` |
+| 候选版本 | 确认版本与提交一致，对同一份候选包做独立安装、目标平台验收和回滚检查 | 有明确的验证范围、已知限制和可用的上一个版本；人工批准后才交付 |
+
+建议矩阵覆盖 macOS、Windows，包含声明的最低 Node 版本和当前支持的 LTS。自动化只使用模拟账户、模拟上游和临时目录，不读取真实凭据、不调用 `login-*`、不连接真实计费服务、不写桌面配置。PR 检查只需仓库只读权限，不持有发布凭据。
+
+在仓库根目录执行，每步失败立即停止并保留脱敏原因：
+
+```sh
+npm ci
+npm test
+npm run build
+npm pack --dry-run
+```
+
+`npm ci` 按锁文件安装，不能用 `--ignore-scripts` 的结果宣称原生 Broker 可用。`prepack` 会调用构建，但不会运行测试。[构建脚本](../build.mjs)检查根目录 `.mjs`、后台入口语法和必需资源，不生成 `dist/`。
+
+Windows 的文件权限应按 ACL 验收，不能用 POSIX 权限位代替。现有测试包含 POSIX 模式断言；如失败应如实记录并处理，不把失败隐藏为通过。模拟 Broker 测试通过不代表真实 Windows 登录成功。
+
+## 制作与检查候选包
+
+1. 按 SemVer 区分修复、兼容新增和破坏性变更；版本变更应同时更新 `package.json` 的 `version` 和 `package-lock.json` 的 `version`、`packages[""].version`。即使在 `0.x` 阶段也要单列不兼容变更和迁移、恢复方式。从包含这些变更且评审通过的干净提交打包。
+2. 核对 `npm pack --dry-run` 清单。当前 `files` 选择根目录 `*.mjs`、`admin/` 和 `README.md`，另有 npm 自带的 `package.json`。确认包含 CLI、Broker worker 和全部后台资源，不包含私有状态、日志、配置、备份、测试样本或临时脚本。
+3. 使用空的仓库外目录打包。以下是 macOS 终端示例，从仓库根目录执行；逐步确认成功后继续。不要在真实用户环境启动候选服务来替代隔离检查。
+
+```sh
+OUT="$(mktemp -d)"
+VERSION=$(node -p "require('./package.json').version")
+ARCHIVE="$OUT/rockfox-ms-llm-gateway-$VERSION.tgz"
+npm pack --pack-destination "$OUT"
+tar -tzf "$ARCHIVE"
+shasum -a 256 "$ARCHIVE"
+```
+
+核对实际归档清单和摘要后，安装**同一个包**到独立前缀：
+
+```sh
+npm install --prefix "$OUT/verify" "$ARCHIVE"
+PKG="$OUT/verify/node_modules/rockfox-ms-llm-gateway"
+(
+  cd "$PKG" &&
+  npm run build &&
+  node cli.mjs help
+)
+```
+
+`test/` 不在安装包内，自动化测试从源码运行。上述检查只验证独立安装、CLI 帮助、语法和资源存在性。Windows 使用同一份 `.tgz` 和独立前缀，摘要用 `Get-FileHash -Algorithm SHA256` 核对。源码的 `package-lock.json` 不随包交付，安装时仍需解析传递依赖并为目标平台安装原生模块，不要分发已安装的 `node_modules`。
+
+## 交付与撤回
+
+| 交付记录 | 必填内容 |
+|---|---|
+| 身份 | 版本、源提交、建议标签 `vX.Y.Z`、文件名和 SHA-256；标签、源码版本与候选包一致 |
+| 用户影响 | 改动、受影响的供应商/协议/客户端、默认行为变化、迁移步骤、是否需要重启 |
+| 验收 | 各平台和 Node 版本的通过、失败、跳过或未验证范围；区分模拟测试、实机 Broker、合成推理和原生客户端 |
+| 恢复 | 上一个已验证包及摘要、状态兼容性、[升级与回滚步骤](deployment.md#升级与回滚) |
+
+涉及真实授权或推理的验收由获授权人员按[部署手册](deployment.md#验收)执行。不以健康检查、目录返回或单个平台通过来证明跨平台可用。若目标平台的必需检查未通过，暂停该范围的发布。
+
+批准后将已验证的 `.tgz`、摘要和说明交付到受控渠道，文档链接指向对应版本。不要重新打包替换已验收的制品。发现回归时停止分发，标注受影响版本，按手册回滚并复验；修复后使用新版本号，不覆盖原包或移动既有标签。

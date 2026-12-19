@@ -10,6 +10,17 @@ The worker calls the public API of the official pinned MSAL dependency; build
 never copies files from another checkout. Install dependencies with `npm ci`,
 run `npm test` and `npm run build`, then follow the configuration below.
 
+## 工程与运维手册
+
+| 任务 | 仓库文档 |
+|---|---|
+| 设计和评审变更 | [架构、开发与管理后台 UX 规范](docs/engineering-handbook.md) |
+| 选择回归用例、判断验收范围 | [测试规范](docs/engineering-handbook.md#测试规范) |
+| 安装、配置、排障或回滚 | [macOS / Windows 部署手册](docs/deployment.md) · [Windows M365 专项实践](docs/windows-m365-best-practices.md) |
+| 检查候选版本、交付安装包 | [CI 与发布规范](docs/ci-and-release.md) |
+
+These guides live in the source repository, not in the runtime tarball.
+
 ## Current provider model (2026-12-18)
 
 The gateway registers five independent Provider types. Each Provider has its
@@ -156,15 +167,18 @@ public feed.
 
 ## Build and run
 
-From this directory:
+Before starting `serve` on an existing setup, review the catalog sync behavior
+below and privately back up affected client files. From this directory:
 
 ```sh
 npm ci
 npm run build
 node cli.mjs init
-node cli.mjs login-m365
 node cli.mjs serve
 ```
+
+Use an existing authorized GitHub account or add one in the console. Only on
+Windows, if you need M365, run `node cli.mjs login-m365` or use the console.
 
 Default address: `http://127.0.0.1:18189`. The listener is never exposed to the LAN.
 Every inference, health and discovery endpoint requires the generated local key
@@ -183,9 +197,11 @@ legacy/default compatibility mirror. Access tokens stay in process memory or
 the OS broker. Protect backups and exported client configurations because they
 contain the local key. This independent program uses the Node executable that
 starts it, including for broker subprocesses. The inference path does not read
-client application profiles. The optional Admin status endpoint inspects only
-client configuration status on request; client writes occur only after an
-explicit confirmed action.
+client application profiles. Admin status inspection is read-only. Explicit
+client setup is separate from **automatic catalog sync**: `serve` refreshes
+catalogs at startup and periodically. A catalog change can update the managed
+Codex model file and matching single-endpoint VS Code groups. Changing
+`COPILOT_PROXY_HOME` alone does not isolate the user's client profiles.
 
 ### Local admin console
 
@@ -202,10 +218,12 @@ input volume. Missing cache data is excluded and shown as `—`. Model
 discovery starts in the unified catalog. Diagnostics can filter by provider,
 account, operation and outcome; the system information page is read-only.
 The packaged console provides the live gateway overview, provider connection
-checks, exact live model inventory, synthetic inference checks, client setup
+checks, account-scoped model inventory, synthetic inference checks, client setup
 status, terminal diagnostics and runtime settings. It has no external assets or
 frontend build dependency. The static files under `admin/` are served directly
 by the gateway and included in the package archive.
+Catalog reads can use a ten-minute cache. A successful listing alone does not
+prove that the last upstream refresh or inference succeeded.
 
 ### Multiple Providers and accounts
 
@@ -386,10 +404,12 @@ streaming success requires the protocol completion marker.
 node cli.mjs models --provider github-personal
 node cli.mjs models --provider github-emu
 node cli.mjs models --provider microsoft-ghe
-node cli.mjs models --provider m365
 node cli.mjs models --provider github-personal --account Yanhu007
 node cli.mjs smoke --provider github-personal --model gpt-6.1-sol
 node cli.mjs smoke --provider github-personal --account Yanhu007 --model gpt-6.1-sol
+
+# Windows only
+node cli.mjs models --provider m365
 node cli.mjs smoke --provider m365 --model claude-haiku-5.5 --wire messages
 ```
 
@@ -405,14 +425,13 @@ node cli.mjs configure-codex \
   --provider github-personal --account Yanhu007 --model gpt-6.1-sol
 ```
 
-The command requires the model in the live catalog with `/responses` support.
+The command requires the model in the account's catalog with `/responses` support.
 It backs up `~/.codex/config.toml` privately, preserves existing VM providers,
-MCP/plugin configuration and preferences, appends
+MCP/plugin configuration and preferences, adds or updates
 `copilot_local_github_personal_yanhu007`, and selects it. The provider uses
 authenticated HTTP Responses, not WebSockets.
-An existing local section is not overwritten; restore the backup or edit it
-explicitly to change an already configured section. Quit/reopen the app or start
-a fresh session after applying configuration. Existing sessions can retain their
+On macOS, applying a Codex or Claude configuration can restart the app.
+Save work first and start a fresh session. Existing sessions can retain their
 old provider. The generated static local key is stored in this private TOML file;
 upstream credentials are never sent to Codex.
 
@@ -443,7 +462,7 @@ that value as an upstream-declared capability and continues to label `/responses
 as the HTTP/SSE route implemented here. A WebSocket implementation in another
 application or repository is not automatically part of this gateway.
 
-Use `--provider m365` with an exact live M365 GPT ID to select the other provider.
+On Windows only, use `--provider m365` with an exact live M365 GPT ID.
 IDs are not interchangeable; for example, the observed M365 catalog advertised
 `gpt-61-sol`, whereas GitHub advertised `gpt-6.1-sol`.
 
@@ -453,6 +472,9 @@ Claude Desktop supports an official
 [third-party gateway deployment](https://claude.com/docs/third-party/claude-desktop/gateway).
 This is different from attaching MCP tools or only setting Claude Code CLI's
 `ANTHROPIC_BASE_URL`.
+
+The M365 examples here and in the VS Code section require Windows today.
+On macOS, choose an authorized GitHub Provider with Claude Messages models.
 
 ```sh
 node cli.mjs export-claude --provider m365
@@ -468,8 +490,8 @@ overwriting standard Claude Desktop history or configuration. In Claude Desktop:
 4. Apply Changes and Save & Restart, then choose the third-party deployment.
 
 For the verified macOS configuration-library format, close Claude and run
-`node cli.mjs configure-claude --provider m365` to add/select a local profile
-directly, then reopen Claude. This preserves existing entries and backs up the
+`node cli.mjs configure-claude --provider github-personal` if that Provider
+has an eligible model. This preserves existing entries and backs up the
 previous active-profile metadata. It refuses to replace an active bootstrap
 configuration. If the installed app uses a different local format, use the
 official in-app import path instead. Managed policy remains authoritative.
@@ -647,17 +669,12 @@ launchctl kickstart -k "gui/$(id -u)/com.kosmos.copilot-llm-proxy"
 # Check credentials without printing tokens.
 env -u GH_TOKEN -u GITHUB_TOKEN gh auth status
 
-# Explicitly reconnect Microsoft only when required.
-node "$PROXY_CLI" login-m365
-
-# Inspect each Provider/account's current inventory.
+# Inspect the selected GitHub accounts on macOS.
 node "$PROXY_CLI" models --provider github-personal --account Yanhu007
 node "$PROXY_CLI" models --provider github-emu --account yanhu_microsoft
-node "$PROXY_CLI" models --provider m365
 
 # Verify actual generation, not merely discovery.
 node "$PROXY_CLI" smoke --provider github-personal --account Yanhu007 --model gpt-6.1-sol
-node "$PROXY_CLI" smoke --provider m365 --model claude-opus-5 --wire messages
 ```
 
 For an authenticated health check without exposing the key in command arguments:
@@ -683,13 +700,14 @@ Health reports the listener's availability and supported Provider IDs, **not**
 their credentials, model permissions or inference readiness. Change the port if
 you selected a non-default port during setup.
 
-To update an existing installation, pack from this source package and install
-the new archive into the same permanent prefix:
+To update a loaded LaunchAgent installation, keep the previous archive for
+rollback, verify the new archive, then stop the agent and install into the same
+permanent prefix. Replace the example archive path and version:
 
 ```sh
-npm pack --pack-destination /absolute/output/directory
-npm install --prefix "$PROXY_HOME/app" /absolute/output/rockfox-ms-llm-gateway-0.1.0.tgz
-launchctl kickstart -k "gui/$(id -u)/com.kosmos.copilot-llm-proxy"
+launchctl bootout "gui/$(id -u)/com.kosmos.copilot-llm-proxy"
+npm install --prefix "$PROXY_HOME/app" /absolute/output/rockfox-ms-llm-gateway-X.Y.Z.tgz
+launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.kosmos.copilot-llm-proxy.plist"
 ```
 
 Do not regenerate the local key, repeat client setup, or replace account state
@@ -772,10 +790,12 @@ result as evidence; never waive local-key verification to remove a probe error.
 request ID, fixed action/provider, actual outcome, last phase, duration, HTTP
 status and safe code. Successful inference records also include only the exact
 model ID, protocol, streaming flag and normalized numeric usage/latency fields.
-Missing upstream usage remains unknown instead of being written as zero. The log
-never contains prompts, response text, images, account identifiers, URLs or
-credentials. Logs rotate at 5 MiB with one retained previous file. Audit write
-failure stops new admission and emits a fixed stderr error.
+Missing upstream usage remains unknown instead of being written as zero. Logs
+can include a GitHub login or opaque local account ID. Treat them as private
+and redact account names before sharing. Do not log prompts, response text,
+images, URLs, broker binding IDs or credentials. Logs rotate at 5 MiB with
+one retained previous file. Audit write failure stops new admission and emits
+a fixed stderr error.
 Upstream rejections additionally retain bounded allowlisted error classifications
 and known parameter names; raw upstream error messages are not returned or logged.
 LaunchAgent stdout/stderr contain startup and safe operational failures only.

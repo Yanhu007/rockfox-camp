@@ -1,0 +1,132 @@
+# 本机部署、验收与回滚
+
+适用于从独立 `.tgz` 安装 Rockfox Gateway。需要制作包时先看 [CI 与发布规范](ci-and-release.md)。持久服务必须使用固定安装路径，不能依赖源码工作树、临时目录或其他应用的 Node。
+
+## 安装前
+
+| 项目 | macOS | Windows |
+|---|---|---|
+| 运行时 | 独立 Node.js ≥ 22.12.0、npm | 独立 Node.js ≥ 22.12.0、npm |
+| GitHub | `gh` 在 PATH 中，使用获授权的主机与账户 | 同左 |
+| M365 | 不支持；`M365_PROVIDER_DISABLED` 是预期结果 | 实验性支持，需官方 MSAL Native Broker、交互登录和组织要求的设备合规 |
+| 默认状态目录 | `~/Library/Application Support/copilot-llm-proxy` | `%APPDATA%\copilot-llm-proxy` |
+| 登录启动 | 当前用户 LaunchAgent | 当前用户计划任务 |
+
+1. 从可信渠道取得对应版本的安装包和发布方提供的 SHA-256。升级已有服务时先看[升级与回滚](#升级与回滚)。
+2. 确认预期端口（默认 `18189`）没有被另一个网关占用。使用当前用户的私有目录，macOS 检查目录 `0700` 和敏感文件 `0600`，Windows 检查实际 ACL。
+3. **首次启动前也要检查已有客户端。** `serve` 会在启动和定时刷新时发现账户，目录变化可能改写受管 Codex 模型文件或匹配的 VS Code 单端点模型组。先私下备份这些文件。`COPILOT_PROXY_HOME` 只改网关状态目录，不隔离 `gh`、Broker 或客户端配置。
+
+## 设置路径并校验安装包
+
+按平台选择一段命令，将 `ARCHIVE` 设为安装包的绝对路径。若已设置 `COPILOT_PROXY_HOME`，确认它指向原有状态目录。
+
+**macOS（终端）**
+
+```sh
+ARCHIVE='/absolute/path/rockfox-ms-llm-gateway-X.Y.Z.tgz'
+export COPILOT_PROXY_HOME="${COPILOT_PROXY_HOME:-$HOME/Library/Application Support/copilot-llm-proxy}"
+APP="$COPILOT_PROXY_HOME/app"
+CLI="$APP/node_modules/rockfox-ms-llm-gateway/cli.mjs"
+shasum -a 256 "$ARCHIVE"
+```
+
+**Windows（PowerShell）**
+
+```powershell
+$ARCHIVE = 'C:\packages\rockfox-ms-llm-gateway-X.Y.Z.tgz'
+if (-not $env:COPILOT_PROXY_HOME) {
+    $env:COPILOT_PROXY_HOME = Join-Path $env:APPDATA 'copilot-llm-proxy'
+}
+$APP = Join-Path $env:COPILOT_PROXY_HOME 'app'
+$CLI = Join-Path $APP 'node_modules\rockfox-ms-llm-gateway\cli.mjs'
+Get-FileHash -Algorithm SHA256 -LiteralPath $ARCHIVE
+```
+
+## 安装与启动
+
+**摘要不匹配就停止。** 一致后在同一终端逐条执行以下命令，两平台通用。每一步成功后再继续，不跳过 npm 的原生依赖安装脚本。`init` 创建或复用私有 `proxy.key`，它不是上游令牌。遇到密钥格式错误时先核对目录，不要直接删除或重建。
+
+```sh
+npm install --prefix "$APP" "$ARCHIVE"
+node "$CLI" init
+node "$CLI" serve --port 18189
+```
+
+打开启动输出中的 `http://127.0.0.1:18189/admin`，在「供应商连接」核对账户。已有可用账户无需登录。缺少账户时选择「添加账户」，或在另一个终端重新设置上面的路径变量后执行对应命令，**不用重复安装**。
+
+| 需要的身份 | 命令 |
+|---|---|
+| GitHub | `node "$CLI" login-github --provider github-personal`，按实际目标替换为 `github-emu`、`microsoft-ghe` 或 `msft-ghe` |
+| M365，仅 Windows | `node "$CLI" login-m365`，在系统 Broker 中完成登录 |
+
+不要把一次性代码、密钥、账户绑定、完整配置或备份粘贴到工单、聊天或仓库。组织策略拒绝时先确认授权，不要自动改用其他身份。
+
+## 验收
+
+在第二个终端使用**同一状态目录、安装入口和端口**。若更改端口，服务、CLI 的 `--port`、健康检查及客户端地址都要同步调整。
+
+| 层次 | 操作 | 通过条件 |
+|---|---|---|
+| 服务 | 查看启动输出、系统信息和本机监听地址；用本机密钥请求 `GET /health` | 仅监听 `127.0.0.1`，返回 `status: ok` 和支持的供应商。只证明网关可达 |
+| 目录 | 运行下方 `models`，核对账户、原始 ID、`supported_endpoints`；统一目录另查 `partial`、`errors`、`has_more` | 目标账户可见所需模型。目录可能命中缓存，不能替代推理 |
+| 推理 | 经授权后用合成输入运行 `smoke`，会实际访问上游、可能消耗额度 | 返回 `outcome: success`，请求诊断中账户、协议、模型和终态相符。CLI `smoke` 只验证非流式文本 |
+| 客户端 | 选用目标模型，新建本机会话并发送无敏感信息的短消息 | 客户端收到有效结果，按时间、账户、模型和请求 ID 核对终态；流式还需完整结束 |
+
+macOS 可用 [README 中的鉴权健康检查](../README.md#daily-operations-and-upgrades)。Windows PowerShell 示例只输出健康结果：
+
+```powershell
+$KeyPath = Join-Path $env:COPILOT_PROXY_HOME 'proxy.key'
+Invoke-RestMethod -Uri 'http://127.0.0.1:18189/health' -TimeoutSec 10 -Headers @{
+    'x-api-key' = (Get-Content -Raw -LiteralPath $KeyPath).Trim()
+}
+```
+
+示例以 GitHub Personal 为目标，替换 `ACCOUNT`、`MODEL_ID` 和协议后再运行。`--wire` 可选 `responses`、`messages`、`chat`。M365 的 `--account` 使用本地不透明 ID，不是 Broker 绑定标识。
+
+```sh
+node "$CLI" models --provider github-personal --account ACCOUNT --port 18189
+node "$CLI" smoke --provider github-personal --account ACCOUNT --model MODEL_ID --wire responses --port 18189
+```
+
+**客户端配置**：先保存工作并确认备份。macOS 上应用 Codex 或 Claude 配置可能触发重启。以下 `BASE` 表示 `http://127.0.0.1:18189/providers/{provider}/accounts/{account}`，使用该账户目录中的原始模型 ID。
+
+| 客户端 | 接入方式 |
+|---|---|
+| ChatGPT / Codex | 后台「客户端接入」选择支持 `/responses` 的模型；地址为 `BASE/v1`，使用 HTTP，不启用 WebSocket |
+| Claude Desktop | 独立第三方配置，选择支持 Messages 的 Claude 模型；基础地址 `BASE/claude`，客户端自行追加 `/v1/messages` |
+| VS Code Copilot | 原生 Custom Endpoint，按协议填完整 URL，如 `BASE/v1/responses` 或 `BASE/claude/v1/messages`；只用原生 Secret Storage 保存本机密钥 |
+
+若选统一入口，OpenAI 基础地址使用 `http://127.0.0.1:18189/v1`，模型改用 `供应商/账户/原始模型ID`。不要把完整 ID 与固定账户地址混用。
+
+## 登录启动
+
+先用 `Ctrl+C` 停止前台实例，避免端口冲突。配置持久启动后重新完成验收，不能只看任务状态。
+
+**macOS**：从永久安装的 CLI 生成配置。`install-service` 只备份并写入 plist，不自动加载。已有服务需先卸载旧实例再加载。
+
+```sh
+node "$CLI" install-service --port 18189
+launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.kosmos.copilot-llm-proxy.plist"
+launchctl print "gui/$(id -u)/com.kosmos.copilot-llm-proxy"
+```
+
+停止并卸载当前服务用 `launchctl bootout "gui/$(id -u)/com.kosmos.copilot-llm-proxy"`。plist 仍在时下次登录可能重新启动。Node、CLI 路径、端口或状态目录改变后重新生成并加载。
+
+**Windows**：`install-service` 不适用。在任务计划程序中创建当前用户登录触发的任务，使用普通权限、交互登录上下文和固定的 Node、CLI 绝对路径，参数为 `"<CLI>" serve --port 18189`。保证状态目录和 PATH 与前台一致，避免重复实例，不使用 SYSTEM。详见 [Windows M365 专项实践](windows-m365-best-practices.md)。
+
+## 常见故障
+
+| 现象 | 先检查 |
+|---|---|
+| `401 INVALID_LOCAL_KEY` | 客户端指向的端口、状态目录和原生密钥引用。不要先更换上游账户 |
+| `403` | 看 `phase` 和错误码，区分本机来源校验、账户权限和组织策略 |
+| `429` | `GATEWAY_BUSY` 检查本机并发；`UPSTREAM_REJECTED` 检查上游限流或配额 |
+| 模型缺失、刷新后仍是旧结果 | 核对精确账户、协议、缓存时间、分页和跳过的账户。当前自动同步不能保证保留部分目录中缺失的条目 |
+| `AUDIT_WRITE_FAILED` | 查看进程标准错误，检查状态目录权限及磁盘空间；恢复写入后重启并确认新终态已落盘 |
+
+## 升级与回滚
+
+1. **升级前**记录旧版本、安装路径、端口、运行方式和上一个可用安装包。停止该实例，私下备份账户状态、密钥及受影响的客户端文件，保留原权限。
+2. **升级**核对新包摘要，沿用相同前缀执行对应的 `npm install --prefix`，恢复启动并逐层验收。不要为更新代码重新登录、轮换密钥或覆盖用户偏好。
+3. **回滚**若启动、目标推理或客户端验收失败，停止新实例，将旧包安装回原前缀。先核对状态格式兼容性；仅在必要时按迁移说明恢复对应备份。重新启动并复验。
+4. **客户端单独恢复**：关闭相关客户端，Codex 恢复原供应商、模型和目录选择，Claude 选回原配置，VS Code 只恢复受影响的模型组。整文件恢复会覆盖备份之后的其他修改，先对比再操作。
