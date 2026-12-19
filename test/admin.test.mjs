@@ -696,3 +696,171 @@ test('admin surfaces stale refresh failures, blocks incomplete configure, enforc
   assert.equal(typeof usageRes.historyWindow.limit, 'number');
   assert.equal(usageRes.historyWindow.truncated, false);
 });
+
+test('admin F2/F3: exact requestId diagnostic lookup, sanitized config preview, hash conflict guard, and write/restart separation', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'copilot-admin-m3-'));
+  const directory = join(root, 'state');
+  const home = join(root, 'home');
+  await mkdir(directory, { recursive: true });
+  await mkdir(home, { recursive: true });
+  const audit = await createAudit(directory);
+  let nextSendStatus = 429;
+
+  const gateway = await startGateway({
+    key,
+    directory,
+    home,
+    platform: 'darwin',
+    port: 0,
+    audit,
+    providers: {
+      isSupported: p => p === 'github',
+      githubAccount: async a => a || 'octocat',
+      githubAccountList: async () => ({
+        host: 'github.com',
+        activeAccount: 'octocat',
+        defaultAccount: 'octocat',
+        accounts: [
+          { login: 'octocat', active: true, state: 'success', isDefault: true },
+          { login: 'secondary_acc', active: false, state: 'success', isDefault: false },
+        ],
+      }),
+      models: async () => [
+        { id: 'gpt-m3-test', display_name: 'GPT M3', supported_endpoints: ['/responses'], owned_by: 'github' },
+        { id: 'claude-m3-test', display_name: 'Claude M3', supported_endpoints: ['/v1/messages'], owned_by: 'github' },
+      ],
+      send: async () => {
+        if (nextSendStatus === 429) {
+          return Response.json({ error: { message: 'too many' } }, { status: 429 });
+        }
+        return Response.json({
+          output: [{ content: [{ type: 'output_text', text: 'OK' }] }],
+        });
+      },
+    },
+  });
+  t.after(async () => {
+    await gateway.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  const landing = await fetch(`${gateway.url}/admin`);
+  const cookie = landing.headers.get('set-cookie')?.split(';', 1)[0];
+  assert(cookie);
+  const admin = (path, options = {}) => fetch(`${gateway.url}${path}`, {
+    ...options,
+    headers: { Cookie: cookie, ...options.headers },
+  });
+
+  // F2: catalog precheck failure vs inference failure with exact requestId
+  const precheckFail = await admin('/admin/api/smoke', {
+    method: 'POST',
+    headers: { Origin: gateway.url, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      provider: 'github', providerAccount: 'secondary_acc',
+      model: 'claude-m3-test', wire: 'responses', confirm: true,
+    }),
+  });
+  assert.equal(precheckFail.status, 409);
+  const precheckBody = await precheckFail.json();
+  assert.equal(precheckBody.error.phase, 'catalog_precheck');
+
+  nextSendStatus = 429;
+  const failedSmoke = await admin('/admin/api/smoke', {
+    method: 'POST',
+    headers: { Origin: gateway.url, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      provider: 'github', providerAccount: 'secondary_acc',
+      model: 'gpt-m3-test', wire: 'responses', confirm: true,
+    }),
+  });
+  assert.equal(failedSmoke.status, 429);
+  const failedBody = await failedSmoke.json();
+  assert.equal(failedBody.error.phase, 'inference');
+  assert(failedBody.error.requestId);
+
+  nextSendStatus = 200;
+  const okSmoke = await admin('/admin/api/smoke', {
+    method: 'POST',
+    headers: { Origin: gateway.url, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      provider: 'github', providerAccount: 'secondary_acc',
+      model: 'gpt-m3-test', wire: 'responses', confirm: true,
+    }),
+  });
+  assert.equal(okSmoke.status, 200);
+  const okBody = await okSmoke.json();
+  assert(okBody.requestId);
+  assert.notEqual(okBody.requestId, failedBody.error.requestId);
+
+  // Lookup by failed requestId returns ONLY the failed 429 record, never the newer success record.
+  const exactFailed = await (await admin(`/admin/api/logs?requestId=${encodeURIComponent(failedBody.error.requestId)}`)).json();
+  assert.equal(exactFailed.matched.id, failedBody.error.requestId);
+  assert.equal(exactFailed.matched.status, 429);
+  const missingLookup = await (await admin('/admin/api/logs?requestId=does-not-exist')).json();
+  assert.equal(missingLookup.matched, null);
+  assert.equal(missingLookup.notFoundReason, 'ROTATED_OR_MISSING');
+
+  // F3: preview is read-only & sanitized; external edit triggers 409 conflict; restart: false skips restart.
+  const previewRes = await admin('/admin/api/configure/preview', {
+    method: 'POST',
+    headers: { Origin: gateway.url, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      client: 'codex', provider: 'github', githubAccount: 'secondary_acc', model: 'gpt-m3-test',
+    }),
+  });
+  assert.equal(previewRes.status, 200);
+  const preview = await previewRes.json();
+  assert.equal(preview.outcome, 'preview');
+  assert(!JSON.stringify(preview).includes(key));
+  assert(preview.targetFiles.some(f => f.diffPreview.includes('<REDACTED>')));
+
+  // Verify preview wrote nothing.
+  const codexConfigPath = join(home, '.codex', 'config.toml');
+  await assert.rejects(readFile(codexConfigPath, 'utf8'), { code: 'ENOENT' });
+
+  // Simulate external file creation between preview and apply -> must reject with 409.
+  await mkdir(join(home, '.codex'), { recursive: true });
+  await writeFile(codexConfigPath, 'model = "external-edit"\n', 'utf8');
+  const conflictRes = await admin('/admin/api/configure', {
+    method: 'POST',
+    headers: { Origin: gateway.url, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      client: 'codex', provider: 'github', githubAccount: 'secondary_acc', model: 'gpt-m3-test',
+      confirm: true, restart: false, expectedHashes: preview.expectedHashes,
+    }),
+  });
+  assert.equal(conflictRes.status, 409);
+  assert.equal((await conflictRes.json()).error.code, 'CONFIG_FILE_CHANGED_SINCE_PREVIEW');
+
+  // Re-preview after external edit, then apply with restart: false.
+  const preview2 = await (await admin('/admin/api/configure/preview', {
+    method: 'POST',
+    headers: { Origin: gateway.url, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      client: 'codex', provider: 'github', githubAccount: 'secondary_acc', model: 'gpt-m3-test',
+    }),
+  })).json();
+  const applyRes = await admin('/admin/api/configure', {
+    method: 'POST',
+    headers: { Origin: gateway.url, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      client: 'codex', provider: 'github', githubAccount: 'secondary_acc', model: 'gpt-m3-test',
+      confirm: true, restart: false, expectedHashes: preview2.expectedHashes,
+    }),
+  });
+  assert.equal(applyRes.status, 200);
+  const applied = await applyRes.json();
+  assert.equal(applied.backupCreated, true);
+  assert.equal(applied.restarted, false);
+  assert.equal(applied.restartSkippedByUser, true);
+  const written = await readFile(codexConfigPath, 'utf8');
+  assert(written.includes('/github/accounts/secondary_acc/v1'));
+
+  // Separate restart endpoint requires confirmation.
+  const unconfirmedRestart = await admin('/admin/api/clients/restart', {
+    method: 'POST',
+    headers: { Origin: gateway.url, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ client: 'codex' }),
+  });
+  assert.equal(unconfirmedRestart.status, 409);
+});

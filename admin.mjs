@@ -2,7 +2,12 @@ import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { access, readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { configureClaude, configureCodex } from './clients.mjs';
+import {
+  configureClaude,
+  configureCodex,
+  fileContentHash,
+  planClientConfiguration,
+} from './clients.mjs';
 import { restartClientApp } from './clientApps.mjs';
 import { createAccountUsage } from './accountUsage.mjs';
 import { ProxyError } from './state.mjs';
@@ -80,6 +85,7 @@ function failure(res, status, code, message, extra = {}) {
       code,
       message: message || code,
       ...(extra.requestId ? { requestId: extra.requestId } : {}),
+      ...(extra.phase ? { phase: extra.phase } : {}),
     },
   });
 }
@@ -998,25 +1004,31 @@ export function createAdminConsole({
     if (!supportedWires.includes(wire)) throwAdmin('INVALID_WIRE');
     if (body.confirm !== true) throwAdmin('SMOKE_CONFIRMATION_REQUIRED', 409);
     const started = Date.now();
-    const catalog = await queryModels(runtime, provider, providerAccount);
-    const selected = catalog.data.find(item => item.id === model);
-    if (!selected) throwAdmin('MODEL_NOT_FOUND', 404);
-    const endpoints = Array.isArray(selected.supported_endpoints) ? selected.supported_endpoints : [];
-    const wireSupported = {
-      responses: endpoints.includes('/responses'),
-      messages: endpoints.includes('/v1/messages'),
-      chat: endpoints.includes('/chat/completions'),
-      embeddings: selected.category === 'embedding'
-        || selected.capabilities?.type === 'embeddings'
-        || endpoints.includes('/embeddings')
-        || endpoints.includes('/v1/embeddings'),
-      images: endpoints.includes('/v1/images/generations')
-        || selected.category === 'image'
-        || selected.capabilities?.type === 'image',
-      decisions: endpoints.includes('/v1/decisions'),
-      systemone: endpoints.includes('/v1/systemone'),
-    }[wire];
-    if (!wireSupported) throwAdmin('MODEL_WIRE_NOT_SUPPORTED', 409);
+    let selected;
+    try {
+      const catalog = await queryModels(runtime, provider, providerAccount);
+      selected = catalog.data.find(item => item.id === model);
+      if (!selected) throwAdmin('MODEL_NOT_FOUND', 404);
+      const endpoints = Array.isArray(selected.supported_endpoints) ? selected.supported_endpoints : [];
+      const wireSupported = {
+        responses: endpoints.includes('/responses'),
+        messages: endpoints.includes('/v1/messages'),
+        chat: endpoints.includes('/chat/completions'),
+        embeddings: selected.category === 'embedding'
+          || selected.capabilities?.type === 'embeddings'
+          || endpoints.includes('/embeddings')
+          || endpoints.includes('/v1/embeddings'),
+        images: endpoints.includes('/v1/images/generations')
+          || selected.category === 'image'
+          || selected.capabilities?.type === 'image',
+        decisions: endpoints.includes('/v1/decisions'),
+        systemone: endpoints.includes('/v1/systemone'),
+      }[wire];
+      if (!wireSupported) throwAdmin('MODEL_WIRE_NOT_SUPPORTED', 409);
+    } catch (error) {
+      if (error && typeof error === 'object' && !error.phase) error.phase = 'catalog_precheck';
+      throw error;
+    }
     const requests = {
       responses: { route: 'responses', body: { model, input: 'Reply with exactly OK.', max_output_tokens: 32, stream: false } },
       messages: { route: 'messages', body: { model, messages: [{ role: 'user', content: 'Reply with exactly OK.' }], max_tokens: 8, stream: false } },
@@ -1042,8 +1054,17 @@ export function createAdminConsole({
     };
     const spec = requests[wire];
     const path = `${scopedGatewayBase(provider, providerAccount)}/v1/${spec.route}`;
-    const { value: result, requestId } = await fetchGatewayWithMeta(runtime, path, spec.body,
-      AbortSignal.timeout(120_000), providerAccount, provider);
+    let result;
+    let requestId;
+    try {
+      const response = await fetchGatewayWithMeta(runtime, path, spec.body,
+        AbortSignal.timeout(120_000), providerAccount, provider);
+      result = response.value;
+      requestId = response.requestId;
+    } catch (error) {
+      if (error && typeof error === 'object') error.phase = 'inference';
+      throw error;
+    }
     let ok = false;
     if (wire === 'responses') {
       ok = Boolean(result.output?.some(item =>
@@ -1084,9 +1105,75 @@ export function createAdminConsole({
     }
   };
 
+  const previewClientConfiguration = async (runtime, body) => {
+    const { client, provider, model, githubAccount } = body;
+    const providerAccount = body.providerAccount || githubAccount || null;
+    if (!validProvider(provider)) throwAdmin('INVALID_PROVIDER');
+    if (client === 'vscode') throwAdmin('VSCODE_MANUAL_SECRET_REQUIRED', 409);
+    if (!['codex', 'claude'].includes(client)) throwAdmin('INVALID_CLIENT');
+    if (client === 'codex') {
+      if (typeof model !== 'string' || !model) throwAdmin('MODEL_REQUIRED');
+      const catalog = await queryModels(runtime, provider, providerAccount);
+      assertCompleteCatalog(catalog);
+      const selected = catalog.data.find(item => item.id === model);
+      if (!selected || !selected.supported_endpoints?.includes('/responses')) {
+        throwAdmin('LIVE_RESPONSES_MODEL_REQUIRED', 409);
+      }
+      const plan = await planClientConfiguration({
+        client: 'codex', url: runtime.url, provider, model, catalog: catalog.data, home, platform, env,
+        githubAccount: provider === 'github' ? githubAccount : undefined,
+        providerAccount: provider !== 'github' ? providerAccount : undefined,
+      });
+      return {
+        outcome: 'preview',
+        ...plan,
+        targetFiles: plan.targetFiles.map(({ rawPath, ...rest }) => ({
+          ...rest,
+          path: displayPath(rawPath, home),
+        })),
+      };
+    }
+    if (provider === 'm365' && !supported(provider)) throwAdmin('M365_PROVIDER_DISABLED', 503);
+    if (!directory) throwAdmin('ADMIN_STATE_DIRECTORY_REQUIRED', 503);
+    const catalog = await queryModels(runtime, provider, providerAccount);
+    assertCompleteCatalog(catalog);
+    const hasClaudeMessages = catalog.data.some(item =>
+      (!item.isDefaultAlias || provider !== 'unified')
+      && /^claude-/i.test(item.catalogModelId || item.id)
+      && Array.isArray(item.supported_endpoints)
+      && item.supported_endpoints.includes('/v1/messages'));
+    if (!hasClaudeMessages) throwAdmin('LIVE_CLAUDE_MESSAGES_MODEL_REQUIRED', 409);
+    const plan = await planClientConfiguration({
+      client: 'claude', url: runtime.url, provider, home, platform, env,
+      githubAccount: provider === 'github' ? githubAccount : undefined,
+      providerAccount: provider !== 'github' ? providerAccount : undefined,
+    });
+    return {
+      outcome: 'preview',
+      ...plan,
+      targetFiles: plan.targetFiles.map(({ rawPath, ...rest }) => ({
+        ...rest,
+        path: displayPath(rawPath, home),
+      })),
+    };
+  };
+
+  const verifyExpectedHashes = async (plan, expectedHashes) => {
+    if (!expectedHashes || typeof expectedHashes !== 'object') return;
+    for (const file of plan.targetFiles) {
+      if (Object.hasOwn(expectedHashes, file.role)) {
+        const currentHash = await fileContentHash(file.rawPath);
+        if (currentHash !== expectedHashes[file.role]) {
+          throwAdmin('CONFIG_FILE_CHANGED_SINCE_PREVIEW', 409);
+        }
+      }
+    }
+  };
+
   const configureClient = async (runtime, body) => {
     if (body.confirm !== true) throwAdmin('CONFIGURATION_CONFIRMATION_REQUIRED', 409);
-    const { client, provider, model, githubAccount } = body;
+    const { client, provider, model, githubAccount, expectedHashes } = body;
+    const shouldRestart = body.restart === undefined ? true : Boolean(body.restart);
     const providerAccount = body.providerAccount || githubAccount || null;
     if (!validProvider(provider)) throwAdmin('INVALID_PROVIDER');
     if (client === 'codex') {
@@ -1097,20 +1184,30 @@ export function createAdminConsole({
       if (!selected || !selected.supported_endpoints?.includes('/responses')) {
         throwAdmin('LIVE_RESPONSES_MODEL_REQUIRED', 409);
       }
+      if (expectedHashes) {
+        const plan = await planClientConfiguration({
+          client: 'codex', url: runtime.url, provider, model, catalog: catalog.data, home, platform, env,
+          githubAccount: provider === 'github' ? githubAccount : undefined,
+          providerAccount: provider !== 'github' ? providerAccount : undefined,
+        });
+        await verifyExpectedHashes(plan, expectedHashes);
+      }
       const result = await configureCodex({
         key, url: runtime.url, provider, model, home,
         catalog: catalog.data,
         githubAccount: provider === 'github' ? githubAccount : undefined,
         providerAccount: provider !== 'github' ? providerAccount : undefined,
       });
-      const restart = home === homedir()
+      const restart = shouldRestart && home === homedir()
         ? await restartClientApp('codex', { platform })
-        : { restarted: false, client: 'codex', reason: 'isolated_home' };
+        : { restarted: false, client: 'codex', reason: shouldRestart ? 'isolated_home' : 'skipped_by_user' };
       return {
-        outcome: 'success', client, provider, model,
+        outcome: 'success', client, provider, providerAccount, model,
         backupCreated: Boolean(result.backup),
         catalogWritten: Boolean(result.catalogPath),
         restarted: Boolean(restart.restarted),
+        restartRequested: shouldRestart,
+        restartSkippedByUser: !shouldRestart,
       };
     }
     if (client === 'claude') {
@@ -1124,18 +1221,28 @@ export function createAdminConsole({
         && Array.isArray(item.supported_endpoints)
         && item.supported_endpoints.includes('/v1/messages'));
       if (!hasClaudeMessages) throwAdmin('LIVE_CLAUDE_MESSAGES_MODEL_REQUIRED', 409);
+      if (expectedHashes) {
+        const plan = await planClientConfiguration({
+          client: 'claude', url: runtime.url, provider, home, platform, env,
+          githubAccount: provider === 'github' ? githubAccount : undefined,
+          providerAccount: provider !== 'github' ? providerAccount : undefined,
+        });
+        await verifyExpectedHashes(plan, expectedHashes);
+      }
       const result = await configureClaude({
         directory, key, url: runtime.url, provider, home, platform, env,
         githubAccount: provider === 'github' ? githubAccount : undefined,
         providerAccount: provider !== 'github' ? providerAccount : undefined,
       });
-      const restart = home === homedir()
+      const restart = shouldRestart && home === homedir()
         ? await restartClientApp('claude', { platform })
-        : { restarted: false, client: 'claude', reason: 'isolated_home' };
+        : { restarted: false, client: 'claude', reason: shouldRestart ? 'isolated_home' : 'skipped_by_user' };
       return {
-        outcome: 'success', client, provider,
+        outcome: 'success', client, provider, providerAccount,
         backupCreated: Boolean(result.backup),
         restarted: Boolean(restart.restarted),
+        restartRequested: shouldRestart,
+        restartSkippedByUser: !shouldRestart,
       };
     }
     if (client === 'vscode') throwAdmin('VSCODE_MANUAL_SECRET_REQUIRED', 409);
@@ -1303,16 +1410,31 @@ export function createAdminConsole({
       return;
     }
     if (req.method === 'GET' && path === '/admin/api/logs') {
+      const requestedId = requestUrl.searchParams.get('requestId') || '';
       const requestedLimit = Number(requestUrl.searchParams.get('limit') || 150);
       if (!Number.isInteger(requestedLimit) || requestedLimit < 1 || requestedLimit > 500) {
         throwAdmin('INVALID_LOG_LIMIT');
       }
-      const value = await readAuditRecords(directory, requestedLimit);
+      const value = await readAuditRecords(directory, requestedId ? MAX_USAGE_RECORDS : requestedLimit);
       const knownIds = new Set(value.records.map(record => record.id));
-      const merged = [
+      const allMerged = [
         ...value.records,
         ...[...records].filter(record => record.id && !knownIds.has(record.id)),
-      ].sort((left, right) => String(left.timestamp).localeCompare(String(right.timestamp))).slice(-requestedLimit);
+      ].sort((left, right) => String(left.timestamp).localeCompare(String(right.timestamp)));
+      const merged = allMerged.slice(-requestedLimit);
+      if (requestedId) {
+        const matched = allMerged.findLast(record => record.id === requestedId) || null;
+        reply(res, 200, {
+          object: 'list',
+          data: merged,
+          requestedId,
+          matched,
+          notFoundReason: matched ? null : 'ROTATED_OR_MISSING',
+          malformed: value.malformed,
+          source: value.source,
+        });
+        return;
+      }
       reply(res, 200, { object: 'list', data: merged, malformed: value.malformed, source: value.source });
       return;
     }
@@ -1409,8 +1531,22 @@ export function createAdminConsole({
       reply(res, 200, await smoke(runtime, await requestJson(req)));
       return;
     }
+    if (req.method === 'POST' && path === '/admin/api/configure/preview') {
+      reply(res, 200, await previewClientConfiguration(runtime, await requestJson(req)));
+      return;
+    }
     if (req.method === 'POST' && path === '/admin/api/configure') {
       reply(res, 200, await configureClient(runtime, await requestJson(req)));
+      return;
+    }
+    if (req.method === 'POST' && path === '/admin/api/clients/restart') {
+      const body = await requestJson(req);
+      if (body.confirm !== true) throwAdmin('CLIENT_RESTART_CONFIRMATION_REQUIRED', 409);
+      if (!['codex', 'claude'].includes(body.client)) throwAdmin('INVALID_CLIENT');
+      const restart = home === homedir()
+        ? await restartClientApp(body.client, { platform })
+        : { restarted: false, client: body.client, reason: 'isolated_home' };
+      reply(res, 200, { outcome: 'success', client: body.client, ...restart });
       return;
     }
     throwAdmin('ADMIN_ROUTE_NOT_FOUND', 404);
@@ -1476,6 +1612,8 @@ export function createAdminConsole({
           MODEL_NOT_FOUND: '所选模型不在实时目录中。',
           MODEL_WIRE_NOT_SUPPORTED: '所选模型不支持该协议。',
           INCOMPLETE_MODEL_CATALOG: '模型目录不完整或处于陈旧缓存状态，为保护现有客户端配置已取消写入，请先刷新确认目录完整后再重试。',
+          CONFIG_FILE_CHANGED_SINCE_PREVIEW: '目标配置文件在预览后已被外部修改，请重新预览最新差异后再写入。',
+          CLIENT_RESTART_CONFIRMATION_REQUIRED: '请先确认重启客户端应用。',
           VSCODE_MANUAL_SECRET_REQUIRED: 'VS Code 密钥必须通过原生 Secret Storage 配置。',
           COPILOT_QUOTA_HTTP_401: 'GitHub 凭据已失效，请重新登录 gh。',
           COPILOT_QUOTA_HTTP_403: '当前 GitHub 账户不能读取 Copilot 周期额度。',
@@ -1486,7 +1624,7 @@ export function createAdminConsole({
           GITHUB_CLI_NOT_FOUND: '未找到 gh，请先安装 GitHub CLI。',
           GITHUB_ACCOUNT_NOT_FOUND: '该账户未出现在 gh 的已登录账户中。',
           GITHUB_ACCOUNT_UNAVAILABLE: '该 GitHub 凭据当前不可用。',
-        }[code] || code, { requestId: error?.requestId });
+        }[code] || code, { requestId: error?.requestId, phase: error?.phase });
       }
     },
   };

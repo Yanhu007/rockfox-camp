@@ -2,7 +2,7 @@ import { readFile, mkdir, copyFile, chmod, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { writePrivate, ProxyError } from './state.mjs';
 import { validateGithubAccount } from './githubAccounts.mjs';
 import { isProviderId, validateProviderAccount } from './providerRegistry.mjs';
@@ -165,6 +165,131 @@ export function configureClaudePath(home, platform = process.platform, env = pro
   return platform === 'win32'
     ? join(env.LOCALAPPDATA || join(home, 'AppData', 'Local'), 'Claude-3p', 'configLibrary')
     : join(home, 'Library', 'Application Support', 'Claude-3p', 'configLibrary');
+}
+
+export async function fileContentHash(path) {
+  try {
+    const content = await readFile(path);
+    return createHash('sha256').update(content).digest('hex').slice(0, 16);
+  } catch (error) {
+    if (error.code === 'ENOENT') return 'MISSING';
+    throw error;
+  }
+}
+
+export async function planClientConfiguration({
+  client, url, provider, model, catalog, home = homedir(),
+  platform = process.platform, env = process.env, githubAccount, providerAccount,
+}) {
+  const account = selectedAccount(provider, providerAccount, githubAccount);
+  if (client === 'codex') {
+    const codexDir = join(home, '.codex');
+    const configPath = join(codexDir, 'config.toml');
+    const accountSuffix = account
+      ? `_${account.toLowerCase().replace(/[^a-z0-9_]/g, '_')}`
+      : '';
+    const providerName = provider.toLowerCase().replace(/[^a-z0-9_]/g, '_');
+    const name = `copilot_local_${providerName}${accountSuffix}`;
+    const catalogPath = join(codexDir, `rockfox-${name}-models.json`);
+    const configHash = await fileContentHash(configPath);
+    const catalogHash = await fileContentHash(catalogPath);
+    const endpoint = scopedBase(url, provider, account);
+    const built = Array.isArray(catalog) ? buildCodexModelCatalog(catalog, provider) : { models: [] };
+    const displayName = account
+      ? `Local Copilot (${provider}/${account})`
+      : provider === 'unified' ? 'Local Copilot (unified)' : `Local Copilot (${provider})`;
+    const diffPreview = [
+      `model_provider = ${JSON.stringify(name)}`,
+      `model = ${JSON.stringify(model)}`,
+      ...(built.models.length ? [`model_catalog_json = ${JSON.stringify(catalogPath)}`] : []),
+      '',
+      `[model_providers.${name}]`,
+      `name = ${JSON.stringify(displayName)}`,
+      `base_url = ${JSON.stringify(endpoint)}`,
+      'wire_api = "responses"',
+      'requires_openai_auth = false',
+      'supports_websockets = false',
+      'http_headers = { Authorization = "Bearer <REDACTED>" }',
+    ].join('\n');
+    return {
+      client: 'codex',
+      provider,
+      providerAccount: account,
+      model,
+      endpoint,
+      canRestart: true,
+      compatibilityNote: '适用于 Codex CLI / ChatGPT Codex 自定义 Provider（wire_api = "responses"）；不会泄露本机密钥，写入前自动备份原 config.toml。',
+      expectedHashes: {
+        config: configHash,
+        ...(built.models.length ? { catalog: catalogHash } : {}),
+      },
+      targetFiles: [
+        {
+          role: 'config',
+          rawPath: configPath,
+          action: configHash === 'MISSING' ? 'create' : 'update',
+          backupWillBeCreated: configHash !== 'MISSING',
+          summary: `绑定模型 ${model} 并指向 ${endpoint}`,
+          diffPreview,
+        },
+        ...(built.models.length ? [{
+          role: 'catalog',
+          rawPath: catalogPath,
+          action: catalogHash === 'MISSING' ? 'create' : 'update',
+          backupWillBeCreated: false,
+          summary: `写入 ${built.models.length} 个支持 Responses 的模型目录`,
+          diffPreview: `{\n  "models": [ /* ${built.models.length} 个支持 /responses 的模型 */ ]\n}`,
+        }] : []),
+      ],
+    };
+  }
+  if (client === 'claude') {
+    const library = configureClaudePath(home, platform, env);
+    const metaPath = join(library, '_meta.json');
+    let meta = { appliedId: '', entries: [] };
+    try { meta = JSON.parse(await readFile(metaPath, 'utf8')); }
+    catch (error) { if (error.code !== 'ENOENT') throw error; }
+    if (!Array.isArray(meta.entries) || typeof meta.appliedId !== 'string'
+      || meta.entries.some(entry => typeof entry?.id !== 'string' || typeof entry.name !== 'string')) {
+      throw new ProxyError('INVALID_CLAUDE_CONFIG_LIBRARY', 409);
+    }
+    if (meta.hybridPointer) throw new ProxyError('CLAUDE_BOOTSTRAP_CONFIGURATION_PRESENT', 409);
+    const metaHash = await fileContentHash(metaPath);
+    const endpoint = provider === 'unified'
+      ? url
+      : scopedBase(url, provider, account, '/claude');
+    const profileName = account
+      ? `Local Copilot (${provider}/${account})`
+      : `Local Copilot (${provider})`;
+    const diffPreview = JSON.stringify({
+      inferenceProvider: 'gateway',
+      inferenceGatewayBaseUrl: endpoint,
+      inferenceGatewayApiKey: '<REDACTED>',
+      inferenceGatewayAuthScheme: 'bearer',
+      modelDiscoveryEnabled: true,
+    }, null, 2);
+    return {
+      client: 'claude',
+      provider,
+      providerAccount: account,
+      model: null,
+      endpoint,
+      canRestart: true,
+      compatibilityNote: '适用于 Claude Desktop / Claude-3p 独立配置库；通过 /v1/models 动态发现 Claude 模型，不固定单一模型 ID，写入前自动备份 _meta.json。',
+      expectedHashes: { meta: metaHash },
+      targetFiles: [
+        {
+          role: 'meta',
+          rawPath: metaPath,
+          action: metaHash === 'MISSING' ? 'create' : 'update',
+          backupWillBeCreated: metaHash !== 'MISSING',
+          summary: `新增配置项 "${profileName}" 并切换 appliedId（保留历史条目）`,
+          diffPreview,
+        },
+      ],
+    };
+  }
+  throw new ProxyError('INVALID_CLIENT', 400);
 }
 
 export async function configureClaude({

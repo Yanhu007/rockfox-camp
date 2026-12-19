@@ -24,6 +24,8 @@ const ERROR_LABELS = {
   MODEL_NOT_FOUND: '所选模型不在实时目录中。',
   MODEL_WIRE_NOT_SUPPORTED: '所选模型不支持这个协议。',
   INCOMPLETE_MODEL_CATALOG: '模型目录不完整或处于陈旧缓存状态，为保护现有客户端配置已取消写入，请刷新确认目录完整后再重试。',
+  CONFIG_FILE_CHANGED_SINCE_PREVIEW: '目标配置文件在预览后已被外部修改，请重新预览最新差异后再写入。',
+  CLIENT_RESTART_CONFIRMATION_REQUIRED: '请先确认重启客户端应用。',
   CATALOG_STALE: '目录刷新失败，当前展示的是上次成功缓存。',
   CATALOG_SNAPSHOT_CHANGED: '读取分页目录期间快照发生变化，请重试。',
   CATALOG_PAGINATION_LIMIT_EXCEEDED: '模型目录分页超出安全上限。',
@@ -95,6 +97,8 @@ const store = {
   loadingModels: new Set(),
   refreshing: false,
   currentLog: null,
+  drawerSeq: 0,
+  clientPreview: null,
 };
 
 const elements = {};
@@ -143,6 +147,8 @@ async function api(path, options = {}) {
     }
     const error = new Error(payload?.error?.message || `请求失败（HTTP ${response.status}）。`);
     error.code = payload?.error?.code;
+    error.requestId = payload?.error?.requestId || null;
+    error.phase = payload?.error?.phase || null;
     throw error;
   }
   return payload;
@@ -1161,7 +1167,15 @@ function renderCatalogRow(model) {
   const protocolText = modelProtocolSummary(model, category, protocols);
   const id = esc(model.id);
   const name = model.display_name || model.name || model.catalogModelId;
-  const target = `data-provider="${esc(store.selectedProvider)}" data-model="${id}"`;
+  const exactProvider = store.selectedProvider === 'unified'
+    ? (model.provider || 'unified')
+    : store.selectedProvider;
+  const exactAccount = model.providerAccount || model.githubAccount
+    || (exactProvider === 'unified' ? '' : selectedProviderAccount(exactProvider) || '');
+  const exactModelId = store.selectedProvider === 'unified'
+    ? (model.catalogModelId || model.id)
+    : model.id;
+  const target = `data-provider="${esc(exactProvider)}" data-account="${esc(exactAccount)}" data-model="${esc(exactModelId)}" data-list-model="${id}"`;
   return `<tr>
     <td><button class="catalog-name" data-action="open-model" ${target} title="${id}">
       <strong>${esc(name || model.id)}</strong>
@@ -1293,20 +1307,31 @@ function renderModelCapability(model) {
   return { capabilities, limits, vision, supports, endpoints };
 }
 
-async function openModelDrawer(provider, modelId) {
-  const model = (store.models[modelCacheKey(provider)] || []).find(item => item.id === modelId);
+async function openModelDrawer(provider, modelId, account = '', listModelId = '') {
+  const list = store.models[modelCacheKey(store.selectedProvider)] || store.models[modelCacheKey(provider, account)] || [];
+  const model = list.find(item =>
+    (listModelId && item.id === listModelId)
+    || (item.id === modelId && (!account || (item.providerAccount || item.githubAccount || '') === account))
+    || ((item.catalogModelId || item.id) === modelId
+      && (!provider || provider === 'unified' || item.provider === provider || !item.provider)
+      && (!account || (item.providerAccount || item.githubAccount || '') === account)));
   if (!model) return;
+  const exactProvider = model.provider || provider;
+  const exactAccount = model.providerAccount || model.githubAccount || account || '';
+  const exactModel = model.catalogModelId || model.id;
+  const seq = ++store.drawerSeq;
   openDrawer({
-    eyebrow: `${providerName(provider)} · 模型详情`,
+    eyebrow: `${providerName(exactProvider)}${exactAccount ? ` · ${exactAccount}` : ''} · 模型详情`,
     title: model.display_name || model.name || model.id,
     body: '<div class="loading-shell"><div class="skeleton skeleton-card"></div></div>',
     footer: '',
   });
   const usage = await loadGatewayUsage('30d', true);
-  renderModelDrawer(model, provider, usage);
+  if (store.drawerSeq !== seq || elements.drawerLayer.hidden) return;
+  renderModelDrawer(model, exactProvider, usage, exactAccount, exactModel);
 }
 
-function renderModelDrawer(model, provider, usage) {
+function renderModelDrawer(model, provider, usage, account = '', exactModelId = model.catalogModelId || model.id) {
   const { capabilities, limits, vision, supports, endpoints } = renderModelCapability(model);
   const stats = usage?.byModel?.find(item =>
     (provider !== 'unified' ? item.provider === provider : item.provider === model.provider)
@@ -1377,9 +1402,15 @@ function renderModelDrawer(model, provider, usage) {
     </section>
     ${model.warning_message ? `<div class="callout warning">${icon('alert')}<span>${esc(model.warning_message)}</span></div>` : ''}
   `;
+  const wires = modelWires(model);
+  const canCodex = wires.includes('responses');
+  const canClaude = /^claude-/i.test(exactModelId) && wires.includes('messages');
+  const targetAttrs = `data-provider="${esc(provider)}" data-account="${esc(account)}" data-model="${esc(exactModelId)}"`;
   elements.drawerFooter.innerHTML = `
     <button class="button secondary" data-action="copy-text" data-text="${esc(model.id)}">${icon('copy')}复制模型 ID</button>
-    <button class="button" data-action="test-model" data-provider="${esc(provider)}" data-model="${esc(model.id)}" ${modelWires(model).length ? '' : 'disabled'}>${icon('bolt')}测试推理</button>`;
+    ${canCodex ? `<button class="button secondary" data-action="configure-from-model" data-client="codex" ${targetAttrs}>配置 Codex</button>` : ''}
+    ${canClaude ? `<button class="button secondary" data-action="configure-from-model" data-client="claude" ${targetAttrs}>配置 Claude</button>` : ''}
+    <button class="button" data-action="test-model" ${targetAttrs} ${wires.length ? '' : 'disabled'}>${icon('bolt')}测试推理</button>`;
 }
 
 function modelLimit(label, value, suffix = '') {
@@ -2011,6 +2042,7 @@ async function openSmokeDrawer(options = {}) {
   ) ? options.provider
     : store.selectedProvider;
   const providerRows = smokeProviders();
+  const seq = ++store.drawerSeq;
   openDrawer({
     eyebrow: '真实推理验证',
     title: '运行合成测试',
@@ -2018,26 +2050,32 @@ async function openSmokeDrawer(options = {}) {
       <div class="loading-shell" style="padding-top:20px"><div class="skeleton skeleton-card"></div></div>`,
     footer: '',
   });
-  const account = options.account || selectedProviderAccount(provider);
-  const models = await ensureModels(provider, false, account);
+  const account = options.account !== undefined
+    ? options.account
+    : (provider === 'unified' ? '' : selectedProviderAccount(provider));
+  const models = await ensureModels(provider, false, account || undefined);
+  if (store.drawerSeq !== seq || elements.drawerLayer.hidden) return;
   if (!models) {
     elements.drawerBody.innerHTML = emptyState('无法读取模型目录', '先验证供应商登录与实时目录，再运行推理测试。', '', true);
+    elements.drawerFooter.innerHTML = '<button class="button" data-action="close-drawer">关闭</button>';
     return;
   }
   renderSmokeForm(provider, options.model, providerRows, account);
 }
 
 function renderSmokeForm(provider, selectedModel, providerRows = smokeProviders(), account = selectedProviderAccount(provider)) {
-  const models = (store.models[modelCacheKey(provider, account)] || []).filter(item =>
+  const models = (store.models[modelCacheKey(provider, account || undefined)] || []).filter(item =>
     (!item.isDefaultAlias || provider !== 'unified') && modelWires(item).length > 0);
   if (!models.length) {
     elements.drawerBody.innerHTML = emptyState('没有可测试的模型', '当前实时目录未声明 Gateway 已实现的推理协议。', '', true);
     elements.drawerFooter.innerHTML = '<button class="button" data-action="close-drawer">关闭</button>';
     return;
   }
-  const model = models.find(item => item.id === selectedModel) || preferredModel(models);
+  const model = models.find(item => item.id === selectedModel || (item.catalogModelId || item.id) === selectedModel)
+    || preferredModel(models);
   const wires = modelWires(model);
   const preferredWire = wires[0];
+  const providerAccounts = provider === 'unified' ? [] : (providerAccountState(provider).accounts || []);
   const wireLabels = [
     ['responses', 'OpenAI Responses (/v1/responses)'],
     ['messages', 'Anthropic Messages (/v1/messages)'],
@@ -2047,14 +2085,19 @@ function renderSmokeForm(provider, selectedModel, providerRows = smokeProviders(
     ['decisions', 'Decision (/v1/decisions)'],
     ['systemone', 'Decision · SystemOne (/v1/systemone)'],
   ];
-  elements.drawerBody.innerHTML = `<div class="callout">${icon('info')}<span>测试会发送最小合成请求（Chat / Embedding / Image Gen / Decision），并仅确认上游是否返回有效结果。</span></div>
+  elements.drawerBody.innerHTML = `<div class="callout">${icon('info')}<span>测试会发送最小合成请求（Chat / Embedding / Image Gen / Decision），并仅确认上游是否返回有效结果；选择账户仅影响本次测试，不修改供应商默认账户。</span></div>
     <section class="drawer-section" style="margin-top:20px">
       <p class="drawer-section-title">测试目标</p>
       <label class="field"><span class="field-label">接入范围</span>
-        <select id="smokeProvider" data-account="${esc(account)}">${providerRows.map(item =>
+        <select id="smokeProvider" data-account="${esc(account || '')}">${providerRows.map(item =>
           `<option value="${item.id}" ${item.id === provider ? 'selected' : ''}>${esc(item.name)}</option>`).join('')}</select>
-        ${account ? `<span class="field-note">账户：${esc(account)}</span>` : ''}
       </label>
+      ${providerAccounts.length ? `<label class="field"><span class="field-label">目标账户<small>本次测试精确实例</small></span>
+        <select id="smokeAccount">${providerAccounts.map(item => {
+          const val = accountValue(item);
+          return `<option value="${esc(val)}" ${val === account ? 'selected' : ''}>${esc(item.label || val)}${item.isDefault ? '（默认）' : ''}</option>`;
+        }).join('')}</select>
+      </label>` : ''}
       <label class="field"><span class="field-label">实时模型<small>精确 ID</small></span>
         <select id="smokeModel">${models.map(item =>
           `<option value="${esc(item.id)}" ${item.id === model?.id ? 'selected' : ''}>${esc(item.display_name || item.id)} — ${esc(item.id)}</option>`).join('')}</select>
@@ -2073,10 +2116,12 @@ function renderSmokeForm(provider, selectedModel, providerRows = smokeProviders(
 
 async function submitSmoke() {
   const provider = document.querySelector('#smokeProvider')?.value;
-  const providerAccount = document.querySelector('#smokeProvider')?.dataset.account;
+  const providerAccount = document.querySelector('#smokeAccount')?.value
+    || document.querySelector('#smokeProvider')?.dataset.account || '';
   const model = document.querySelector('#smokeModel')?.value;
   const wire = document.querySelector('#smokeWire')?.value;
   if (!provider || !model || !wire) return;
+  const seq = ++store.drawerSeq;
   const button = elements.drawerFooter.querySelector('[data-action="submit-smoke"]');
   button.disabled = true;
   button.classList.add('loading');
@@ -2091,33 +2136,72 @@ async function submitSmoke() {
       provider, model, wire, confirm: true,
       ...(providerAccount ? { providerAccount } : {}),
     });
+    if (store.drawerSeq !== seq || elements.drawerLayer.hidden) return;
     await loadState({ silent: true });
     void loadGatewayUsage('24h', true);
     if (store.usageRange !== '24h') void loadGatewayUsage(store.usageRange, true);
     void loadQuota(true);
+    const canCodex = wire === 'responses';
+    const canClaude = wire === 'messages' && /^claude-/i.test(result.model.split('/').at(-1));
+    const targetAttrs = `data-provider="${esc(result.provider)}" data-account="${esc(result.providerAccount || providerAccount)}" data-model="${esc(result.model)}"`;
     elements.drawerBody.innerHTML = `<div class="test-steps">
       ${testStep('实时目录', '已找到所选模型', 'success')}
       ${testStep('原生请求', '请求已完成', 'success')}
-      ${testStep('结果判定', '已收到有效文本与完成终态', 'success')}
+      ${testStep('结果判定', '已收到有效响应与完成终态', 'success')}
     </div>
     <div class="result-card"><span class="result-icon">${icon('check')}</span>
       <h3>实际推理验证成功</h3>
-      <p>${esc(providerName(result.provider))} · ${esc(result.model)} · ${esc(result.wire)} · ${formatDuration(result.durationMs)}</p>
+      <p>${esc(providerName(result.provider))}${providerAccount ? ` · ${esc(providerAccount)}` : ''} · ${esc(result.model)} · ${esc(result.wire)} · ${formatDuration(result.durationMs)}</p>
+      ${result.requestId ? `<p class="mono" style="margin-top:6px">请求 ID：${esc(result.requestId)}</p>` : ''}
     </div>`;
-    elements.drawerFooter.innerHTML = '<button class="button" data-action="close-drawer">完成</button>';
+    elements.drawerFooter.innerHTML = `
+      ${result.requestId ? `<button class="button secondary" data-action="open-diagnostic-by-id" data-request-id="${esc(result.requestId)}">查看本次诊断</button>` : ''}
+      ${canCodex ? `<button class="button secondary" data-action="configure-from-model" data-client="codex" ${targetAttrs}>配置 Codex</button>` : ''}
+      ${canClaude ? `<button class="button secondary" data-action="configure-from-model" data-client="claude" ${targetAttrs}>配置 Claude</button>` : ''}
+      <button class="button" data-action="close-drawer">完成</button>`;
     showToast('推理验证通过', `${providerName(result.provider)} / ${result.model}`);
   } catch (error) {
+    if (store.drawerSeq !== seq || elements.drawerLayer.hidden) return;
+    const isPrecheck = error.phase === 'catalog_precheck';
     elements.drawerBody.innerHTML = `<div class="test-steps">
-      ${testStep('实时目录', '模型目录已执行校验', 'success')}
-      ${testStep('原生请求', '请求未通过', '')}
-      ${testStep('结果判定', '失败已写入脱敏诊断', '')}
+      ${testStep('实时目录', isPrecheck ? '目录预检未通过（未发送推理请求）' : '模型目录已执行校验', isPrecheck ? '' : 'success')}
+      ${testStep('原生请求', isPrecheck ? '未执行推理调用' : '推理请求未通过', '')}
+      ${testStep('结果判定', error.requestId ? '失败已写入脱敏诊断' : '本次未产生推理诊断 ID', '')}
     </div>
     <div class="result-card error"><span class="result-icon">${icon('x')}</span>
-      <h3>${esc(ERROR_LABELS[error.code] ? '验证未通过' : '测试失败')}</h3>
+      <h3>${esc(isPrecheck ? '目录预检未通过' : ERROR_LABELS[error.code] ? '推理验证未通过' : '测试失败')}</h3>
       <p>${esc(error.code || '')} · ${esc(errorMessage(error))}</p>
+      ${error.requestId ? `<p class="mono" style="margin-top:6px">请求 ID：${esc(error.requestId)}</p>` : '<p style="margin-top:6px">未生成网关推理请求 ID，因此不跳转到其他历史记录。</p>'}
     </div>`;
-    elements.drawerFooter.innerHTML = `<button class="button secondary" data-action="go-diagnostics-close">查看诊断</button><button class="button" data-action="close-drawer">关闭</button>`;
+    elements.drawerFooter.innerHTML = `
+      ${error.requestId ? `<button class="button secondary" data-action="open-diagnostic-by-id" data-request-id="${esc(error.requestId)}">查看本次诊断</button>` : ''}
+      <button class="button" data-action="close-drawer">关闭</button>`;
     await loadState({ silent: true });
+  }
+}
+
+async function openDiagnosticById(requestId) {
+  if (!requestId) return;
+  closeDrawer();
+  store.diagnosticOutcome = 'all';
+  store.diagnosticProvider = 'all';
+  store.diagnosticAction = 'all';
+  store.diagnosticSearch = requestId;
+  navigate('diagnostics');
+  try {
+    const result = await api(`/admin/api/logs?requestId=${encodeURIComponent(requestId)}`);
+    store.logs = result.data || [];
+    if (store.view === 'diagnostics') {
+      const region = document.querySelector('#diagnosticTableRegion');
+      if (region) region.innerHTML = renderDiagnosticTable();
+    }
+    if (result.matched) {
+      openLogDrawer(result.matched);
+    } else {
+      showToast('未找到对应请求记录', `请求 ${requestId} 可能已轮转或超出日志上限，未以其他记录替代。`, true);
+    }
+  } catch (error) {
+    showToast('无法查询诊断记录', errorMessage(error), true);
   }
 }
 
@@ -2126,127 +2210,240 @@ function testStep(title, description, stateName) {
   return `<div class="test-step ${stateName}"><span class="test-step-dot">${dot}</span><div><strong>${esc(title)}</strong><small>${esc(description)}</small></div></div>`;
 }
 
-async function openClientDrawer(clientId, configure = false) {
+async function openClientDrawer(clientId, configure = false, targetOptions = {}) {
   const client = store.snapshot.clients.find(item => item.id === clientId);
   if (!client) return;
   if (!configure) return openClientDetails(client);
   if (clientId === 'vscode') {
     return openVSCodeGuide({ apiType: 'responses', endpoint: `${store.snapshot.gateway.url}/v1/responses` });
   }
+  store.clientPreview = null;
+  const seq = ++store.drawerSeq;
   await ensureGithubAccounts();
+  if (store.drawerSeq !== seq) return;
+  const targetProvider = targetOptions.provider && (
+    targetOptions.provider === 'unified'
+      || store.snapshot.providers.find(item => item.id === targetOptions.provider)?.supported
+  ) ? targetOptions.provider : 'unified';
+  const targetAccount = targetOptions.account !== undefined
+    ? targetOptions.account
+    : (targetProvider === 'unified' ? '' : selectedProviderAccount(targetProvider));
   openDrawer({
     eyebrow: clientId === 'codex' ? 'ChatGPT / Codex' : 'Claude Desktop',
     title: '配置本机 Gateway',
-    body: `<div class="callout warning">${icon('alert')}<span>写入前会备份现有配置；不会覆盖其他 Provider、MCP、插件或用户偏好。</span></div>
+    body: `<div class="callout warning">${icon('alert')}<span>将先展示脱敏变更预览，再由你确认仅写入或同时重启；不会泄露本机密钥。</span></div>
       <div class="loading-shell" style="padding-top:20px"><div class="skeleton skeleton-card"></div></div>`,
   });
+  await ensureModels(targetProvider, false, targetAccount || undefined);
+  if (store.drawerSeq !== seq || elements.drawerLayer.hidden) return;
   if (clientId === 'codex') {
-    await ensureModels('unified');
-    renderCodexConfiguration(client, 'unified');
+    renderCodexConfiguration(client, targetProvider, targetAccount, targetOptions.model);
   } else {
-    await ensureModels('unified');
-    renderClaudeConfiguration(client, 'unified');
+    renderClaudeConfiguration(client, targetProvider, targetAccount);
   }
 }
 
-function renderCodexConfiguration(client, provider) {
-  const models = (store.models[modelCacheKey(provider)] || []).filter(model =>
+function accountSelectOptionsForDrawer(provider, selectedAccount) {
+  const accounts = providerAccountState(provider).accounts || [];
+  return accounts.map(item => {
+    const val = accountValue(item);
+    return `<option value="${esc(val)}" ${val === selectedAccount ? 'selected' : ''}>${esc(item.label || val)}${item.isDefault ? '（默认）' : ''}</option>`;
+  }).join('');
+}
+
+function renderCodexConfiguration(client, provider, account = selectedProviderAccount(provider), selectedModel = '') {
+  const effectiveAccount = provider === 'unified' ? '' : (account || selectedProviderAccount(provider) || '');
+  const models = (store.models[modelCacheKey(provider, effectiveAccount || undefined)] || []).filter(model =>
     (!model.isDefaultAlias || provider !== 'unified')
     && Array.isArray(model.supported_endpoints) && model.supported_endpoints.includes('/responses'));
-  const preferred = models.length && preferredModel(models);
-  elements.drawerBody.innerHTML = `<div class="callout">${icon('file')}<span>将备份已有配置，写入或更新该供应商与模型目录（<code>model_catalog_json</code>），并切换默认模型。</span></div>
+  const preferred = models.find(item => item.id === selectedModel || (item.catalogModelId || item.id) === selectedModel)
+    || (models.length && preferredModel(models));
+  const accounts = provider === 'unified' ? [] : (providerAccountState(provider).accounts || []);
+  elements.drawerBody.innerHTML = `<div class="callout">${icon('file')}<span>第一步：选择目标供应商、账户与模型，点击「预览变更」查看脱敏写入计划（不改写文件）。</span></div>
     <section class="drawer-section" style="margin-top:20px">
       <p class="drawer-section-title">选择实时模型</p>
       <label class="field"><span class="field-label">供应商</span>
-        <select id="configProvider">${[
+        <select id="configProvider" data-client="codex">${[
           `<option value="unified" ${provider === 'unified' ? 'selected' : ''}>统一 Gateway · 所有账户 / Provider</option>`,
           ...availableProviders().map(item =>
             `<option value="${item.id}" ${item.id === provider ? 'selected' : ''}>${esc(item.name)}</option>`),
         ].join('')}</select>
       </label>
-      ${provider !== 'unified' && providerAccountState(provider).accounts?.length ? `<label class="field"><span class="field-label">Provider 账户<small>代理地址将固定到该账户</small></span>
-        <select id="configProviderAccount">${accountModelOptions(provider)}</select>
+      ${accounts.length ? `<label class="field"><span class="field-label">目标账户<small>仅绑定该客户端，不改供应商默认账户</small></span>
+        <select id="configProviderAccount" data-client="codex">${accountSelectOptionsForDrawer(provider, effectiveAccount)}</select>
       </label>` : ''}
-      <div class="client-endpoint">${esc(providerEndpoint(provider, selectedProviderAccount(provider)))}</div>
+      <div class="client-endpoint">${esc(providerEndpoint(provider, effectiveAccount))}</div>
       ${models.length ? `<label class="field"><span class="field-label">Responses 模型</span>
         <select id="configModel">${models.map(model =>
-          `<option value="${esc(model.id)}" ${model.id === preferred.id ? 'selected' : ''}>${esc(model.display_name || model.id)} — ${esc(model.id)}</option>`).join('')}</select>
+          `<option value="${esc(model.id)}" ${model.id === preferred?.id ? 'selected' : ''}>${esc(model.display_name || model.id)} — ${esc(model.id)}</option>`).join('')}</select>
       </label>` : '<p class="field-note">未找到可用的 Responses 模型，请切换供应商或账户。</p>'}
     </section>
-    <div class="callout">${icon('shield')}<span>本机网关密钥会写入私有 Codex 配置；网页不会读取或显示完整密钥。</span></div>
-    <label class="field" style="margin-top:18px">
-      <span class="field-label"><span>确认变更</span></span>
-      <span style="display:flex;gap:8px;align-items:flex-start;color:var(--muted);font-size:12px">
-        <input id="configConfirmed" type="checkbox" ${models.length ? '' : 'disabled'} style="width:16px;height:16px">我已确认备份已有配置并应用变更。</span>
-    </label>`;
+    <div class="callout">${icon('shield')}<span>本机网关密钥会写入私有 Codex 配置；预览与界面均做脱敏处理，不会显示明文密钥。</span></div>`;
   elements.drawerFooter.innerHTML = `<button class="button secondary" data-action="close-drawer">取消</button>
-    <button class="button" data-action="submit-client-config" data-client="${client.id}" disabled>应用配置</button>`;
+    <button class="button" data-action="preview-client-config" data-client="codex" ${models.length ? '' : 'disabled'}>预览变更</button>`;
 }
 
-function renderClaudeConfiguration(client, provider) {
-  const account = selectedProviderAccount(provider);
-  const claudeModels = (store.models[modelCacheKey(provider)] || []).filter(model =>
+function renderClaudeConfiguration(client, provider, account = selectedProviderAccount(provider)) {
+  const effectiveAccount = provider === 'unified' ? '' : (account || selectedProviderAccount(provider) || '');
+  const claudeModels = (store.models[modelCacheKey(provider, effectiveAccount || undefined)] || []).filter(model =>
     (!model.isDefaultAlias || provider !== 'unified')
     && /^claude-/i.test(model.catalogModelId || model.id)
     && Array.isArray(model.supported_endpoints)
     && model.supported_endpoints.includes('/v1/messages'));
-  elements.drawerBody.innerHTML = `<div class="callout">${icon('file')}<span>将在 Claude-3p 独立配置库中新建 Local Copilot profile，并保存当前元数据备份。</span></div>
+  const accounts = provider === 'unified' ? [] : (providerAccountState(provider).accounts || []);
+  elements.drawerBody.innerHTML = `<div class="callout">${icon('file')}<span>第一步：选择目标供应商与账户，点击「预览变更」查看将新增的 Claude-3p 独立 profile（不改写文件）。</span></div>
     <section class="drawer-section" style="margin-top:20px">
       <p class="drawer-section-title">选择 Gateway 供应商</p>
       <label class="field"><span class="field-label">供应商</span>
-        <select id="configProvider">${[
+        <select id="configProvider" data-client="claude">${[
           `<option value="unified" ${provider === 'unified' ? 'selected' : ''}>统一 Gateway · 所有账户 / Provider</option>`,
           ...availableProviders().map(item =>
             `<option value="${item.id}" ${item.id === provider ? 'selected' : ''}>${esc(item.name)}</option>`),
         ].join('')}</select>
       </label>
-      ${provider !== 'unified' && providerAccountState(provider).accounts?.length ? `<label class="field"><span class="field-label">Provider 账户</span>
-        <select id="configProviderAccount">${accountModelOptions(provider)}</select>
+      ${accounts.length ? `<label class="field"><span class="field-label">目标账户<small>仅绑定该客户端，不改供应商默认账户</small></span>
+        <select id="configProviderAccount" data-client="claude">${accountSelectOptionsForDrawer(provider, effectiveAccount)}</select>
       </label>` : ''}
       <div class="client-endpoint">${provider === 'unified'
         ? esc(store.snapshot.gateway.url)
-        : esc(providerEndpoint(provider, account, '/claude'))}</div>
+        : esc(providerEndpoint(provider, effectiveAccount, '/claude'))}</div>
       ${claudeModels.length
-        ? `<p class="field-note">已检测到 ${claudeModels.length} 个支持 <code>/v1/messages</code> 的可用 Claude 模型；Claude Desktop 会在基础地址后追加 <code>/v1/models</code> 与 <code>/v1/messages</code>。</p>`
-        : `<div class="callout error" style="margin-top:12px">${icon('alert')}<span>当前供应商没有支持 Anthropic Messages（<code>/v1/messages</code>）的可用 Claude 模型，无法配置 Claude Desktop / Claude Code。请切换至已授权 Claude 模型的供应商。</span></div>`}
-    </section>
-    ${claudeModels.length ? `<div class="callout warning">${icon('alert')}<span>配置完成后将自动重启客户端，请在客户端完成一次真实原生对话验证。</span></div>` : ''}
-    <label class="field" style="margin-top:18px">
-      <span class="field-label">确认变更</span>
-      <span style="display:flex;gap:8px;align-items:flex-start;color:var(--muted);font-size:12px">
-        <input id="configConfirmed" type="checkbox" ${claudeModels.length ? '' : 'disabled'} style="width:16px;height:16px">我已确认创建独立 profile 并备份当前元数据。</span>
-    </label>`;
+        ? `<p class="field-note">已检测到 ${claudeModels.length} 个支持 <code>/v1/messages</code> 的可用 Claude 模型；Claude Desktop 通过 <code>/v1/models</code> 动态发现模型，不承诺固定单一模型 ID。</p>`
+        : `<div class="callout error" style="margin-top:12px">${icon('alert')}<span>当前供应商没有支持 Anthropic Messages（<code>/v1/messages</code>）的可用 Claude 模型，无法配置 Claude Desktop / Claude Code。</span></div>`}
+    </section>`;
   elements.drawerFooter.innerHTML = `<button class="button secondary" data-action="close-drawer">取消</button>
-    <button class="button" data-action="submit-client-config" data-client="${client.id}" disabled>应用配置</button>`;
+    <button class="button" data-action="preview-client-config" data-client="claude" ${claudeModels.length ? '' : 'disabled'}>预览变更</button>`;
+}
+
+async function previewClientConfig(clientId, explicitTarget = null) {
+  const provider = explicitTarget?.provider || document.querySelector('#configProvider')?.value;
+  const model = explicitTarget ? explicitTarget.model : (document.querySelector('#configModel')?.value || undefined);
+  const providerAccount = explicitTarget
+    ? explicitTarget.providerAccount
+    : (document.querySelector('#configProviderAccount')?.value || '');
+  const seq = ++store.drawerSeq;
+  elements.drawerBody.innerHTML = `<div class="callout">${icon('info')}<span>正在重新校验实时完整目录并生成脱敏变更计划…</span></div>
+    <div class="loading-shell" style="padding-top:20px"><div class="skeleton skeleton-card"></div></div>`;
+  elements.drawerFooter.innerHTML = '<button class="button secondary" data-action="close-drawer">取消</button>';
+  try {
+    const plan = await post('/admin/api/configure/preview', {
+      client: clientId,
+      provider,
+      ...(model ? { model } : {}),
+      ...(providerAccount ? { [provider === 'github' ? 'githubAccount' : 'providerAccount']: providerAccount } : {}),
+    });
+    if (store.drawerSeq !== seq || elements.drawerLayer.hidden) return;
+    store.clientPreview = plan;
+    renderClientPreview(plan);
+  } catch (error) {
+    if (store.drawerSeq !== seq || elements.drawerLayer.hidden) return;
+    elements.drawerBody.innerHTML = `<div class="result-card error"><span class="result-icon">${icon('x')}</span>
+      <h3>无法生成变更预览</h3>
+      <p>${esc(error.code || '')} · ${esc(errorMessage(error))}</p>
+    </div>`;
+    elements.drawerFooter.innerHTML = `<button class="button secondary" data-action="back-client-config" data-client="${esc(clientId)}">返回修改</button>
+      <button class="button" data-action="close-drawer">关闭</button>`;
+  }
+}
+
+function renderClientPreview(plan) {
+  const filesHtml = (plan.targetFiles || []).map(file => `
+    <div class="drawer-section" style="margin-top:14px">
+      <p class="drawer-section-title">${esc(file.action === 'create' ? '新建文件' : '更新文件')} · ${esc(file.path)}${file.backupWillBeCreated ? '（自动备份）' : ''}</p>
+      <p class="field-note" style="margin:0 0 8px">${esc(file.summary)}</p>
+      ${codeBlock(file.diffPreview)}
+    </div>`).join('');
+  elements.drawerBody.innerHTML = `
+    <div class="callout">${icon('shield')}<span>${esc(plan.compatibilityNote)}</span></div>
+    <section class="drawer-section" style="margin-top:16px">
+      <dl class="key-value-list">
+        ${logDetailRow('目标客户端', plan.client === 'codex' ? 'ChatGPT / Codex' : 'Claude Desktop')}
+        ${logDetailRow('供应商', providerName(plan.provider))}
+        ${plan.providerAccount ? logDetailRow('账户', plan.providerAccount) : ''}
+        ${plan.model ? logDetailRow('绑定模型', plan.model) : ''}
+        ${logDetailRow('接入地址', plan.endpoint)}
+      </dl>
+    </section>
+    ${filesHtml}
+    <label class="field" style="margin-top:18px">
+      <span class="field-label">确认写入</span>
+      <span style="display:flex;gap:8px;align-items:flex-start;color:var(--muted);font-size:12px">
+        <input id="configConfirmed" type="checkbox" style="width:16px;height:16px">我已核对以上脱敏差异，确认备份原文件并写入配置。</span>
+    </label>
+    <label class="field" style="margin-top:10px">
+      <span style="display:flex;gap:8px;align-items:flex-start;color:var(--muted);font-size:12px">
+        <input id="configRestart" type="checkbox" style="width:16px;height:16px">写入后同时重启客户端应用（默认仅写入，不自动重启）。</span>
+    </label>`;
+  elements.drawerFooter.innerHTML = `
+    <button class="button secondary" data-action="back-client-config" data-client="${esc(plan.client)}">返回修改</button>
+    <button class="button" data-action="submit-client-config" data-client="${esc(plan.client)}" disabled>仅写入配置</button>`;
 }
 
 async function submitClientConfiguration(clientId) {
   if (!document.querySelector('#configConfirmed')?.checked) return;
-  const provider = document.querySelector('#configProvider')?.value;
-  const model = document.querySelector('#configModel')?.value || undefined;
-  const providerAccount = document.querySelector('#configProviderAccount')?.value
-    || selectedProviderAccount(provider);
+  const plan = store.clientPreview;
+  if (!plan || plan.client !== clientId) return;
+  const shouldRestart = Boolean(document.querySelector('#configRestart')?.checked);
   const button = elements.drawerFooter.querySelector('[data-action="submit-client-config"]');
   button.disabled = true;
   button.classList.add('loading');
-  button.innerHTML = `${icon('refresh')}应用中`;
+  button.innerHTML = `${icon('refresh')}写入中`;
   try {
     const result = await post('/admin/api/configure', {
-      client: clientId, provider, model, confirm: true,
-      ...(providerAccount ? { [provider === 'github' ? 'githubAccount' : 'providerAccount']: providerAccount } : {}),
+      client: clientId,
+      provider: plan.provider,
+      ...(plan.model ? { model: plan.model } : {}),
+      confirm: true,
+      restart: shouldRestart,
+      expectedHashes: plan.expectedHashes,
+      ...(plan.providerAccount
+        ? { [plan.provider === 'github' ? 'githubAccount' : 'providerAccount']: plan.providerAccount }
+        : {}),
     });
     await loadState({ silent: true });
     const clientName = clientId === 'codex' ? 'ChatGPT / Codex' : 'Claude Desktop';
     elements.drawerBody.innerHTML = `<div class="result-card"><span class="result-icon">${icon('check')}</span>
-      <h3>客户端配置已应用</h3><p>${result.backupCreated ? '已保留私有备份。' : ''}${result.restarted
-        ? `已自动重启 ${clientName}，新建会话即可使用。`
-        : '请重启客户端并完成一次原生对话验证。'}</p></div>`;
-    elements.drawerFooter.innerHTML = '<button class="button" data-action="close-drawer">完成</button>';
-    showToast('客户端配置完成', clientId === 'codex' ? 'ChatGPT / Codex' : 'Claude Desktop');
+      <h3>客户端配置已写入</h3>
+      <p>${result.backupCreated ? '已保留原配置私有备份。' : ''}${result.restarted
+        ? `已重启 ${clientName}，新建会话即可使用。`
+        : result.restartSkippedByUser
+          ? `已按选择仅写入文件、未自动重启 ${clientName}；你可以稍后手动重启或点击下方按钮立即重启。`
+          : `请重启 ${clientName} 并完成一次原生对话验证。`}</p></div>`;
+    elements.drawerFooter.innerHTML = `
+      ${!result.restarted ? `<button class="button secondary" data-action="restart-client-app" data-client="${esc(clientId)}">现在重启 ${esc(clientName)}</button>` : ''}
+      <button class="button" data-action="close-drawer">完成</button>`;
+    showToast('客户端配置已写入', clientName);
   } catch (error) {
+    const changed = error.code === 'CONFIG_FILE_CHANGED_SINCE_PREVIEW';
     elements.drawerBody.innerHTML = `<div class="result-card error"><span class="result-icon">${icon('x')}</span>
-      <h3>配置未应用</h3><p>${esc(error.code || '')} · ${esc(errorMessage(error))}</p></div>`;
-    elements.drawerFooter.innerHTML = '<button class="button" data-action="close-drawer">关闭</button>';
+      <h3>${changed ? '配置文件已被外部修改' : '配置未写入'}</h3>
+      <p>${esc(error.code || '')} · ${esc(errorMessage(error))}</p></div>`;
+    elements.drawerFooter.innerHTML = `
+      ${changed ? `<button class="button secondary" data-action="retry-preview-client" data-client="${esc(clientId)}">重新预览最新差异</button>` : ''}
+      <button class="button" data-action="close-drawer">关闭</button>`;
+  }
+}
+
+async function restartClientFromDrawer(clientId) {
+  const button = elements.drawerFooter.querySelector('[data-action="restart-client-app"]');
+  if (button) {
+    button.disabled = true;
+    button.classList.add('loading');
+    button.innerHTML = `${icon('refresh')}重启中`;
+  }
+  try {
+    const res = await post('/admin/api/clients/restart', { client: clientId, confirm: true });
+    const clientName = clientId === 'codex' ? 'ChatGPT / Codex' : 'Claude Desktop';
+    showToast(res.restarted ? '客户端已重启' : '未执行自动重启',
+      res.restarted ? `${clientName} 已重新启动。` : `${clientName} 需手动重启（${res.reason || '未运行'}）。`);
+    closeDrawer();
+  } catch (error) {
+    showToast('重启失败', errorMessage(error), true);
+    if (button) {
+      button.disabled = false;
+      button.classList.remove('loading');
+      button.textContent = '重试重启';
+    }
   }
 }
 
@@ -2444,9 +2641,17 @@ function handlePageClick(event) {
     }).catch(error => showToast('账户分类失败', errorMessage(error), true));
   }
   if (action === 'refresh-provider') ensureModels(button.dataset.provider, true, button.dataset.account);
-  if (action === 'open-provider-test') openSmokeDrawer(button.dataset);
-  if (action === 'test-model') openSmokeDrawer({ provider: button.dataset.provider, model: button.dataset.model });
-  if (action === 'open-model') openModelDrawer(button.dataset.provider, button.dataset.model);
+  if (action === 'open-provider-test') openSmokeDrawer({ provider: button.dataset.provider, account: button.dataset.account });
+  if (action === 'test-model') {
+    openSmokeDrawer({
+      provider: button.dataset.provider,
+      account: button.dataset.account,
+      model: button.dataset.model,
+    });
+  }
+  if (action === 'open-model') {
+    openModelDrawer(button.dataset.provider, button.dataset.model, button.dataset.account, button.dataset.listModel);
+  }
   if (action === 'open-smoke') openSmokeDrawer();
   if (action === 'go-clients') navigate('clients');
   if (action === 'go-diagnostics') navigate('diagnostics');
@@ -2490,12 +2695,36 @@ function handleDrawerClick(event) {
   if (action === 'start-github-login') startGithubLogin();
   if (action === 'cancel-github-login') requestLoginFlow(store.loginSession, 'DELETE');
   if (action === 'test-model') {
-    const provider = button.dataset.provider;
-    const model = button.dataset.model;
+    const { provider, account, model } = button.dataset;
     closeDrawer();
-    openSmokeDrawer({ provider, model });
+    openSmokeDrawer({ provider, account, model });
+  }
+  if (action === 'configure-from-model') {
+    const { client, provider, account, model } = button.dataset;
+    closeDrawer();
+    openClientDrawer(client, true, { provider, account, model });
+  }
+  if (action === 'open-diagnostic-by-id') {
+    openDiagnosticById(button.dataset.requestId);
+  }
+  if (action === 'preview-client-config') previewClientConfig(button.dataset.client);
+  if (action === 'retry-preview-client') {
+    const plan = store.clientPreview;
+    if (plan) previewClientConfig(button.dataset.client, plan);
+  }
+  if (action === 'back-client-config') {
+    const plan = store.clientPreview;
+    const client = store.snapshot.clients.find(item => item.id === button.dataset.client);
+    if (client) {
+      if (client.id === 'codex') {
+        renderCodexConfiguration(client, plan?.provider || 'unified', plan?.providerAccount || '', plan?.model || '');
+      } else {
+        renderClaudeConfiguration(client, plan?.provider || 'unified', plan?.providerAccount || '');
+      }
+    }
   }
   if (action === 'submit-client-config') submitClientConfiguration(button.dataset.client);
+  if (action === 'restart-client-app') restartClientFromDrawer(button.dataset.client);
   if (action === 'copy-login-code') copyGithubLoginCode();
   if (action === 'copy-text') copyText(button.dataset.text || '');
   if (action === 'copy-current-log') copyText(JSON.stringify(store.currentLog || {}, null, 2));
@@ -2617,48 +2846,67 @@ function bindEvents() {
     }
   });
   elements.drawerLayer.addEventListener('change', async event => {
-    if (event.target.id === 'configModel' || event.target.id === 'configProviderAccount') {
-      const confirmed = elements.drawerBody.querySelector('#configConfirmed');
-      if (confirmed) confirmed.checked = false;
-      const apply = elements.drawerFooter.querySelector('[data-action="submit-client-config"]');
-      if (apply) apply.disabled = true;
-    }
     if (event.target.id === 'configConfirmed') {
       const button = elements.drawerFooter.querySelector('[data-action="submit-client-config"]');
       if (button) button.disabled = !event.target.checked;
     }
+    if (event.target.id === 'configRestart') {
+      const button = elements.drawerFooter.querySelector('[data-action="submit-client-config"]');
+      if (button) button.textContent = event.target.checked ? '写入并重启' : '仅写入配置';
+    }
     if (event.target.id === 'smokeProvider') {
       const provider = event.target.value;
+      const account = provider === 'unified' ? '' : (selectedProviderAccount(provider) || '');
+      const seq = ++store.drawerSeq;
       elements.drawerBody.innerHTML = '<div class="loading-shell"><div class="skeleton skeleton-card"></div></div>';
       elements.drawerFooter.innerHTML = '';
-      await ensureModels(provider);
-      renderSmokeForm(provider);
+      await ensureModels(provider, false, account || undefined);
+      if (store.drawerSeq !== seq || elements.drawerLayer.hidden) return;
+      renderSmokeForm(provider, undefined, smokeProviders(), account);
+    }
+    if (event.target.id === 'smokeAccount') {
+      const provider = document.querySelector('#smokeProvider')?.value;
+      const account = event.target.value;
+      const seq = ++store.drawerSeq;
+      elements.drawerBody.innerHTML = '<div class="loading-shell"><div class="skeleton skeleton-card"></div></div>';
+      elements.drawerFooter.innerHTML = '';
+      await ensureModels(provider, false, account || undefined);
+      if (store.drawerSeq !== seq || elements.drawerLayer.hidden) return;
+      renderSmokeForm(provider, undefined, smokeProviders(), account);
     }
     if (event.target.id === 'smokeModel') {
       const provider = document.querySelector('#smokeProvider')?.value;
-      renderSmokeForm(provider, event.target.value, smokeProviders(), document.querySelector('#smokeProvider').dataset.account);
+      const account = document.querySelector('#smokeAccount')?.value
+        || document.querySelector('#smokeProvider')?.dataset.account || '';
+      renderSmokeForm(provider, event.target.value, smokeProviders(), account);
     }
     if (event.target.id === 'configProvider') {
-      const client = elements.drawerFooter.querySelector('[data-action="submit-client-config"]')?.dataset.client;
+      const client = event.target.dataset.client
+        || elements.drawerFooter.querySelector('[data-action="preview-client-config"]')?.dataset.client;
       const provider = event.target.value;
+      const account = provider === 'unified' ? '' : (selectedProviderAccount(provider) || '');
       if (client === 'codex' || client === 'claude') {
+        const seq = ++store.drawerSeq;
         elements.drawerBody.innerHTML = '<div class="loading-shell"><div class="skeleton skeleton-card"></div></div>';
         elements.drawerFooter.innerHTML = '';
-        await ensureModels(provider);
+        await ensureModels(provider, false, account || undefined);
+        if (store.drawerSeq !== seq || elements.drawerLayer.hidden) return;
         const target = store.snapshot.clients.find(item => item.id === client);
-        if (client === 'codex') renderCodexConfiguration(target, provider);
-        else renderClaudeConfiguration(target, provider);
+        if (client === 'codex') renderCodexConfiguration(target, provider, account);
+        else renderClaudeConfiguration(target, provider, account);
       }
     }
     if (event.target.id === 'configProviderAccount' || event.target.id === 'configGithubAccount') {
       const account = event.target.value;
-      const client = elements.drawerFooter.querySelector('[data-action="submit-client-config"]')?.dataset.client;
+      const client = event.target.dataset.client
+        || elements.drawerFooter.querySelector('[data-action="preview-client-config"]')?.dataset.client;
       const provider = document.querySelector('#configProvider')?.value || 'github';
-      await selectProviderAccount(provider, account);
+      const seq = ++store.drawerSeq;
       await ensureModels(provider, false, account);
+      if (store.drawerSeq !== seq || elements.drawerLayer.hidden) return;
       const target = store.snapshot.clients.find(item => item.id === client);
-      if (client === 'codex') renderCodexConfiguration(target, provider);
-      else if (client === 'claude') renderClaudeConfiguration(target, provider);
+      if (client === 'codex') renderCodexConfiguration(target, provider, account);
+      else if (client === 'claude') renderClaudeConfiguration(target, provider, account);
     }
   });
   window.addEventListener('hashchange', () => {
