@@ -864,3 +864,99 @@ test('admin F2/F3: exact requestId diagnostic lookup, sanitized config preview, 
   });
   assert.equal(unconfirmedRestart.status, 409);
 });
+
+test('admin account update-authorization and remove-account endpoints enforce confirmation and pass target account', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'copilot-admin-accounts-ops-'));
+  const directory = join(root, 'state');
+  const home = join(root, 'home');
+  await mkdir(directory, { recursive: true });
+  const audit = await createAudit(directory);
+  const loginCalls = [];
+  const removeCalls = [];
+  let remaining = [
+    { login: 'alice', active: true, state: 'success', isDefault: true },
+    { login: 'bob', active: false, state: 'success', isDefault: false },
+  ];
+
+  const gateway = await startGateway({
+    key,
+    directory,
+    home,
+    platform: 'darwin',
+    port: 0,
+    audit,
+    providers: {
+      isSupported: p => p === 'github',
+      githubAccount: async a => a || remaining[0]?.login,
+      githubAccountList: async () => ({
+        host: 'github.com',
+        activeAccount: remaining[0]?.login || null,
+        defaultAccount: remaining[0]?.login || null,
+        accounts: remaining,
+      }),
+      startProviderLogin: async (provider, _signal, options = {}) => {
+        loginCalls.push({ provider, options });
+        return {
+          id: 'flow-1',
+          providerId: provider,
+          mode: options.account ? 'update' : 'add',
+          targetAccount: options.account || null,
+          status: 'waiting',
+          code: 'ABCD-1234',
+          verificationUrl: 'https://github.com/login/device',
+        };
+      },
+      removeProviderAccount: async (provider, account) => {
+        removeCalls.push({ provider, account });
+        remaining = remaining.filter(a => a.login !== account);
+        return account;
+      },
+      models: async () => [],
+      send: async () => Response.json({ output: [] }),
+    },
+  });
+  t.after(async () => {
+    await gateway.close();
+    await rm(root, { recursive: true, force: true });
+  });
+
+  const landing = await fetch(`${gateway.url}/admin`);
+  const cookie = landing.headers.get('set-cookie')?.split(';', 1)[0];
+  const admin = (path, options = {}) => fetch(`${gateway.url}${path}`, {
+    ...options,
+    headers: { Cookie: cookie, ...options.headers },
+  });
+
+  // Update authorization forwards target account.
+  const updateRes = await admin('/admin/api/providers/accounts/login', {
+    method: 'POST',
+    headers: { Origin: gateway.url, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ provider: 'github', account: 'bob', confirm: true }),
+  });
+  assert.equal(updateRes.status, 202);
+  const updateBody = await updateRes.json();
+  assert.equal(updateBody.mode, 'update');
+  assert.equal(updateBody.targetAccount, 'bob');
+  assert.equal(loginCalls[0].options.account, 'bob');
+
+  // Remove account requires confirm: true.
+  const unconfirmed = await admin('/admin/api/providers/accounts/remove', {
+    method: 'POST',
+    headers: { Origin: gateway.url, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ provider: 'github', account: 'bob' }),
+  });
+  assert.equal(unconfirmed.status, 409);
+  assert.equal((await unconfirmed.json()).error.code, 'PROVIDER_ACCOUNT_REMOVE_CONFIRMATION_REQUIRED');
+
+  // Confirmed removal invokes removeProviderAccount and updates state.
+  const removed = await admin('/admin/api/providers/accounts/remove', {
+    method: 'POST',
+    headers: { Origin: gateway.url, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ provider: 'github', account: 'bob', confirm: true }),
+  });
+  assert.equal(removed.status, 200);
+  assert.equal((await removed.json()).account, 'bob');
+  assert.equal(removeCalls.length, 1);
+  const state = await (await admin('/admin/api/state')).json();
+  assert.deepEqual(state.providers.find(p => p.id === 'github').accounts.map(a => a.login), ['alice']);
+});

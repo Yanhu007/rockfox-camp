@@ -1317,10 +1317,41 @@ export function createAdminConsole({
       const body = await requestJson(req);
       if (body.confirm !== true) throwAdmin('PROVIDER_LOGIN_CONFIRMATION_REQUIRED', 409);
       if (!definitionById.has(body.provider)) throwAdmin('INVALID_PROVIDER');
+      const account = body.account
+        ? (body.provider === 'github'
+          ? validateGithubAccount(body.account)
+          : validateProviderAccount(body.provider, body.account))
+        : undefined;
       reply(res, 202, await providers.startProviderLogin(
         body.provider,
         AbortSignal.timeout(20_000),
+        account ? { account } : {},
       ));
+      return;
+    }
+    if (req.method === 'POST' && path === '/admin/api/providers/accounts/remove') {
+      const body = await requestJson(req);
+      if (body.confirm !== true) throwAdmin('PROVIDER_ACCOUNT_REMOVE_CONFIRMATION_REQUIRED', 409);
+      if (!definitionById.has(body.provider)) throwAdmin('INVALID_PROVIDER');
+      const account = body.provider === 'github'
+        ? validateGithubAccount(body.account)
+        : validateProviderAccount(body.provider, body.account);
+      if (typeof providers.removeProviderAccount !== 'function') {
+        throwAdmin('GITHUB_ACCOUNT_MANAGER_UNAVAILABLE', 503);
+      }
+      const removed = await providers.removeProviderAccount(
+        body.provider,
+        account,
+        AbortSignal.timeout(20_000),
+      );
+      accountCache.clear();
+      for (const cacheKey of [...modelCache.keys()]) {
+        if (cacheKey === body.provider || cacheKey.startsWith(`${body.provider}:`) || cacheKey.startsWith('unified:')) {
+          modelCache.delete(cacheKey);
+        }
+      }
+      providerChecks.delete(body.provider);
+      reply(res, 200, { outcome: 'success', provider: body.provider, account: removed });
       return;
     }
     if (req.method === 'GET' && path === '/admin/api/providers/accounts/login') {
@@ -1677,6 +1708,8 @@ export function createAdminConsole({
           GITHUB_CLI_NOT_FOUND: '未找到 gh，请先安装 GitHub CLI。',
           GITHUB_ACCOUNT_NOT_FOUND: '该账户未出现在 gh 的已登录账户中。',
           GITHUB_ACCOUNT_UNAVAILABLE: '该 GitHub 凭据当前不可用。',
+          PROVIDER_ACCOUNT_REMOVE_CONFIRMATION_REQUIRED: '请先确认删除该账户。',
+          GITHUB_ACCOUNT_REMOVE_FAILED: '无法从本机 gh 凭据中移除该账户。',
         }[code] || code, { requestId: error?.requestId, phase: error?.phase });
       }
     },

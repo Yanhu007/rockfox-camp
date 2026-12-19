@@ -18,6 +18,8 @@ export const ERROR_LABELS = {
   GITHUB_ACCOUNT_NOT_FOUND: '所选账户不属于当前 Provider。',
   PROVIDER_ACCOUNT_NOT_FOUND: '所选账户不属于当前 Provider。',
   PROVIDER_LOGIN_CONFIRMATION_REQUIRED: '请确认启动该 Provider 的登录流程。',
+  PROVIDER_ACCOUNT_REMOVE_CONFIRMATION_REQUIRED: '请先确认删除该账户。',
+  GITHUB_ACCOUNT_REMOVE_FAILED: '无法从本机 gh 凭据中移除该账户。',
   M365_LOGIN_REQUIRED: 'Microsoft 365 尚未登录。',
   M365_PROVIDER_DISABLED: '当前平台不支持 M365 Copilot。',
   INVALID_LOCAL_KEY: '本机密钥无效。',

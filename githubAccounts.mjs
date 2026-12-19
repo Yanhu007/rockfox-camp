@@ -434,6 +434,8 @@ export function createProviderAccountManager(directory, options = {}) {
     id: flow.id,
     providerId: flow.providerId,
     host: flow.host,
+    mode: flow.mode || 'add',
+    targetAccount: flow.targetAccount || null,
     status: flow.status,
     code: flow.code,
     verificationUrl: flow.verificationUrl,
@@ -445,12 +447,15 @@ export function createProviderAccountManager(directory, options = {}) {
     browserOpenAttempted: flow.browserOpenAttempted === true,
   } : null;
 
-  const startLogin = async (providerId, signal) => {
+  const startLogin = async (providerId, signal, options = {}) => {
     const provider = providerDefinition(providerId);
     if (provider.kind !== 'github') throw new ProxyError('INVALID_PROVIDER', 400);
+    const targetAccount = options?.account ? validateGithubAccount(options.account) : null;
     for (const flow of loginFlows.values()) {
       if (flow.host === provider.host && ['starting', 'waiting'].includes(flow.status)) {
-        if (flow.providerId === providerId) return publicLoginFlow(flow);
+        if (flow.providerId === providerId && (!targetAccount || flow.targetAccount === targetAccount)) {
+          return publicLoginFlow(flow);
+        }
         throw new ProxyError('GITHUB_LOGIN_IN_PROGRESS', 409);
       }
     }
@@ -478,6 +483,8 @@ export function createProviderAccountManager(directory, options = {}) {
       id: randomUUID(),
       providerId,
       host: provider.host,
+      mode: targetAccount ? 'update' : 'add',
+      targetAccount,
       status: 'starting',
       code: null,
       verificationUrl: `https://${provider.host}/login/device`,
@@ -593,6 +600,46 @@ export function createProviderAccountManager(directory, options = {}) {
     return publicLoginFlow(flow);
   };
 
+  const removeAccount = async (providerId, login, signal) => {
+    const provider = providerDefinition(providerId);
+    if (provider.kind !== 'github') throw new ProxyError('INVALID_PROVIDER', 400);
+    const safeLogin = validateGithubAccount(login);
+    const available = await accounts(providerId, signal, true);
+    const match = available.accounts.find(item => item.login.toLowerCase() === safeLogin.toLowerCase())
+      || available.unassignedAccounts?.find(item => item.login.toLowerCase() === safeLogin.toLowerCase());
+    if (!match) throw new ProxyError('GITHUB_ACCOUNT_NOT_FOUND', 404);
+    try {
+      await run('gh', ['auth', 'logout', '--hostname', provider.host, '--user', match.login], {
+        env: { ...githubEnvironment(), GH_PROMPT_DISABLED: '1' },
+        signal,
+        timeout: 15_000,
+        maxBuffer: 64 * 1024,
+      });
+    } catch (error) {
+      if (signal?.aborted) throw signal.reason;
+      throw new ProxyError(
+        error?.code === 'ENOENT' ? 'GITHUB_CLI_NOT_FOUND' : 'GITHUB_ACCOUNT_REMOVE_FAILED',
+        502,
+      );
+    }
+    hostCache.delete(provider.host);
+    const normalized = match.login.toLowerCase();
+    await updateState(current => {
+      if (current.defaults[providerId]?.toLowerCase() === normalized) {
+        delete current.defaults[providerId];
+      }
+      if (current.legacyGithub?.account?.toLowerCase() === normalized
+        && current.legacyGithub?.providerId === providerId) {
+        delete current.legacyGithub;
+      }
+      const hostAssignments = current.assignments?.[provider.host];
+      if (hostAssignments && Object.hasOwn(hostAssignments, normalized)) {
+        delete hostAssignments[normalized];
+      }
+    });
+    return match.login;
+  };
+
   const close = () => {
     for (const providerId of loginFlows.keys()) cancelLogin(providerId);
     hostCache.clear();
@@ -605,6 +652,7 @@ export function createProviderAccountManager(directory, options = {}) {
     resolve,
     setDefault,
     assign,
+    removeAccount,
     locate,
     legacyProvider,
     token,

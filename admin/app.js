@@ -1355,17 +1355,78 @@ function openGithubLoginDrawer() {
 function openProviderLoginDrawer(provider, account) {
   clearTimeout(store.loginSession?.timer);
   const broker = providerState(provider)?.kind === 'm365';
+  const isUpdate = Boolean(account);
   openDrawer({
     eyebrow: providerState(provider)?.host || 'Microsoft Native Broker',
-    title: account ? `重新认证 ${providerName(provider)}` : `添加 ${providerName(provider)} 账户`,
+    title: isUpdate ? `更新认证 · ${providerName(provider)}` : `添加 ${providerName(provider)} 账户`,
     body: `<section class="device-login">
-      ${account ? `<strong>请选择账户 ${esc(account)}</strong>` : ''}
-      <p>${broker ? '请在 Windows 的 Microsoft Broker 窗口中完成登录。' : '开始后会尝试打开验证页，请在页面中输入一次性代码。'}</p>
+      ${isUpdate ? `<strong>目标账户：${esc(account)}</strong>` : ''}
+      <p role="status">${icon('clock')}${broker ? '正在启动 Windows Broker 登录窗口…' : '正在发起设备授权并获取一次性代码…'}</p>
     </section>`,
-    footer: `<button class="button secondary" data-action="close-drawer">取消</button>
-      <button class="button" data-action="start-github-login">开始登录</button>`,
+    footer: '<button class="button secondary" data-action="cancel-github-login">取消</button>',
   });
-  store.loginSession = { provider, broker, root: elements.drawerBody.firstElementChild };
+  store.loginSession = {
+    provider,
+    account: account || null,
+    broker,
+    revision: 0,
+    root: elements.drawerBody.firstElementChild,
+  };
+  requestLoginFlow(store.loginSession, 'POST');
+}
+
+function openRemoveAccountDrawer(provider, account) {
+  const info = providerState(provider);
+  const isM365 = info?.kind === 'm365';
+  openDrawer({
+    eyebrow: info?.host || providerName(provider),
+    title: '删除账户',
+    body: `<div class="callout warning">${icon('alert')}<span>${isM365
+      ? '将从本机网关移除该 Microsoft 365 账户绑定及目录缓存。'
+      : `将执行本机 <code>gh auth logout</code> 移除 ${esc(info?.host || '')} 上的账户 <strong>${esc(account)}</strong> 凭据，并清除其默认映射与模型目录缓存。不会撤销 GitHub 远端其他设备，也不会影响其他已添加账户。`}</span></div>
+      <section class="drawer-section" style="margin-top:16px">
+        <dl class="key-value-list">
+          ${logDetailRow('供应商', providerName(provider))}
+          ${logDetailRow('账户', account)}
+          ${info?.host ? logDetailRow('主机', info.host) : ''}
+        </dl>
+      </section>`,
+    footer: `<button class="button secondary" data-action="close-drawer">取消</button>
+      <button class="button danger" data-action="confirm-remove-account" data-provider="${esc(provider)}" data-account="${esc(account)}">确认删除账户</button>`,
+  });
+}
+
+async function submitRemoveAccount(provider, account) {
+  const button = elements.drawerFooter.querySelector('[data-action="confirm-remove-account"]');
+  if (button) {
+    button.disabled = true;
+    button.classList.add('loading');
+    button.innerHTML = `${icon('refresh')}删除中`;
+  }
+  try {
+    await post('/admin/api/providers/accounts/remove', { provider, account, confirm: true });
+    for (const key of Object.keys(store.models)) {
+      if (key === 'unified' || key === provider || key.startsWith(`${provider}:`)) {
+        delete store.models[key];
+        delete store.modelCatalogs[key];
+      }
+    }
+    if (store.selectedAccounts[provider] === account) {
+      delete store.selectedAccounts[provider];
+    }
+    resetAccountData();
+    closeDrawer();
+    await loadGithubAccounts(true);
+    await loadState({ silent: true });
+    showToast('账户已删除', `${providerName(provider)} / ${account}`);
+  } catch (error) {
+    showToast('删除账户失败', errorMessage(error), true);
+    if (button) {
+      button.disabled = false;
+      button.classList.remove('loading');
+      button.textContent = '确认删除账户';
+    }
+  }
 }
 
 function ownsLoginDrawer(session) {
@@ -1377,12 +1438,12 @@ async function requestLoginFlow(session, method) {
   if (!ownsLoginDrawer(session)) return;
   clearTimeout(session.timer);
   const request = ++session.revision;
-  const { provider, broker, root } = session;
+  const { provider, account, broker, root } = session;
   const path = '/admin/api/providers/accounts/login';
   let flow;
   try {
     flow = method === 'POST'
-      ? await post(path, { provider, confirm: true })
+      ? await post(path, { provider, ...(account ? { account } : {}), confirm: true })
       : await api(`${path}?${new URLSearchParams({ provider })}`, { method });
   } catch (error) {
     if (!ownsLoginDrawer(session) || request !== session.revision) return;
@@ -1400,8 +1461,11 @@ async function requestLoginFlow(session, method) {
     store.loginSession = null;
     closeDrawer();
     if (flow.status === 'complete') {
-      showToast(`${providerName(provider)} 账户已连接`, flow.addedAccounts?.join('、') || '登录成功。');
+      const updatedTitle = account ? `${providerName(provider)} 认证已更新` : `${providerName(provider)} 账户已连接`;
+      showToast(updatedTitle, account || flow.addedAccounts?.join('、') || '授权完成。');
       await loadGithubAccounts(true);
+      if (account) void ensureModels(provider, true, account);
+      else await loadState({ silent: true });
     }
     return;
   }
@@ -1415,7 +1479,8 @@ async function requestLoginFlow(session, method) {
   if (!session.flow || session.flow.code !== flow.code || session.flow.verificationUrl !== flow.verificationUrl) {
     root.innerHTML = broker
       ? '<p role="status">正在等待 Windows Broker 授权，完成后将自动刷新账户。</p>'
-      : `${flow.code ? `<span>在验证页输入一次性代码</span>
+      : `${account ? `<strong>请在验证页选择账户 ${esc(account)}</strong>` : ''}
+        ${flow.code ? `<span>在验证页输入一次性代码</span>
           <code>${esc(flow.code)}</code>
           <span>${esc(url || '正在等待验证地址…')}</span>
           <div><button class="button" data-action="copy-login-code">${icon('copy')}复制代码</button>
@@ -1449,6 +1514,8 @@ async function copyGithubLoginCode() {
 }
 
 function closeDrawer() {
+  clearTimeout(store.loginSession?.timer);
+  store.loginSession = null;
   elements.drawerLayer.hidden = true;
   elements.drawerBody.innerHTML = '';
   elements.drawerFooter.innerHTML = '';
@@ -2128,6 +2195,7 @@ function handlePageClick(event) {
     more.querySelector('summary').focus();
   }
   if (action === 'account-reauth') openProviderLoginDrawer(button.dataset.provider, button.dataset.account);
+  if (action === 'account-remove') openRemoveAccountDrawer(button.dataset.provider, button.dataset.account);
   if (action === 'account-models' || action === 'account-usage') {
     const { provider, account } = button.dataset;
     if (store.selectedProvider !== provider || selectedProviderAccount(provider) !== account) resetAccountData();
@@ -2211,6 +2279,7 @@ function handleDrawerClick(event) {
   if (action === 'submit-smoke') submitSmoke();
   if (action === 'start-github-login') startGithubLogin();
   if (action === 'cancel-github-login') requestLoginFlow(store.loginSession, 'DELETE');
+  if (action === 'confirm-remove-account') submitRemoveAccount(button.dataset.provider, button.dataset.account);
   if (action === 'test-model') {
     const { provider, account, model } = button.dataset;
     closeDrawer();

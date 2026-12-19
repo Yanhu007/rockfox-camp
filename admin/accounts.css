@@ -123,6 +123,20 @@
   background: var(--surface-soft);
 }
 
+.connection-more-sep {
+  margin: 4px 6px;
+  border: 0;
+  border-top: 1px solid var(--line);
+}
+
+.connection-more button.danger {
+  color: var(--red);
+}
+
+.connection-more button.danger:enabled:hover {
+  background: var(--red-soft);
+}
+
 .device-login {
   display: grid;
   gap: 16px;

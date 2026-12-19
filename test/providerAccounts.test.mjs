@@ -583,3 +583,44 @@ test('provider account manager falls back cleanly when older gh CLI rejects --no
   await providers.providerAccountList('msft-ghe', new AbortController().signal, true);
   assert.equal(invocations.filter(args => args.includes('--no-refresh')).length, 1);
 });
+
+test('provider account manager supports removing an account, clearing its catalog cache, and updating authorization', async t => {
+  const path = await directory(t);
+  let accounts = [{ login: 'alice' }, { login: 'bob' }];
+  const logoutCalls = [];
+  const providers = createProviders(path, {
+    platform: 'darwin',
+    run: async (_cmd, args) => {
+      if (args[0] === 'auth' && args[1] === 'logout') {
+        logoutCalls.push([...args]);
+        const user = args[args.indexOf('--user') + 1];
+        accounts = accounts.filter(item => item.login !== user);
+        return { stdout: '', stderr: '' };
+      }
+      const hostname = args[args.indexOf('--hostname') + 1];
+      return githubStatus({
+        [hostname]: hostname === 'github.com' ? accounts : [],
+      });
+    },
+    classifyGithubAccount: async () => 'github-personal',
+    githubTokenProvider: async () => 'secret-token',
+    fetch: async () => Response.json({
+      data: [{ id: 'gpt-test', supported_endpoints: ['/responses'] }],
+    }),
+  });
+  t.after(() => providers.close());
+
+  await providers.setProviderDefaultAccount('github-personal', 'bob', new AbortController().signal);
+  await providers.models('github-personal', new AbortController().signal, 'bob');
+  assert(providers.catalogSnapshot()['github-personal:bob']);
+
+  const removed = await providers.removeProviderAccount('github-personal', 'bob', new AbortController().signal);
+  assert.equal(removed, 'bob');
+  assert.equal(logoutCalls.length, 1);
+  assert.deepEqual(logoutCalls[0], ['auth', 'logout', '--hostname', 'github.com', '--user', 'bob']);
+  assert.equal(providers.catalogSnapshot()['github-personal:bob'], undefined);
+
+  const after = await providers.providerAccountList('github-personal', new AbortController().signal, true);
+  assert.deepEqual(after.accounts.map(a => a.login), ['alice']);
+  assert.equal(after.defaultAccount, 'alice');
+});

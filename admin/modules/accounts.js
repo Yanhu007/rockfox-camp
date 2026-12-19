@@ -117,7 +117,9 @@ export function renderProviderAccountsView({
               <button data-action="account-models" ${target}>查看模型</button>
               <button data-action="account-usage" ${target}>查看用量</button>
               ${multiple && !account.isDefault ? `<button data-action="set-default-provider-account" ${target}>设为默认</button>` : ''}
-              <button data-action="account-reauth" ${target} ${provider.supported ? '' : 'disabled'}>重新认证</button>
+              <button data-action="account-reauth" ${target} ${provider.supported ? '' : 'disabled'}>更新认证</button>
+              <hr class="connection-more-sep">
+              <button class="danger" data-action="account-remove" ${target} ${provider.supported ? '' : 'disabled'}>删除账户</button>
             </div>
           </details>
         </div>

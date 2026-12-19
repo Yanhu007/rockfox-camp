@@ -232,6 +232,18 @@ export async function setM365DefaultAccount(directory, accountId) {
   return account.id;
 }
 
+export async function removeM365Account(directory, accountId) {
+  const state = await readM365Accounts(directory);
+  const index = state.accounts.findIndex(item => item.id === accountId);
+  if (index < 0) throw new ProxyError('M365_ACCOUNT_NOT_FOUND', 404);
+  const [removed] = state.accounts.splice(index, 1);
+  if (state.defaultAccount === removed.id) {
+    state.defaultAccount = state.accounts[0]?.id || null;
+  }
+  await writeM365Accounts(directory, state);
+  return removed.id;
+}
+
 export function publicM365Accounts(state) {
   return state.accounts.map(account => ({
     id: account.id,

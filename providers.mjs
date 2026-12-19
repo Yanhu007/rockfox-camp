@@ -21,6 +21,7 @@ import {
   publicM365Accounts,
   readAccount,
   readM365Accounts,
+  removeM365Account,
   setM365DefaultAccount,
   ProxyError,
 } from './state.mjs';
@@ -324,10 +325,22 @@ export function createProviders(directory, options = {}) {
       const resolved = await resolveAccount(provider, account, signal);
       return tokenFor(resolved.provider, signal, resolved.account);
     },
-    async startProviderLogin(provider, signal) {
+    async startProviderLogin(provider, signal, options = {}) {
       if (provider === 'm365') return startM365Login();
       if (injectedTokens || legacyGithub) throw new ProxyError('GITHUB_ACCOUNT_MANAGER_UNAVAILABLE', 503);
-      return githubAccounts.startLogin(provider, signal);
+      return githubAccounts.startLogin(provider, signal, options);
+    },
+    async removeProviderAccount(provider, account, signal) {
+      if (provider === 'm365') {
+        assertM365Supported(platform);
+        const removed = await removeM365Account(directory, validateProviderAccount('m365', account));
+        await catalogService.deleteEntry('m365', removed);
+        return removed;
+      }
+      if (injectedTokens || legacyGithub) throw new ProxyError('GITHUB_ACCOUNT_MANAGER_UNAVAILABLE', 503);
+      const removed = await githubAccounts.removeAccount(provider, account, signal);
+      await catalogService.deleteEntry(provider, removed);
+      return removed;
     },
     providerLoginStatus(provider) {
       if (provider === 'm365') return publicM365Flow();

@@ -138,6 +138,15 @@ export function createCatalogService({
     getEntry(providerId, accountName) {
       return entries.get(catalogKey(providerId, accountName)) || null;
     },
+    async deleteEntry(providerId, accountName) {
+      await ensureLoaded();
+      const key = catalogKey(providerId, accountName);
+      if (!entries.delete(key)) return false;
+      version++;
+      await persist();
+      notifyChange(new Set([key]));
+      return true;
+    },
     setChangeListener(fn) {
       listener = typeof fn === 'function' ? fn : null;
     },
