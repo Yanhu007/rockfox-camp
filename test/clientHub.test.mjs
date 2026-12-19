@@ -162,6 +162,35 @@ test('the service completes onboarding without a polling browser and never adds 
   await hub.close();
 });
 
+test('background launch failure survives restart and clears only after successful retry', async t => {
+  const client = 'antigravity-cli';
+  let installed = false;
+  const options = {
+    ...await fixture(t),
+    detect: async () => ({ status: installed ? 'installed' : 'missing' }),
+    resolve: async () => ({ revision: 'release', version: '1.6.1' }),
+    install: async () => { installed = true; },
+  };
+  const hub = createClientManager(options);
+  await hub.initialize(() => []);
+  const revision = (await hub.plan(client)).revision;
+  await hub.start({ client, confirm: true, revision }, async () => ({
+    outcome: 'launch_failed', code: 'ANTIGRAVITY_TERMINAL_TIMEOUT',
+  }));
+  for (let i = 0; i < 100 && !hub.members().length; i++) await new Promise(resolve => setTimeout(resolve, 10));
+  await hub.close();
+  const restored = createClientManager(options);
+  await restored.initialize(() => []);
+  assert.equal(restored.members()[0].launchError, 'ANTIGRAVITY_TERMINAL_TIMEOUT');
+  await assert.rejects(restored.runClient(client, 'session', async () => { throw new Error('unavailable'); }));
+  assert.equal(restored.members()[0].launchError, 'ANTIGRAVITY_TERMINAL_TIMEOUT');
+  await restored.runClient(client, 'session', async () => ({ outcome: 'terminal' }));
+  await restored.close();
+  const reopened = createClientManager(options);
+  await reopened.initialize(() => []);
+  assert.equal(reopened.members()[0].launchError, null);
+});
+
 test('installation validates official release, digest and signer before exclusive publication', {
   skip: process.platform === 'win32',
 }, async t => {

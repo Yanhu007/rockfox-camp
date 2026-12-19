@@ -38,6 +38,7 @@ import {
   supportsCodexResponses,
   supportsWire,
   validateSmokePayload,
+  wireForEndpoint,
 } from './capabilities.mjs';
 import {
   isProviderId,
@@ -303,7 +304,7 @@ async function pathPresent(path) {
   }
 }
 
-function parseCodex(text, url, credential) {
+function parseCodex(text, url, key) {
   const [top, ...sections] = `\n${text}`.split(/\r?\n(?=[ \t]*\[)/);
   const selected = /^[ \t]*model_provider\s*=\s*["']([^"'\r\n]+)["']/m.exec(top)?.[1];
   const local = sections.filter(section => /^\s*\[model_providers\.copilot_local_[\w-]+\]/.test(section));
@@ -312,8 +313,13 @@ function parseCodex(text, url, credential) {
   const base = /^[ \t]*base_url\s*=\s*["']([^"'\r\n]+)["']/m.exec(active)?.[1];
   const info = inspectClientEndpoint(base, url, 'codex');
   if (!info) return { error: 'INVALID_CODEX_ENDPOINT' };
-  return { ...info, selected, attributed: active.split(/\r?\n/).some(line =>
-    line.trim() === `http_headers = { Authorization = "Bearer ${credential}" }`),
+  const credential = /^[ \t]*http_headers\s*=\s*\{\s*Authorization\s*=\s*"Bearer ([^"\r\n]+)"\s*\}[ \t]*(?:#.*)?$/m.exec(active)?.[1];
+  const attributed = credential === clientKey(key, 'codex');
+  const valid = (attributed || credential === key)
+    && /^[ \t]*wire_api[ \t]*=[ \t]*(?:"responses"|'responses')[ \t]*(?:#.*)?$/m.test(active)
+    && /^[ \t]*requires_openai_auth[ \t]*=[ \t]*false[ \t]*(?:#.*)?$/m.test(active)
+    && /^[ \t]*supports_websockets[ \t]*=[ \t]*false[ \t]*(?:#.*)?$/m.test(active);
+  return { ...info, selected, attributed, valid,
     model: /^[ \t]*model\s*=\s*["']([^"'\r\n]+)["']/m.exec(top)?.[1] || null };
 }
 
@@ -347,7 +353,11 @@ function parseVSCode(text, url) {
         const info = inspectClientEndpoint(model?.url, url, 'vscode');
         if (!info) continue;
         if (info.status === 'configured') {
-          bindings.push({ ...info, id: model.id });
+          const target = parseGatewayTarget(info.endpoint, url);
+          const wire = target && wireForEndpoint(target.endpoint);
+          if (!wire || typeof model.id !== 'string' || !model.id.trim()) continue;
+          if (model.apiType && model.apiType !== wire && !(wire === 'chat' && model.apiType === 'chat-completions')) continue;
+          bindings.push({ ...info, id: model.id, target });
           continue;
         }
         if (['127.0.0.1', 'localhost', '[::1]'].includes(new URL(info.endpoint).hostname)) other ||= info;
@@ -391,7 +401,7 @@ async function inspectClients({ directory, home, platform, env, url, m365Support
   const inspect = (file, parse) => file.status === 'present'
     ? parse(file.content, url)
     : { status: 'not_configured', error: file.code };
-  const codex = inspect(codexFile, text => parseCodex(text, url, clientKey(key, 'codex')));
+  const codex = inspect(codexFile, text => parseCodex(text, url, key));
   const claude = inspect(claudeFile, parseClaude);
   const vscode = inspect(vscodeFile, parseVSCode);
   if (claude.activeId) {
@@ -400,6 +410,9 @@ async function inspectClients({ directory, home, platform, env, url, m365Support
       try {
         const parsed = JSON.parse(profile.content);
         claude.attributed = parsed.inferenceGatewayApiKey === clientKey(key, 'claude');
+        claude.valid = (claude.attributed || parsed.inferenceGatewayApiKey === key)
+          && parsed.inferenceProvider === 'gateway' && parsed.inferenceGatewayAuthScheme === 'bearer'
+          && parsed.modelDiscoveryEnabled === true;
         Object.assign(claude, inspectClientEndpoint(parsed.inferenceGatewayBaseUrl, url, 'claude')
           || { error: 'INVALID_CLAUDE_PROFILE' });
       } catch {
@@ -414,6 +427,7 @@ async function inspectClients({ directory, home, platform, env, url, m365Support
   const summary = info => ({
     status: info.error ? 'error' : info.status,
     attributed: info.attributed,
+    configurationIssue: info.valid === false ? 'CLIENT_CONFIGURATION_INVALID' : null,
     conflict: Boolean(info.otherProvider || info.status === 'different_url'),
     provider: info.provider || null,
     githubAccount: info.githubAccount || null,
@@ -490,9 +504,18 @@ async function readAuditRecords(directory, limit) {
     }
   }
   records.sort((left, right) => String(left.timestamp).localeCompare(String(right.timestamp)));
-  const totalAvailable = records.length;
+  // Overlapping rotated logs may contain the same terminal. Keep the newest
+  // occurrence before applying the window; events without IDs are independent.
+  const seen = new Set();
+  const unique = records.reverse().filter(record => {
+    if (!record.id) return true;
+    if (seen.has(record.id)) return false;
+    seen.add(record.id);
+    return true;
+  }).reverse();
+  const totalAvailable = unique.length;
   return {
-    records: records.slice(-limit),
+    records: unique.slice(-limit),
     totalAvailable,
     truncated: totalAvailable > limit,
     malformed,
@@ -1225,7 +1248,10 @@ export function createAdminConsole({
       running = preview.running;
       choices = preview.choices.map(choice => choice.model);
       proof = preview.choices.find(choice => choice.model === target.model)?.revision;
-      if (!proof) throwAdmin('ANTIGRAVITY_GEMINI_MODEL_REQUIRED', 409);
+      if (!proof && target.model == null && !choices.includes(null)) {
+        return { summary: { client, ...target, choices, modelCount: choices.length, selectModel: true } };
+      }
+      if (!proof) throwAdmin('MODEL_NOT_FOUND', 409);
       unchanged = preview.previous?.provider === target.provider && preview.previous.account === target.account
         && preview.previous.model === target.model;
     } else {
@@ -1245,7 +1271,8 @@ export function createAdminConsole({
       const { plan, candidates } = prepared;
       target = { provider, account, model: plan.model };
       choices = client === 'codex' ? candidates.filter(supportsCodexResponses).map(m => m.id) : [null];
-      unchanged = current.status === 'configured' && current.attributed && current.provider === provider && current.providerAccount === account
+      unchanged = current.status === 'configured' && current.attributed && !current.configurationIssue
+        && current.provider === provider && current.providerAccount === account
         && (client === 'claude' || current.model === plan.model);
       if (!unchanged) files = plan.targetFiles.map(f => ({ path: displayPath(f.rawPath, home), diff: f.diffPreview }));
       proof = plan.expectedHashes;
@@ -1265,6 +1292,7 @@ export function createAdminConsole({
     connecting.add(client);
     try {
       const { summary, prepared, session, proof } = await connectionPlan(runtime, body);
+      if (summary.selectModel) throwAdmin('ANTIGRAVITY_MODEL_REQUIRED', 409);
       if (summary.revision !== revision) throwAdmin('CONFIG_TARGET_CHANGED_SINCE_PREVIEW', 409);
       if (summary.conflict && body.replace !== true) throwAdmin('CLIENT_REPLACE_CONFIRMATION_REQUIRED', 409);
       if (launch && summary.running && body.restart !== true) throwAdmin('CLIENT_RESTART_CONFIRMATION_REQUIRED', 409);
@@ -1296,18 +1324,15 @@ export function createAdminConsole({
         return { job };
       }
       const result = await apply();
-      await hub.membership(client, true);
+      await hub.membership(client, true, result);
       return result;
     } finally {
       connecting.delete(client);
     }
   }
-  async function clientInsights(runtime) {
-    const [inspection, sessions, history] = await Promise.all([
-      inspectLocalClients(runtime), antigravity.state(), usageRecords(),
-    ]);
+  function clientCatalogs(runtime) {
     const catalogs = new Map();
-    function models(provider, account) {
+    return function models(provider, account) {
       const id = JSON.stringify([provider, account || null]);
       if (!catalogs.has(id)) {
         catalogs.set(id, queryModels(runtime, provider, account).then(result => {
@@ -1316,7 +1341,42 @@ export function createAdminConsole({
         }));
       }
       return catalogs.get(id);
+    };
+  }
+
+  async function desktopAvailability(inspection, id, models) {
+    const info = inspection.clients.find(row => row.id === id);
+    if (info?.status !== 'configured') throwAdmin(info?.error || 'CLIENT_CONFIGURATION_NOT_FOUND', 409);
+    if (id === 'vscode') {
+      const compatible = new Set();
+      for (const { id: modelId, target } of inspection.vscodeBindings) {
+        const list = await models(target.provider, target.account);
+        if (list.some(m => m.id === modelId && supportsVSCodeModel(m, target))) {
+          compatible.add(`${target.provider}/${target.account || ''}/${modelId}`);
+        }
+      }
+      return { modelCount: compatible.size, issue: compatible.size ? null : 'MODEL_NOT_FOUND' };
     }
+    const list = await models(info.provider, info.providerAccount);
+    const compatible = list.filter(id === 'codex' ? supportsCodexResponses : supportsClaudeMessages);
+    const missing = !compatible.length || (id === 'codex' && !compatible.some(item => item.id === info.model));
+    return { modelCount: compatible.length, issue: missing ? 'MODEL_NOT_FOUND' : info.configurationIssue };
+  }
+
+  async function verifyDesktop(runtime, id) {
+    const inspection = await inspectLocalClients(runtime);
+    const { issue } = await desktopAvailability(inspection, id, clientCatalogs(runtime));
+    if (issue) throwAdmin(issue, 409);
+    const current = await inspectLocalClients(runtime);
+    const target = snapshot => id === 'vscode' ? snapshot.vscodeBindings : snapshot.clients.find(row => row.id === id);
+    if (JSON.stringify(target(current)) !== JSON.stringify(target(inspection))) throwAdmin('CLIENT_STATE_CHANGED', 409);
+  }
+
+  async function clientInsights(runtime) {
+    const [inspection, sessions, history] = await Promise.all([
+      inspectLocalClients(runtime), antigravity.state(), usageRecords(),
+    ]);
+    const models = clientCatalogs(runtime);
     const results = [];
     const now = Date.now();
     for (const member of hub.members()) {
@@ -1338,28 +1398,16 @@ export function createAdminConsole({
             }
           }
         }
-        if (id === 'vscode') {
-          const compatible = new Set();
-          for (const binding of inspection.vscodeBindings) {
-            const target = parseGatewayTarget(binding.endpoint, runtime.url);
-            if (!target || !binding.id) continue;
-            const list = await models(target.provider, target.account);
-            if (list.some(m => m.id === binding.id && supportsVSCodeModel(m, target))) {
-              compatible.add(`${target.provider}/${target.account || ''}/${binding.id}`);
-            }
-          }
-          result.modelCount = compatible.size;
+        if (!saved) {
+          Object.assign(result, await desktopAvailability(inspection, id, models));
         } else {
-          const provider = saved?.provider || info.provider;
-          const list = await models(provider, saved ? saved.account : info.providerAccount);
-          const compatible = list.filter(item => saved
-            ? supportsAntigravity(item, provider === 'unified') && (!saved.model || item.id === saved.model)
-            : id === 'codex' ? supportsCodexResponses(item) : supportsClaudeMessages(item));
+          const list = await models(saved.provider, saved.account);
+          const compatible = list.filter(item => supportsAntigravity(item, saved.provider === 'unified')
+            && (!saved.model || item.id === saved.model));
           result.modelCount = compatible.length;
-          if (saved && !saved.model && compatible.length > 32) result.issue = 'ANTIGRAVITY_MODEL_REQUIRED';
-          if (id === 'codex' && info.model && !compatible.some(item => item.id === info.model)) result.issue = 'MODEL_NOT_FOUND';
+          if (!saved.model && compatible.length > 32) result.issue = 'ANTIGRAVITY_MODEL_REQUIRED';
+          if (!compatible.length) result.issue = 'MODEL_NOT_FOUND';
         }
-        if (!result.modelCount) result.issue = 'MODEL_NOT_FOUND';
       } catch (error) {
         result.issue = error instanceof ProxyError ? error.code : 'PROVIDER_CHECK_FAILED';
       }
@@ -1731,7 +1779,9 @@ export function createAdminConsole({
     if (req.method === 'POST' && path === '/admin/api/configure') {
       await initializeHub(runtime);
       const result = await configureClient(runtime, await requestJson(req));
-      await hub.membership(result.client, true);
+      await hub.membership(result.client, true, {
+        outcome: !result.restartRequested ? 'saved' : result.restarted ? 'restarted' : 'launch_failed',
+      });
       reply(res, 200, result);
       return;
     }
@@ -1743,8 +1793,17 @@ export function createAdminConsole({
       await initializeHub(runtime);
       const body = await requestJson(req);
       const result = await antigravity.configure(runtime, body);
-      await hub.membership(`antigravity-${body.client}`, true);
+      await hub.membership(`antigravity-${body.client}`, true, result);
       reply(res, 200, result);
+      return;
+    }
+    if (req.method === 'POST' && path === '/admin/api/clients/members') {
+      const { client, confirm } = await requestJson(req);
+      if (confirm !== true) throwAdmin('CONFIGURATION_CONFIRMATION_REQUIRED', 409);
+      if (client !== 'vscode') throwAdmin('CLIENT_CONFIGURATION_NOT_FOUND', 409);
+      await verifyDesktop(runtime, client);
+      await initializeHub(runtime);
+      reply(res, 200, { members: await hub.membership(client, true) });
       return;
     }
     if (path.startsWith('/admin/api/clients/')) await initializeHub(runtime);
@@ -1765,7 +1824,7 @@ export function createAdminConsole({
       const body = await requestJson(req);
       if (body.confirm !== true) throwAdmin('CONFIGURATION_CONFIRMATION_REQUIRED', 409);
       const result = await hub.runClient(body.client, body.action,
-        client => antigravity.launchSaved(runtime, client, body.target));
+        client => antigravity.launchSaved(runtime, client, body.target), id => verifyDesktop(runtime, id));
       reply(res, 200, result);
       return;
     }
@@ -1777,14 +1836,6 @@ export function createAdminConsole({
     if (req.method === 'POST' && path === '/admin/api/clients/connect') {
       const result = await connect(runtime, await requestJson(req));
       reply(res, result.job ? 202 : 200, result);
-      return;
-    }
-    if (req.method === 'POST' && path === '/admin/api/clients/members') {
-      const { client, confirm } = await requestJson(req);
-      if (confirm !== true) throwAdmin('CONFIGURATION_CONFIRMATION_REQUIRED', 409);
-      if (client !== 'vscode' || !(await inspectLocalClients(runtime)).clients.some(row =>
-        row.id === client && row.status === 'configured')) throwAdmin('CLIENT_CONFIGURATION_NOT_FOUND', 409);
-      reply(res, 200, { members: await hub.membership(client, true) });
       return;
     }
     const removeMember = /^\/admin\/api\/clients\/members\/([\w-]+)$/.exec(path);
@@ -1810,9 +1861,11 @@ export function createAdminConsole({
       const body = await requestJson(req);
       if (body.confirm !== true) throwAdmin('CLIENT_RESTART_CONFIRMATION_REQUIRED', 409);
       if (!['codex', 'claude'].includes(body.client)) throwAdmin('INVALID_CLIENT');
+      await verifyDesktop(runtime, body.client);
       const restart = home === homedir()
         ? await restartClientApp(body.client, { platform })
         : { restarted: false, client: body.client, reason: 'isolated_home' };
+      if (restart.restarted) await hub.clearLaunchError(body.client);
       reply(res, 200, { outcome: 'success', client: body.client, ...restart });
       return;
     }

@@ -1799,7 +1799,7 @@ function renderCodexConfiguration(client, provider, account = selectedProviderAc
         <select id="configProviderAccount" data-client="codex">${accountSelectOptionsForDrawer(provider, effectiveAccount)}</select>
       </label>` : ''}
       <div class="client-endpoint">${esc(providerEndpoint(provider, effectiveAccount))}</div>
-      ${selectedModel && !preferred ? `<p role="alert">原模型 ${esc(selectedModel)} 已不可用，请重新选择。未自动切换模型。</p>` : ''}
+      ${selectedModel && !preferred ? `<p role="alert" id="retiredModel">原模型 ${esc(selectedModel)} 已不可用，请重新选择。未自动切换模型。</p>` : ''}
       ${models.length ? clientModelPicker('configModel', 'Responses 模型', models, preferred?.id, { required: !preferred })
         : '<p class="field-note">未找到兼容模型，请切换供应商或账户。</p>'}
       ${!preferred ? modelRecovery('codex', provider, effectiveAccount, selectedModel) : ''}
@@ -1977,6 +1977,7 @@ function openClientDetails(client) {
     ['应用配置', member?.restartRequired && '配置或模型目录在启动后更新，请保存工作后重启'],
     ['当前可用', member?.modelCount != null ? `${member.modelCount} 个模型${client.sessionClient ? '（非已启动会话的菜单）' : ''}` : '未能确认'],
     ['检测提示', issue && errorMessage({ code: issue })],
+    ['上次启动失败', member?.launchError && errorMessage({ code: member.launchError })],
     ['Copilot 扩展', installation?.extensionDetected == null ? null : installation.extensionDetected ? '已发现' : '未在默认目录发现'],
     ['调用验证', member?.lastCall ? `${outcomeLabel(member.lastCall.outcome)} · ${formatTime(member.lastCall.timestamp, true)}`
       : '近 24 小时暂无可归属的调用记录'],
@@ -2578,6 +2579,12 @@ function bindEvents() {
   });
   elements.drawerBody.addEventListener('change', event => {
     if (event.target.id !== 'configModel') return;
+    if (event.target.value) {
+      elements.drawerBody.querySelector('#retiredModel')?.remove();
+      for (const button of elements.drawerBody.querySelectorAll('[data-client="codex"][data-model]')) {
+        button.dataset.model = event.target.value;
+      }
+    }
     event.target.nextElementSibling.textContent = event.target.value;
     elements.drawerFooter.querySelector('[data-action="preview-client-config"]').disabled = !event.target.value;
   });

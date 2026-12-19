@@ -67,6 +67,7 @@ export function createClientManager({
       id, name: item.name, kind: item.kind, publisher: item.publisher, url: item.url,
       supported: supportsClient(item, platform, arch), automatic: automatic(id),
       added: data.members.includes(id), installation: inspections.get(id) || { status: 'unknown' },
+      launchError: data.launchErrors?.[id] || null,
       job: data.job?.client === id ? data.job : null,
     };
   }
@@ -99,6 +100,14 @@ export function createClientManager({
           throw new ProxyError('CLIENT_HUB_UNREADABLE', 500);
         }
         saved.job = { id, client, phase, version, code, connect: connect === true, outcome };
+        if (!saved.launchErrors && outcome === 'launch_failed' && saved.members.includes(client)) {
+          saved.launchErrors = { [client]: code || 'CLIENT_OPEN_FAILED' };
+        }
+      }
+      if (saved.launchErrors != null && (typeof saved.launchErrors !== 'object' || Array.isArray(saved.launchErrors)
+        || Object.entries(saved.launchErrors).some(([id, code]) =>
+          !saved.members.includes(id) || typeof code !== 'string' || !/^[A-Z0-9_]+$/.test(code)))) {
+        throw new ProxyError('CLIENT_HUB_UNREADABLE', 500);
       }
       if (active(saved.job)) {
         const result = await inspect(saved.job.client);
@@ -112,12 +121,25 @@ export function createClientManager({
   function members() {
     return data.members.filter(id => byId.has(id)).map(summarize);
   }
-  function membership(id, add) {
+  function launchErrors(id, result) {
+    const errors = { ...data.launchErrors };
+    if (result?.outcome === 'launch_failed') errors[id] = result.code || 'CLIENT_OPEN_FAILED';
+    else if (result?.outcome !== 'saved') delete errors[id];
+    return errors;
+  }
+  function clearLaunchError(id) {
+    return serial(async () => {
+      if (data.launchErrors?.[id]) await persist({ ...data, launchErrors: launchErrors(id) });
+    });
+  }
+  function membership(id, add, result) {
     entry(id);
     return serial(async () => {
       if (!add && data.job?.client === id && active(data.job)) throw new ProxyError('CLIENT_INSTALL_BUSY', 409);
-      if (data.members.includes(id) !== add) {
-        await persist({ ...data, members: add ? [...data.members, id] : data.members.filter(item => item !== id),
+      const errors = launchErrors(id, result);
+      if (data.members.includes(id) !== add || errors[id] !== data.launchErrors?.[id]) {
+        await persist({ ...data, launchErrors: errors,
+          members: add ? [...new Set([...data.members, id])] : data.members.filter(item => item !== id),
           job: !add && data.job?.client === id ? null : data.job });
       }
       return members();
@@ -148,6 +170,7 @@ export function createClientManager({
       const { outcome, code } = await connect();
       await serial(() => persist({
         ...data, members: [...new Set([...data.members, job.client])],
+        launchErrors: launchErrors(job.client, { outcome, code }),
         job: { ...job, phase: 'completed', outcome, code },
       }));
     } catch (error) {
@@ -157,7 +180,7 @@ export function createClientManager({
     }
   }
   return {
-    initialize, members, membership,
+    initialize, members, membership, clearLaunchError,
     currentJob: () => data.job,
     catalog({ q = '', kind = '', cursor = '0', all = 'false' }) {
       if (!/^\d{1,8}$/.test(cursor) || q.length > 128) throw new ProxyError('INVALID_CLIENT_QUERY', 400);
@@ -175,7 +198,7 @@ export function createClientManager({
       await inspect(id);
       return summarize(id);
     },
-    async runClient(id, action, launchSaved) {
+    async runClient(id, action, launchSaved, verifyDesktop) {
       const item = entry(id);
       if (!data.members.includes(id)) throw new ProxyError('INVALID_CLIENT', 400);
       if (launching.has(id) || (active(data.job) && data.job.client === id)) throw new ProxyError('CLIENT_BUSY', 409);
@@ -186,9 +209,21 @@ export function createClientManager({
         if (installed.status !== 'installed' || action !== expected || !data.members.includes(id)) {
           throw new ProxyError('CLIENT_STATE_CHANGED', 409);
         }
-        if (id.startsWith('antigravity-') && action !== 'open') return await launchSaved(id.slice('antigravity-'.length));
-        await open(item, { home, platform, env, running: installed.running });
-        return { outcome: installed.running ? 'opened' : 'started' };
+        let result;
+        if (id.startsWith('antigravity-') && action !== 'open') {
+          result = await launchSaved(id.slice('antigravity-'.length));
+        } else {
+          if (action === 'start') {
+            await verifyDesktop(id);
+            const latest = await inspect(id);
+            if (!data.members.includes(id) || latest.status !== 'installed' || latest.running
+              || latest.path !== installed.path || latest.version !== installed.version) throw new ProxyError('CLIENT_STATE_CHANGED', 409);
+          }
+          await open(item, { home, platform, env, running: installed.running });
+          result = { outcome: installed.running ? 'opened' : 'started' };
+        }
+        await clearLaunchError(id);
+        return result;
       } finally {
         launching.delete(id);
       }

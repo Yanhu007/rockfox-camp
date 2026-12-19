@@ -305,7 +305,7 @@ test('client hub imports known routes only once and removal never changes client
   const vscode = join(home, 'Library', 'Application Support', 'Code', 'User');
   await mkdir(vscode, { recursive: true });
   await writeFile(join(vscode, 'chatLanguageModels.json'), JSON.stringify([
-    { vendor: 'customendpoint', models: [{ url: `${gateway.url}/v1/chat/completions` }] },
+    { vendor: 'customendpoint', models: [{ id: 'github/octocat/gpt-admin-test', url: `${gateway.url}/v1/chat/completions` }] },
   ]));
   const profile = join(directory, 'antigravity-app.json');
   const content = JSON.stringify({ provider: 'unified', account: null, model: null });
@@ -441,7 +441,7 @@ test('admin client inspection matches VS Code custom model URLs rather than unre
   await mkdir(dir, { recursive: true });
   const inspect = async urls => {
     await writeFile(join(dir, 'chatLanguageModels.json'), JSON.stringify([
-      { vendor: 'customendpoint', apiKey: key, name: f.gateway.url, models: urls.map(url => ({ url })) },
+      { vendor: 'customendpoint', apiKey: key, name: f.gateway.url, models: urls.map(url => ({ id: 'claude-admin-test', url })) },
     ]));
     const state = await (await f.admin('/admin/api/state')).json();
     assert(!JSON.stringify(state.clients).includes(key));
@@ -464,6 +464,80 @@ async function previewConfig(f, target) {
   assert.equal(response.status, 200);
   return response.json();
 }
+
+function clientPost(f, path, body) {
+  return f.admin(`/admin/api/clients/${path}`, {
+    method: 'POST', headers: { Origin: f.gateway.url, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+}
+
+test('Codex repair replaces the incompatible wire and quick launch rejects a retired model', async t => {
+  const opens = [];
+  let running = false;
+  const f = await fixture(t, { detect: async () => ({ status: 'installed', running }),
+    open: async (_, options) => opens.push(options.running) });
+  const { configureCodex } = await import('../clients.mjs');
+  const { path } = await configureCodex({ home: f.home, url: f.gateway.url, key: clientKey(key, 'codex'),
+    provider: 'github', providerAccount: 'work_account', model: 'gpt-admin-test' });
+  const before = await readFile(path, 'utf8');
+  await writeFile(path, before.replace('wire_api = "responses"', 'wire_api = "chat"'));
+  const target = { client: 'codex', launch: false };
+  const preview = async () => (await clientPost(f, 'connect/preview', target)).json();
+  const run = action => clientPost(f, 'run', { client: 'codex', action, confirm: true });
+  const plan = await preview();
+  assert.equal(plan.unchanged, false);
+  assert.equal(plan.account, 'work_account');
+  assert(plan.files.some(file => file.diff.includes('wire_api = "responses"')));
+  assert.equal((await (await run('start')).json()).error.code, 'CLIENT_CONFIGURATION_INVALID');
+  assert.equal((await clientPost(f, 'connect', { ...target, confirm: true, revision: plan.revision })).status, 200);
+  assert.equal((await preview()).unchanged, true);
+  assert.match(await readFile(path, 'utf8'), /wire_api = "responses"/);
+  assert.equal((await run('start')).status, 200);
+  f.providers.models = async () => [{ id: 'another', supported_endpoints: ['/responses'] }];
+  assert.equal((await (await run('start')).json()).error.code, 'MODEL_NOT_FOUND');
+  assert.equal((await (await clientPost(f, 'restart', { client: 'codex', confirm: true })).json()).error.code, 'MODEL_NOT_FOUND');
+  assert.deepEqual(opens, [false]);
+  running = true;
+  assert.equal((await run('open')).status, 200);
+  assert.deepEqual(opens, [false, true]);
+});
+
+test('VS Code verification requires a live model compatible with its own account and endpoint', async t => {
+  const f = await fixture(t);
+  const dir = join(f.home, 'Library', 'Application Support', 'Code', 'User');
+  await mkdir(dir, { recursive: true });
+  const verify = async model => {
+    await writeFile(join(dir, 'chatLanguageModels.json'), JSON.stringify([{ vendor: 'customendpoint', models: [model] }]));
+    return clientPost(f, 'members', { client: 'vscode', confirm: true });
+  };
+  const url = `${f.gateway.url}/github/accounts/octocat/v1/responses`;
+  for (const model of [{ url }, { url, id: 'retired' }, { url, id: 'claude-admin-test' },
+    { url, id: 'gpt-admin-test', apiType: 'messages' }]) {
+    assert.equal((await verify(model)).status, 409);
+    assert.deepEqual((await (await f.admin('/admin/api/state')).json()).clientHub.members, []);
+  }
+  const result = await verify({ url, id: 'gpt-admin-test', apiType: 'responses' });
+  assert.deepEqual((await result.json()).members.map(row => row.id), ['vscode']);
+  assert.equal(f.calls.length, 0);
+});
+
+test('rotated and current logs count the newest terminal once without collapsing unkeyed events', async t => {
+  const f = await fixture(t);
+  await writeFile(join(f.directory, 'antigravity-cli.json'), JSON.stringify({ provider: 'unified', account: null, model: null }));
+  const row = { requestSource: 'client', action: 'chat', clientId: 'antigravity-cli',
+    timestamp: new Date(Date.now() - 1000).toISOString(), outcome: 'success' };
+  const first = { ...row, id: 'same-request', outcome: 'failure' };
+  const last = { ...row, id: first.id, timestamp: new Date().toISOString() };
+  await writeFile(join(f.directory, 'gateway.log.1'), [row, first].map(r => JSON.stringify(r)).join('\n'));
+  await writeFile(join(f.directory, 'gateway.log'), [row, last, last].map(r => JSON.stringify(r)).join('\n') + '\n');
+  const insights = await (await f.admin('/admin/api/clients/insights')).json();
+  const { health } = insights.results[0];
+  assert.equal(health.requests, 3);
+  assert.equal(health.successRate, 100);
+  const logs = await (await f.admin('/admin/api/logs')).json();
+  assert.equal(logs.data.filter(record => record.id === first.id).length, 1);
+});
 
 test('client insights count only authenticated integration traffic and current compatible models', async t => {
   let startedAt = Date.now() - 60000;

@@ -75,10 +75,11 @@ export function renderClientRows(entries, providerName) {
     const missing = installation.status === 'missing';
     const available = installation.status === 'installed';
     const run = client.sessionClient === 'cli' ? 'session' : installation.running ? 'open' : 'start';
-    const runLabel = missing ? '安装' : { open: '打开', start: '启动', session: '新建会话' }[run];
+    const runLabel = missing ? '安装' : client.launchError && run !== 'open' ? '重试启动'
+      : { open: '打开', start: '启动', session: '新建会话' }[run];
     const attention = !available && installation.status !== 'unknown' ? client.installationLabel
       : client.issue ? (client.issue === 'MODEL_NOT_FOUND' ? '模型不可用' : '需检查')
-        : client.restartRequired ? '待重启' : '';
+        : client.launchError ? '启动失败' : client.restartRequired ? '待重启' : '';
     const state = attention ? 'attention'
       : client.status !== 'configured' ? client.status
         : lastCall ? (lastCall.outcome === 'success' ? 'success' : 'failed') : 'configured';
@@ -86,6 +87,7 @@ export function renderClientRows(entries, providerName) {
     const metadata = [client.installationLabel, available && installation.running != null
       ? (installation.running ? '运行中' : '未运行') : '',
     client.modelCount != null && `当前可用 ${client.modelCount} 个模型`,
+    client.launchError && `上次启动失败：${errorMessage({ code: client.launchError })}`,
     client.health?.requests > 0 && `${client.health.requests} 次 · 成功率 ${client.health.successRate}%`,
     lastCall && `最近调用 ${formatTime(lastCall.timestamp)}`,
     client.attributed === false && '未使用专用密钥'].filter(Boolean);
@@ -97,7 +99,7 @@ export function renderClientRows(entries, providerName) {
       <span class="client-state" data-state="${esc(state)}">${esc(label)}</span>
       <div class="client-quick-actions">
         <button class="button small" data-action="${missing ? 'hub-resume' : 'client-run'}" data-run="${run}" data-client="${id}"
-          ${missing || (available && (!client.sessionClient || client.status === 'configured')) ? '' : 'disabled'}>${runLabel}</button>
+          ${missing || (available && (run === 'open' || (client.status === 'configured' && !client.issue))) ? '' : 'disabled'}>${runLabel}</button>
         <button class="button small secondary" data-action="${guide ? 'client-guide' : 'configure-client'}" data-client="${id}">${guide ? '配置指引' : '配置'}</button>
         <details class="connection-more" name="client-actions">
           <summary aria-label="${esc(client.name)} 的更多操作" title="更多操作">•••</summary>

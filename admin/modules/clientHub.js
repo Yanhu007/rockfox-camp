@@ -256,6 +256,17 @@ export function createHubUI({ store, elements, api, post, openDrawer, closeDrawe
       plan = summary;
       const { release, provider, account, model, choices, files, conflict, running } = plan;
       const route = targets.find(t => t.provider === provider && t.account === account);
+      if (plan.selectModel) {
+        show('选择 Gemini 模型', `<p class="callout">当前路由有 ${choices.length} 个兼容模型，超过一次可提供的 32 个。请选择一个模型后继续接入。</p>
+          ${clientModelPicker('hubModel', 'Gemini 模型', choices, null, { required: true })}`,
+        previous() + command('configure', '高级配置', true));
+        elements.drawerBody.onchange = event => {
+          if (event.target.id === 'hubModel' && event.target.value) {
+            return preview({ provider, account, model: event.target.value }, true, launch);
+          }
+        };
+        return;
+      }
       const all = `全部 ${plan.modelCount} 个兼容的 ${item.id === 'claude' ? 'Claude' : 'Gemini'} 模型`;
       const details = release ? `${logDetailRow('安装版本', `${item.publisher} · ${release.version}`)}
         ${logDetailRow('安装位置', release.target)}${logDetailRow('下载来源', new URL(release.url).hostname)}` : '';
@@ -503,6 +514,12 @@ export function createHubUI({ store, elements, api, post, openDrawer, closeDrawe
       }
     } catch (error) {
       if (!current(seq)) return;
+      if (action === 'hub-verify') {
+        show('VS Code 配置尚未就绪', `<p role="alert">${esc(errorMessage(error))}</p>
+          <p>请在 VS Code 中核对模型 ID、完整地址和接口类型，再次检测不会修改配置。</p>`,
+        previous() + command('configure', '配置指引', true) + command('verify', '重新检测'));
+        return;
+      }
       if (action === 'hub-connect' || action === 'hub-install-editor') {
         if (action === 'hub-connect' && plan) {
           const { provider, account, model } = plan;
