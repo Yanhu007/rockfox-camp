@@ -9,7 +9,7 @@ import { createAudit } from '../state.mjs';
 
 const key = 'admin-test-local-key';
 
-async function fixture(t) {
+async function fixture(t, clientHubOptions) {
   const root = await mkdtemp(join(tmpdir(), 'copilot-admin-test-'));
   const directory = join(root, 'state');
   const home = join(root, 'home');
@@ -62,6 +62,7 @@ async function fixture(t) {
   const gateway = await startGateway({
     key,
     providers,
+    clientHubOptions,
     directory,
     home,
     platform: 'darwin',
@@ -320,6 +321,78 @@ test('client hub imports known routes only once and removal never changes client
   assert.equal((await admin('/admin/api/clients/inspect', { method: 'POST', headers, body })).status, 200);
   assert.deepEqual(await members(), ['vscode']);
   assert.equal((await admin('/admin/api/clients/members', { method: 'POST', headers, body })).status, 409);
+});
+
+test('one-click onboarding binds the preview to changes and requires explicit conflict and restart consent', async t => {
+  let running = true;
+  const f = await fixture(t, { detect: async () => ({ status: 'installed', running }) });
+  const folder = join(f.home, '.codex');
+  await mkdir(folder, { recursive: true });
+  const file = join(folder, 'config.toml');
+  const original = 'model_provider = "other"\n';
+  await writeFile(file, original);
+  const post = (suffix, body) => f.admin(`/admin/api/clients/connect${suffix}`, {
+    method: 'POST', headers: { Origin: f.gateway.url, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ client: 'codex', ...body }),
+  });
+  const plan = await (await post('/preview', {})).json();
+  assert(plan.conflict && plan.running);
+  assert.equal(plan.provider, 'unified');
+  assert(!JSON.stringify(plan).includes(key));
+  const input = { confirm: true, launch: true, revision: plan.revision };
+  const rejected = async (changes, code) => {
+    const result = await post('', { ...input, ...changes });
+    assert.equal(result.status, 409);
+    assert.equal((await result.json()).error.code, code);
+  };
+  await rejected({}, 'CLIENT_REPLACE_CONFIRMATION_REQUIRED');
+  await rejected({ replace: true }, 'CLIENT_RESTART_CONFIRMATION_REQUIRED');
+  await rejected({ launch: false, replace: true }, 'CONFIG_TARGET_CHANGED_SINCE_PREVIEW');
+  running = false;
+  await rejected({ replace: true, restart: true }, 'CONFIG_TARGET_CHANGED_SINCE_PREVIEW');
+  assert.equal(await readFile(file, 'utf8'), original);
+  const members = async () => (await (await f.admin('/admin/api/state')).json()).clientHub.members;
+  assert.deepEqual(await members(), []);
+  const saveOnly = await (await post('/preview', { launch: false })).json();
+  const saved = await post('', { confirm: true, launch: false, replace: true, revision: saveOnly.revision });
+  assert.equal((await saved.json()).outcome, 'saved');
+  assert.deepEqual((await members()).map(item => item.id), ['codex']);
+  assert.match(await readFile(file, 'utf8'), /copilot_local_unified/);
+});
+
+test('one click continues a desktop install through configuration without a second approval', async t => {
+  let installed = false;
+  let downloads = 0;
+  const f = await fixture(t, {
+    arch: 'arm64',
+    detect: async () => ({ status: installed ? 'installed' : 'missing', running: false }),
+    install: async ({ entry, plan, phase }) => {
+      assert.equal(entry.id, 'claude');
+      assert.equal(new URL(plan.url).hostname, 'downloads.claude.ai');
+      downloads++;
+      await phase('verifying');
+      installed = true;
+    },
+  });
+  const post = (suffix, body) => f.admin(`/admin/api/clients/connect${suffix}`, {
+    method: 'POST', headers: { Origin: f.gateway.url, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ client: 'claude', launch: false, ...body }),
+  });
+  const plan = await (await post('/preview', {})).json();
+  assert.equal(plan.provider, 'unified');
+  assert.equal(downloads, 0);
+  const { job } = await (await post('', { revision: plan.revision, confirm: true })).json();
+  assert(job.id);
+  const state = async () => (await (await f.admin('/admin/api/state')).json()).clientHub;
+  for (let i = 0; i < 100 && !(await state()).members.length; i++) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal((await state()).job.outcome, 'saved');
+  assert.deepEqual((await state()).members.map(item => item.id), ['claude']);
+  const second = await (await post('/preview', {})).json();
+  assert.equal(second.unchanged, true);
+  assert.equal((await post('', { revision: second.revision, confirm: true })).status, 200);
+  const meta = join(f.home, 'Library', 'Application Support', 'Claude-3p', 'configLibrary', '_meta.json');
+  assert.equal(JSON.parse(await readFile(meta, 'utf8')).entries.length, 1);
+  assert.equal(downloads, 1);
 });
 
 test('admin client inspection distinguishes missing, inactive and different gateway configurations', async t => {

@@ -56,7 +56,7 @@ import {
   renderClientPreviewParts,
   renderRestorePreviewParts,
 } from './modules/clients.js';
-import { createHubUI, installationLabel } from './modules/clientHub.js';
+import { createHubUI, installationLabel, pendingConnection } from './modules/clientHub.js';
 
 const store = {
   view: readView(),
@@ -944,7 +944,7 @@ async function refreshAllProviders() {
 }
 
 const clientHub = createHubUI({
-  store, elements, api, post, openDrawer, closeDrawer, renderCurrent, showToast,
+  store, elements, api, post, openDrawer, closeDrawer, renderCurrent, showToast, loadState,
   configure: id => openClientDrawer(id, true),
 });
 
@@ -957,6 +957,7 @@ function renderClients() {
   const hubError = store.snapshot.clientHub.error;
   const add = '<button class="button" data-action="hub-catalog">＋ 添加客户端</button>';
   return `${pageHeader(VIEW_META.clients, hubError ? '' : add)}
+    ${pendingConnection(store.snapshot.clientHub)}
     <section class="client-workspace">
       <header class="client-workspace-head">
         <div><h2>我的客户端（${members.length}）</h2><p>安装与配置分开显示，实际调用请在「请求诊断」中查看。</p></div>
@@ -2345,7 +2346,7 @@ function handlePageClick(event) {
     document.querySelector('.model-catalog .catalog-results')?.setAttribute('data-layout', store.modelLayout);
   }
   if (action === 'client-details') return openClientDrawer(button.dataset.client);
-  if (action === 'configure-client' || action === 'client-guide') return clientHub.inspect(button.dataset.client);
+  if (['configure-client', 'client-guide', 'hub-resume'].includes(action)) return clientHub.inspect(button.dataset.client);
   if (action === 'refresh-logs') ensureLogs(true);
   if (action === 'copy-log-summary') {
     const rows = logRows().slice(0, 100).map(record =>

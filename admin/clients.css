@@ -21,6 +21,12 @@
   flex-wrap: wrap;
 }
 .hub-navigation { padding: 12px 20px; border-bottom: 1px solid var(--line); }
+.hub-advanced { margin-top: 18px; overflow-wrap: anywhere; }
+.hub-advanced summary { color: var(--accent-dark); font-weight: 650; cursor: pointer; }
+.hub-advanced .field { margin-top: 14px; }
+.hub-confirm { display: flex; align-items: center; gap: 8px; margin: 14px 0; font-size: 13px; }
+.hub-confirm input { width: 16px; height: 16px; flex: none; }
+.hub-inline.callout { margin-bottom: 14px; justify-content: space-between; }
 .hub-filters { margin-bottom: 16px; color: var(--muted); font-size: 13px; }
 .hub-filters .search-box { flex: 1 1 100%; width: 100%; }
 .hub-filters select { padding: 7px 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); }

@@ -230,13 +230,20 @@ by the gateway and included in the package archive.
 Catalog reads can use a ten-minute cache. A successful listing alone does not
 prove that the last upstream refresh or inference succeeded.
 
-**客户端接入 → 添加客户端** opens the searchable catalog. Selecting a client
-checks its installation without installing it. **我的客户端** contains only
-imported or explicitly added clients. Removing a row does not uninstall the
-application or change its configuration, permissions or synchronization.
-On Apple Silicon Macs, the `agy` installer requires explicit confirmation,
-checks the official SHA-512 and Google signature, and will not overwrite
-an existing installation. Other clients link to official installation guides.
+**客户端接入 → 添加客户端** opens the searchable catalog. Select a client to
+preview its installation, route, models and launch action. **一键接入** runs
+the confirmed steps in order. New connections use the unified gateway by
+default; **高级配置** lets you change the route, model or launch preference.
+Existing gateway conflicts and restarts require explicit consent. Clients
+appear in **我的客户端** after configuration, not just after downloading.
+Removing a row does not uninstall the application or change its permissions.
+
+On Apple Silicon Macs, supported desktop installers use pinned vendor packages
+and check SHA-256, publisher, bundle ID, version and Gatekeeper before moving
+the app into `/Applications`. The `agy` installer checks the official SHA-512
+and Google signature. Neither overwrites an existing installation. VS Code
+still requires native Copilot and Secret Storage setup; select **完成并检测**
+to verify its configuration. Other platforms use official installation guides.
 
 ### Multiple Providers and accounts
 

@@ -63,16 +63,43 @@ test('installation requires a confirmed current release, deduplicates, cancels a
   assert.equal(attempts, 0);
   const [a, b] = await Promise.all([hub.start(request), hub.start(request)]);
   assert.equal(a.id, b.id);
+  assert.deepEqual(hub.members(), []);
   await assert.rejects(hub.membership(client, false), { code: 'CLIENT_INSTALL_BUSY' });
   const snapshot = await readFile(join(options.home, 'client-hub.json'));
   hub.job(a.id, true);
   await hub.close();
   assert.equal(hub.job(a.id).phase, 'cancelled');
+  assert.deepEqual(hub.members(), []);
   await writeFile(join(options.home, 'client-hub.json'), snapshot);
   const recovered = createClientManager(inputs);
   await recovered.initialize(() => []);
   assert.equal(recovered.job(a.id).code, 'CLIENT_INSTALL_INTERRUPTED');
   assert.equal(attempts, 1);
+});
+
+test('the service completes onboarding without a polling browser and never adds a failed configuration', async t => {
+  const options = await fixture(t);
+  const client = 'antigravity-cli';
+  let installed = false;
+  const hub = createClientManager({
+    ...options,
+    detect: async () => ({ status: installed ? 'installed' : 'missing' }),
+    resolve: async () => ({ revision: 'release', version: '1.6.1' }),
+    install: async () => { installed = true; },
+  });
+  await hub.initialize(() => []);
+  const revision = (await hub.plan(client)).revision;
+  const job = await hub.start({ client, revision, confirm: true }, async () => {
+    assert(installed);
+    throw new Error('fixture write failure');
+  });
+  for (let attempt = 0; attempt < 100 && hub.job(job.id).phase !== 'failed'; attempt++) {
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  assert.equal(hub.job(job.id).phase, 'failed');
+  assert.equal((await hub.inspect(client)).installation.status, 'installed');
+  assert.deepEqual(hub.members(), []);
+  await hub.close();
 });
 
 test('installation validates official release, digest and signer before exclusive publication', {

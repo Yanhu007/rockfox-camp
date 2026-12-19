@@ -11,15 +11,15 @@ const execute = promisify(execFile);
 const desktop = ['darwin', 'win32'];
 export const CLIENT_REGISTRY = [
   { id: 'codex', name: 'ChatGPT / Codex', publisher: 'OpenAI', kind: 'desktop', platforms: desktop,
-    url: 'https://chatgpt.com/download/', ...macApp('codex') },
+    url: 'https://chatgpt.com/download/', ...macApp('codex'), team: '2DC432GLL2', installer: 'mac-app' },
   { id: 'claude', name: 'Claude Desktop', publisher: 'Anthropic', kind: 'desktop', platforms: desktop,
-    url: 'https://claude.com/download', ...macApp('claude') },
+    url: 'https://claude.com/download', ...macApp('claude'), team: 'Q6L2SF6YDW', installer: 'mac-app' },
   { id: 'vscode', name: 'VS Code Copilot', publisher: 'Microsoft', kind: 'ide', platforms: desktop,
     aliases: ['visual studio code', 'github copilot'], url: 'https://code.visualstudio.com/download',
-    bundle: 'com.microsoft.VSCode', app: '/Applications/Visual Studio Code.app' },
+    bundle: 'com.microsoft.VSCode', app: '/Applications/Visual Studio Code.app', team: 'UBF8T346G9', installer: 'mac-app' },
   { id: 'antigravity-app', name: 'Google Antigravity App', publisher: 'Google', kind: 'desktop',
     platforms: ['darwin'], url: 'https://antigravity.google/download/', minimum: '2.15.0',
-    bundle: 'com.google.antigravity', app: '/Applications/Antigravity.app' },
+    bundle: 'com.google.antigravity', app: '/Applications/Antigravity.app', team: 'EQHXZ8M8AV', installer: 'mac-app' },
   { id: 'antigravity-cli', name: 'Google Antigravity CLI', publisher: 'Google', kind: 'cli',
     platforms: ['darwin-arm64', 'linux-x64'], aliases: ['agy'], minimum: '1.2.15', installer: 'agy-darwin-arm64',
     url: 'https://antigravity.google/docs/getting-started/?tab=cli' },
@@ -65,10 +65,21 @@ export function compatibleVersion(version, minimum) {
 }
 
 async function inspectMacApp(entry, home) {
-  try { await access(entry.app); }
+  try { await lstat(entry.app); }
   catch (error) {
-    if (error.code === 'ENOENT') return { status: 'missing' };
-    throw error;
+    if (error.code !== 'ENOENT') throw error;
+    try {
+      await access(join(home, entry.app.slice(1)));
+      return { status: 'unknown', code: 'CLIENT_NONSTANDARD_LOCATION' };
+    } catch (other) {
+      if (other.code !== 'ENOENT') throw other;
+    }
+    try { await access('/Applications', constants.W_OK); }
+    catch (denied) {
+      if (denied.code === 'EACCES' || denied.code === 'EPERM') return { status: 'missing', manual: true };
+      throw denied;
+    }
+    return { status: 'missing' };
   }
   const info = async field => (await execute('/usr/bin/plutil',
     ['-extract', field, 'raw', '-o', '-', join(entry.app, 'Contents/Info.plist')], { timeout: 5000 })).stdout.trim();

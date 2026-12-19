@@ -82,6 +82,14 @@ export function supportsCodexResponses(model) {
   return supportsWire(model, 'responses');
 }
 
+export function preferredModel(models) {
+  for (const id of ['gpt-6.1-sol', 'gpt-5.6-sol', 'gpt-61-sol', 'claude-haiku-5.5', 'claude-sonnet-4.5']) {
+    const match = models.find(model => model.id === id);
+    if (match) return match;
+  }
+  return models.find(supportsCodexResponses) || models[0];
+}
+
 export function isAntigravityModelId(id) {
   return typeof id === 'string' && /^gemini-[a-z0-9][a-z0-9._-]{0,100}$/i.test(id);
 }

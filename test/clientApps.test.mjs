@@ -2,6 +2,16 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { notifyClientRestartRequired, restartClientApp } from '../clientApps.mjs';
 
+test('automatic launch never quits an app that began running after confirmation', async () => {
+  const calls = [];
+  const result = await restartClientApp('codex', {
+    platform: 'darwin', allowQuit: false, access: async () => {},
+    run: async (_, args) => { calls.push(args); return { stdout: 'true' }; },
+  });
+  assert.equal(result.reason, 'restart_confirmation_required');
+  assert.equal(calls.length, 1);
+});
+
 test('restartClientApp quits a running macOS client gracefully and relaunches by bundle ID', async () => {
   const calls = [];
   let running = true;

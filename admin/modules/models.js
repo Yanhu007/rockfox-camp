@@ -5,6 +5,7 @@ import {
   modelCategoryLabel,
   modelProtocolSummary,
   modelSupportedWires,
+  preferredModel,
   supportsClaudeMessages,
   supportsCodexResponses,
   wireForEndpoint,
@@ -22,20 +23,7 @@ import {
   ERROR_LABELS,
 } from './format.js';
 
-export function preferredModel(models) {
-  const preferredIds = [
-    'gpt-6.1-sol',
-    'gpt-5.6-sol',
-    'gpt-61-sol',
-    'claude-haiku-5.5',
-    'claude-sonnet-4.5',
-  ];
-  for (const id of preferredIds) {
-    const match = models.find(model => model.id === id);
-    if (match) return match;
-  }
-  return models.find(supportsCodexResponses) || models[0];
-}
+export { preferredModel };
 
 export function smokeFormParts({ provider, selectedModel, providerRows, account, accountValue, catalog, providerAccounts }) {
   const models = catalog.filter(item =>

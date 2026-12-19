@@ -61,12 +61,16 @@ export async function restartClientApp(clientId, options = {}) {
   try {
     const running = await isDarwinAppRunning(app.darwinBundleId, run);
     if (running) {
+      if (options.allowQuit === false) {
+        return { restarted: false, client: clientId, reason: 'restart_confirmation_required' };
+      }
       await run('osascript', [
         '-e', `tell application id "${app.darwinBundleId}" to quit`,
       ], { timeout: 5_000 });
       for (let attempt = 0; attempt < 20; attempt++) {
         await delay(250);
         if (!(await isDarwinAppRunning(app.darwinBundleId, run))) break;
+        if (attempt === 19) return { restarted: false, client: clientId, reason: 'quit_timeout' };
       }
     }
     await run('open', ['-b', app.darwinBundleId], { timeout: 10_000 });

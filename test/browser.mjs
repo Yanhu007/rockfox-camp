@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -32,7 +32,8 @@ const providers = {
   githubAccountList: async () => ({ host: 'github.com', defaultAccount: 'alice', activeAccount: 'alice',
     accounts: ['alice', 'bob'].map(login => ({ login, state: 'success', isDefault: login === 'alice' })) }),
   models: async () => examples.map(([wire, endpoint]) => ({
-    id: wire === 'responses' ? 'long-model-identifier-for-mobile-layout' : wire === 'chat' ? 'gemini-demo' : `fixture-${wire}`,
+    id: wire === 'responses' ? 'long-model-identifier-for-mobile-layout' : wire === 'chat' ? 'gemini-demo'
+      : wire === 'messages' ? 'claude-demo' : `fixture-${wire}`,
     supported_endpoints: [endpoint],
   })),
   send: async (_provider, endpoint) => {
@@ -95,6 +96,7 @@ async function check(browser, viewport) {
       launches.length = 0;
       const add = page.locator('.page-header [data-action="hub-catalog"]');
       const options = page.locator('.hub-option');
+      const firstSetup = !cliInstalled;
       if (!cliInstalled) {
         assert.equal(await page.locator('.client-quick-row').count(), 0);
         assert.equal(await page.locator('.client-api').evaluate(el => el.open), false);
@@ -102,23 +104,44 @@ async function check(browser, viewport) {
         await page.locator('#clientSearch').fill('AGY');
         await page.locator('.hub-option:only-child[data-client="antigravity-cli"]').waitFor();
         await page.locator('#clientSearch').press('Enter');
-        await page.locator('[data-action="hub-plan"]').waitFor();
+        const connect = page.getByRole('button', { name: '一键接入', exact: true });
+        await connect.waitFor();
+        assert.equal(await page.locator('[data-action="hub-add"]').count(), 0);
+        assert.equal(await page.locator('.hub-advanced').evaluate(el => el.open), false);
         await page.keyboard.press('Escape');
         assert.equal(await page.locator('#clientSearch').inputValue(), 'AGY');
         await options.first().click();
-        await page.locator('[data-action="hub-plan"]').click();
-        await page.locator('[data-action="hub-install"]').waitFor();
+        await connect.waitFor();
         assert.equal(cliInstalled, false);
-        await page.locator('[data-action="hub-install"]').click();
-        await page.locator('#antigravityModel').waitFor();
-        assert.equal(await page.locator('#antigravityTarget').inputValue(), 'unified');
-        await page.locator('#drawerClose').click();
+        assert.equal(await page.locator('.client-quick-row').count(), 0);
+        await connect.click();
+        await page.locator('.client-quick-row [data-client="antigravity-cli"]').first().waitFor();
+        assert.deepEqual(launches, [{ client: 'cli', account: null, model: undefined, restart: false }]);
         for (const id of ['codex', 'claude', 'vscode', 'antigravity-app']) {
           await add.click();
           await page.locator(`.hub-option[data-client="${id}"]`).click();
-          await page.locator('[data-action="hub-add"]').click();
+          if (id === 'vscode') {
+            const dir = join(root, 'home', 'Library', 'Application Support', 'Code', 'User');
+            await mkdir(dir, { recursive: true });
+            await writeFile(join(dir, 'chatLanguageModels.json'), JSON.stringify([
+              { vendor: 'customendpoint', models: [{ url: `${gateway.url}/v1/responses` }] },
+            ]));
+            await page.locator('[data-action="hub-verify"]').click();
+          } else {
+            await connect.waitFor();
+            assert.equal(await page.locator('#hubRoute').inputValue(), '0');
+            if (id === 'codex' || id === 'claude') {
+              await page.locator('.hub-advanced summary').click();
+              await page.locator('#hubLaunch').uncheck();
+              await page.getByText('仅保存配置', { exact: true }).waitFor();
+            }
+            await connect.click();
+          }
           await page.locator(`.client-quick-row [data-client="${id}"]`).first().waitFor();
         }
+        assert.deepEqual(launches.at(-1), { client: 'app', account: null, model: undefined, restart: false });
+        appRunning = false;
+        launches.length = 0;
       }
       const [refreshContrast] = await page.locator('[data-action="hub-refresh"]').evaluateAll(buttonContrasts);
       assert(refreshContrast >= 4.5, `Client refresh contrast: ${refreshContrast}`);
@@ -149,7 +172,6 @@ async function check(browser, viewport) {
       for (const [client, account] of [['app', 'bob'], ['cli', 'alice']]) {
         const row = page.locator('.client-quick-row').filter({ hasText: `Google Antigravity ${client === 'app' ? 'App' : 'CLI'}` });
         const configure = row.locator('[data-action="configure-client"]');
-        const fresh = await row.locator('.client-state').textContent() === '未配置';
         await row.getByRole('button', { name: '详情' }).click();
         await page.getByText('配置详情', { exact: true }).waitFor();
         assert((await page.locator('#drawerBody').textContent()).includes(`antigravity-${client}.json`));
@@ -160,7 +182,7 @@ async function check(browser, viewport) {
         await page.keyboard.press('Escape');
         await configure.click();
         const routing = page.locator('#antigravityTarget');
-        assert.equal(await routing.inputValue(), fresh || client === 'cli' ? 'unified' : `github-personal:${account}`);
+        assert.equal(await routing.inputValue(), client === 'cli' || firstSetup ? 'unified' : `github-personal:${account}`);
         await routing.selectOption('unified');
         const model = page.locator('#antigravityModel');
         await model.selectOption(`github-personal/${account}/gemini-demo`);
@@ -175,7 +197,7 @@ async function check(browser, viewport) {
           assert((await page.locator('#drawerBody pre').textContent()).includes(
             `--client ${client} --port ${new URL(gateway.url).port} --provider github-personal --account ${account} --model gemini-demo`));
         }
-        if (client === 'cli' && !fresh) await page.keyboard.press('Escape');
+        if (client === 'cli' && !await page.locator('#antigravitySave').count()) await page.keyboard.press('Escape');
         else await page.locator(client === 'cli' ? '#antigravitySave' : '#antigravityLaunch').click();
         await page.locator('#antigravityModel').waitFor({ state: 'detached' });
         await row.getByText('已配置', { exact: true }).waitFor();
@@ -219,8 +241,9 @@ async function check(browser, viewport) {
       assert.equal(await page.locator('.client-quick-row').count(), 4);
       await add.click();
       await page.locator('.hub-option[data-client="antigravity-cli"]').click();
-      assert.equal(await page.locator('#antigravityModel').inputValue(), 'github-personal/alice/gemini-demo');
-      await page.locator('[data-action="hub-add"]').click();
+      await page.locator('#hubModel').waitFor({ state: 'attached' });
+      assert.equal(await page.locator('#hubModel').inputValue(), 'github-personal/alice/gemini-demo');
+      await page.locator('[data-action="hub-connect"]').click();
       await page.locator('[data-action="client-details"][data-client="antigravity-cli"]').waitFor();
     }
     if (view !== 'models') continue;
