@@ -1476,14 +1476,28 @@ async function requestLoginFlow(session, method) {
     return;
   }
   const url = !broker && safeLoginVerificationUrl(flow.verificationUrl, providerState(provider)?.host);
-  if (!session.flow || session.flow.code !== flow.code || session.flow.verificationUrl !== flow.verificationUrl) {
+  if (flow.code && !flow.codeCopied && flow.codeCopyAttempted && !session.clientCopyAttempted) {
+    session.clientCopyAttempted = true;
+    void copyTextValue(flow.code).then(copied => {
+      if (copied && ownsLoginDrawer(session)) {
+        session.clientCopied = true;
+        const hint = root.querySelector('.device-code-hint');
+        if (hint) hint.textContent = '一次性代码已自动复制到剪贴板，在验证页直接粘贴即可';
+      }
+    });
+  }
+  const copied = flow.codeCopied === true || session.clientCopied === true;
+  if (!session.flow
+    || session.flow.code !== flow.code
+    || session.flow.verificationUrl !== flow.verificationUrl
+    || session.flow.codeCopied !== flow.codeCopied) {
     root.innerHTML = broker
       ? '<p role="status">正在等待 Windows Broker 授权，完成后将自动刷新账户。</p>'
       : `${account ? `<strong>请在验证页选择账户 ${esc(account)}</strong>` : ''}
-        ${flow.code ? `<span>在验证页输入一次性代码</span>
+        ${flow.code ? `<span class="device-code-hint">${copied ? '一次性代码已自动复制到剪贴板，在验证页直接粘贴即可' : '在验证页输入一次性代码'}</span>
           <code>${esc(flow.code)}</code>
           <span>${esc(url || '正在等待验证地址…')}</span>
-          <div><button class="button" data-action="copy-login-code">${icon('copy')}复制代码</button>
+          <div><button class="button" data-action="copy-login-code">${icon('copy')}${copied ? '重新复制代码' : '复制代码'}</button>
           ${url ? `<a class="button secondary" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${icon('external')}打开验证页</a>` : ''}</div>` : ''}
         <p role="status">${icon('clock')}${flow.code ? '等待授权，完成后将自动刷新账户。' : '正在获取一次性代码…'}</p>`;
   }
@@ -1491,7 +1505,7 @@ async function requestLoginFlow(session, method) {
     elements.drawerFooter.innerHTML = '<button class="button secondary" data-action="cancel-github-login">取消登录</button>';
   }
   session.flow = flow;
-  const pollMs = !broker && !flow.code ? 500 : 1500;
+  const pollMs = !broker && (!flow.code || (!flow.codeCopied && !flow.codeCopyAttempted)) ? 400 : 1500;
   session.timer = setTimeout(() => requestLoginFlow(session, 'GET'), pollMs);
 }
 
@@ -1515,8 +1529,14 @@ async function copyGithubLoginCode() {
 }
 
 function closeDrawer() {
-  clearTimeout(store.loginSession?.timer);
+  const activeLogin = store.loginSession;
+  clearTimeout(activeLogin?.timer);
   store.loginSession = null;
+  if (activeLogin && ['starting', 'waiting'].includes(activeLogin.flow?.status || 'starting')) {
+    void api(`/admin/api/providers/accounts/login?${new URLSearchParams({ provider: activeLogin.provider })}`, {
+      method: 'DELETE',
+    }).catch(() => {});
+  }
   elements.drawerLayer.hidden = true;
   elements.drawerBody.innerHTML = '';
   elements.drawerFooter.innerHTML = '';

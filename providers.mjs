@@ -56,6 +56,8 @@ export function createProviders(directory, options = {}) {
   const githubAccounts = legacyGithub || createProviderAccountManager(directory, {
     run: options.run,
     spawn: options.spawn,
+    launchBrowser: options.launchBrowser,
+    copyCode: options.copyCode,
     tokenProvider: options.githubTokenProvider,
     classify: options.classifyGithubAccount,
     fetch: options.classificationFetch,
@@ -80,6 +82,7 @@ export function createProviders(directory, options = {}) {
     onCatalogChange: options.onCatalogChange || null,
   });
   let m365LoginFlow;
+  let lastLegacyGithubLoginProvider = 'github-personal';
 
   const canonicalProvider = async (provider, account, signal) => {
     if (provider !== 'github') return provider;
@@ -354,14 +357,15 @@ export function createProviders(directory, options = {}) {
       const provider = legacyGithub || injectedTokens
         ? 'github'
         : await githubAccounts.legacyProvider(undefined, signal);
+      if (provider !== 'github') lastLegacyGithubLoginProvider = provider;
       return this.startProviderLogin(provider, signal);
     },
     githubLoginStatus() {
-      return injectedTokens || legacyGithub ? null : this.providerLoginStatus('github-personal');
+      return injectedTokens || legacyGithub ? null : this.providerLoginStatus(lastLegacyGithubLoginProvider);
     },
     cancelGithubLogin() {
       if (injectedTokens || legacyGithub) throw new ProxyError('GITHUB_ACCOUNT_MANAGER_UNAVAILABLE', 503);
-      return this.cancelProviderLogin('github-personal');
+      return this.cancelProviderLogin(lastLegacyGithubLoginProvider);
     },
     close() {
       catalogService.stop();

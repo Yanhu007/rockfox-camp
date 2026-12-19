@@ -624,3 +624,71 @@ test('provider account manager supports removing an account, clearing its catalo
   assert.deepEqual(after.accounts.map(a => a.login), ['alice']);
   assert.equal(after.defaultAccount, 'alice');
 });
+
+test('device login copies one-time code to clipboard BEFORE launching browser, isolates target accounts, and records updatedAccount', async t => {
+  const path = await directory(t);
+  const events = [];
+  const children = [];
+  const hosts = { 'msft.ghe.com': [{ login: 'yanhu' }] };
+  const manager = createProviderAccountManager(path, {
+    run: async (_cmd, args) => {
+      const hostname = args[args.indexOf('--hostname') + 1];
+      return githubStatus({ [hostname]: hosts[hostname] || [] });
+    },
+    spawn: () => {
+      const child = Object.assign(new EventEmitter(), {
+        stdout: new EventEmitter(),
+        stderr: new EventEmitter(),
+        stdin: Object.assign(new EventEmitter(), { write() {} }),
+        kill() {},
+      });
+      children.push(child);
+      return child;
+    },
+    copyCode: async code => {
+      events.push(`copy:${code}`);
+      await new Promise(resolve => setTimeout(resolve, 15));
+      events.push('copy:done');
+      return true;
+    },
+    launchBrowser: async url => {
+      events.push(`open:${url}`);
+      return true;
+    },
+  });
+  t.after(() => manager.close());
+
+  const flow = await manager.startLogin('msft-ghe', undefined, { account: 'yanhu' });
+  assert.equal(flow.mode, 'update');
+  assert.equal(flow.targetAccount, 'yanhu');
+
+  // Different target account on same provider must be rejected with 409 rather than reusing yanhu's flow.
+  await assert.rejects(
+    manager.startLogin('msft-ghe', undefined, { account: 'other_user' }),
+    { code: 'GITHUB_LOGIN_IN_PROGRESS' },
+  );
+  // Same target account reuses the active flow.
+  assert.equal((await manager.startLogin('msft-ghe', undefined, { account: 'yanhu' })).id, flow.id);
+
+  children[0].stderr.emit(
+    'data',
+    '! First copy your one-time code: 7788-AABB\nOpen this URL to continue in your web browser: https://msft.ghe.com/login/device\n',
+  );
+  await new Promise(resolve => setTimeout(resolve, 40));
+
+  const waiting = manager.loginStatus('msft-ghe');
+  assert.equal(waiting.code, '7788-AABB');
+  assert.equal(waiting.codeCopied, true);
+  assert.equal(waiting.browserOpened, true);
+  assert.deepEqual(events, [
+    'copy:7788-AABB',
+    'copy:done',
+    'open:https://msft.ghe.com/login/device',
+  ]);
+
+  children[0].emit('close', 0);
+  await new Promise(resolve => setTimeout(resolve, 25));
+  const done = manager.loginStatus('msft-ghe');
+  assert.equal(done.status, 'complete');
+  assert.equal(done.updatedAccount, 'yanhu');
+});

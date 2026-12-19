@@ -165,13 +165,18 @@ GitHub authentication: existing gh keychain login; injected tokens are ignored.`
     let lastCode = null;
     try {
       let flow = await providers.startProviderLogin(provider, AbortSignal.timeout(20_000));
+      let notifiedCopied = false;
       while (['starting', 'waiting'].includes(flow.status)) {
         if (flow.code && flow.code !== lastCode) {
           lastCode = flow.code;
+          notifiedCopied = flow.codeCopied === true;
           console.log(`Open ${flow.verificationUrl}`);
-          console.log(`One-time code: ${flow.code}`);
+          console.log(`One-time code: ${flow.code}${flow.codeCopied ? ' (copied to clipboard)' : ''}`);
+        } else if (flow.code && flow.codeCopied && !notifiedCopied) {
+          notifiedCopied = true;
+          console.log('One-time code copied to clipboard.');
         }
-        await new Promise(resolve => setTimeout(resolve, 1000));
+        await new Promise(resolve => setTimeout(resolve, 500));
         flow = providers.providerLoginStatus(provider);
       }
       if (flow.status !== 'complete') throw new ProxyError(flow.error || 'GITHUB_LOGIN_FAILED', 401);

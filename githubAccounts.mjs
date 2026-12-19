@@ -100,6 +100,50 @@ async function classifyResponse(response) {
   catch { throw new ProxyError('INVALID_GITHUB_CLASSIFICATION', 502); }
 }
 
+function copyToSystemClipboard(text) {
+  if (typeof text !== 'string' || !text) return Promise.resolve(false);
+  const candidates = process.platform === 'darwin'
+    ? [['pbcopy', []]]
+    : process.platform === 'win32'
+      ? [['clip.exe', []]]
+      : [['wl-copy', []], ['xclip', ['-selection', 'clipboard']], ['xsel', ['--clipboard', '--input']]];
+
+  const attempt = ([command, args]) => new Promise(resolve => {
+    let settled = false;
+    const finish = ok => {
+      if (settled) return;
+      settled = true;
+      resolve(ok);
+    };
+    const child = spawn(command, args, {
+      env: githubEnvironment(),
+      stdio: ['pipe', 'ignore', 'ignore'],
+      windowsHide: true,
+    });
+    const timer = setTimeout(() => {
+      child.kill('SIGTERM');
+      finish(false);
+    }, 3000);
+    child.once('error', () => {
+      clearTimeout(timer);
+      finish(false);
+    });
+    child.once('close', code => {
+      clearTimeout(timer);
+      finish(code === 0);
+    });
+    child.stdin?.on?.('error', () => {});
+    child.stdin?.end(text);
+  });
+
+  return (async () => {
+    for (const candidate of candidates) {
+      if (await attempt(candidate)) return true;
+    }
+    return false;
+  })();
+}
+
 function launchVerificationBrowser(url) {
   let command;
   let args;
@@ -139,6 +183,8 @@ export function createProviderAccountManager(directory, options = {}) {
   const spawnProcess = options.spawn || spawn;
   const launchBrowser = options.launchBrowser
     || (options.spawn ? async () => false : launchVerificationBrowser);
+  const copyCode = options.copyCode
+    || (options.spawn ? async () => false : copyToSystemClipboard);
   const tokenProvider = options.tokenProvider || githubToken;
   const classify = options.classify || null;
   const request = options.fetch || globalThis.fetch;
@@ -438,10 +484,13 @@ export function createProviderAccountManager(directory, options = {}) {
     targetAccount: flow.targetAccount || null,
     status: flow.status,
     code: flow.code,
+    codeCopied: flow.codeCopied === true,
+    codeCopyAttempted: flow.codeCopyAttempted === true,
     verificationUrl: flow.verificationUrl,
     startedAt: flow.startedAt,
     completedAt: flow.completedAt || null,
     addedAccounts: flow.addedAccounts || [],
+    updatedAccount: flow.updatedAccount || null,
     error: flow.error || null,
     browserOpened: flow.browserOpened === true,
     browserOpenAttempted: flow.browserOpenAttempted === true,
@@ -453,15 +502,12 @@ export function createProviderAccountManager(directory, options = {}) {
     const targetAccount = options?.account ? validateGithubAccount(options.account) : null;
     for (const flow of loginFlows.values()) {
       if (flow.host === provider.host && ['starting', 'waiting'].includes(flow.status)) {
-        if (flow.providerId === providerId && (!targetAccount || flow.targetAccount === targetAccount)) {
+        const sameTarget = (flow.targetAccount || null) === targetAccount;
+        if (flow.providerId === providerId && sameTarget) {
           return publicLoginFlow(flow);
         }
         throw new ProxyError('GITHUB_LOGIN_IN_PROGRESS', 409);
       }
-    }
-    const existing = loginFlows.get(providerId);
-    if (existing && ['starting', 'waiting'].includes(existing.status)) {
-      return publicLoginFlow(existing);
     }
     const before = new Set((await listHost(provider.host, signal, true)).accounts
       .map(account => account.login.toLowerCase()));
@@ -487,10 +533,13 @@ export function createProviderAccountManager(directory, options = {}) {
       targetAccount,
       status: 'starting',
       code: null,
+      codeCopied: false,
+      codeCopyAttempted: false,
       verificationUrl: `https://${provider.host}/login/device`,
       startedAt: new Date().toISOString(),
       completedAt: null,
       addedAccounts: [],
+      updatedAccount: null,
       error: null,
       browserOpened: false,
       browserOpenAttempted: false,
@@ -511,11 +560,30 @@ export function createProviderAccountManager(directory, options = {}) {
       }
       const verificationUrl = verificationUrlFromOutput(flow.output, provider.host);
       if (verificationUrl) flow.verificationUrl = verificationUrl;
+      if (flow.code && !flow.codeCopyAttempted) {
+        flow.codeCopyAttempted = true;
+        const codeToCopy = flow.code;
+        flow.copyPromise = Promise.resolve(copyCode(codeToCopy))
+          .then(copied => {
+            if (loginFlows.get(providerId) === flow) flow.codeCopied = copied === true;
+            return copied === true;
+          })
+          .catch(() => false);
+      }
       if (flow.code && flow.verificationUrl && !flow.browserOpenAttempted) {
         flow.browserOpenAttempted = true;
-        Promise.resolve(launchBrowser(flow.verificationUrl)).then(opened => {
-          if (loginFlows.get(providerId) === flow) flow.browserOpened = opened === true;
-        });
+        // Wait for clipboard copy before opening the browser so Cmd+V / Ctrl+V works immediately.
+        Promise.resolve(flow.copyPromise)
+          .then(() => {
+            if (loginFlows.get(providerId) !== flow || !['starting', 'waiting'].includes(flow.status)) {
+              return false;
+            }
+            return launchBrowser(flow.verificationUrl);
+          })
+          .then(opened => {
+            if (loginFlows.get(providerId) === flow) flow.browserOpened = opened === true;
+          })
+          .catch(() => {});
       }
       if (!flow.entered && /press enter to open/i.test(flow.output)) {
         flow.entered = true;
@@ -552,6 +620,14 @@ export function createProviderAccountManager(directory, options = {}) {
         const added = host.accounts.filter(account =>
           !before.has(account.login.toLowerCase()));
         flow.addedAccounts = added.map(account => account.login);
+        if (targetAccount) {
+          const matched = host.accounts.find(account =>
+            account.login.toLowerCase() === targetAccount.toLowerCase());
+          if (matched) {
+            flow.updatedAccount = matched.login;
+            if (provider.host === HOST) await setAssignment(providerId, matched.login);
+          }
+        }
         if (provider.host === HOST) {
           for (const account of added) await setAssignment(providerId, account.login);
         }
