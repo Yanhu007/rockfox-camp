@@ -16,6 +16,7 @@ run `npm test` and `npm run build`, then follow the configuration below.
 | 任务 | 仓库文档 |
 |---|---|
 | 设计和评审变更 | [架构、开发与管理后台 UX 规范](docs/engineering-handbook.md) |
+| 规划客户端接入与安装 | [客户端接入中心：我的客户端、添加目录与安装流程（设计方案）](docs/client-hub.md) |
 | 选择回归用例、判断验收范围 | [测试规范](docs/engineering-handbook.md#测试规范) |
 | 安装、配置、排障或回滚 | [macOS / Windows 部署手册](docs/deployment.md) · [Windows M365 专项实践](docs/windows-m365-best-practices.md) |
 | 检查候选版本、交付安装包 | [CI 与发布规范](docs/ci-and-release.md) |
