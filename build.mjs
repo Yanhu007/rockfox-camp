@@ -10,6 +10,9 @@ for (const name of await readdir(root)) {
 }
 await access(new URL('./broker-worker.mjs', root));
 await access(new URL('./admin/index.html', root));
+for (const name of ['rockfox', 'camp']) {
+  await access(new URL(`./admin/${name}.svg`, root));
+}
 for (const name of ['styles', 'console', 'accounts', 'models', 'clients', 'usage']) {
   await access(new URL(`./admin/${name}.css`, root));
 }

@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-10 -10 84 84" role="img" aria-labelledby="title">
+  <title id="title">Camp · 围炉</title>
+  <rect x="-10" y="-10" width="84" height="84" fill="#f3f0e8"/>
+  <path fill="#ff6b32" d="M4 17Q3 19 3 23V41Q3 45 4 47L18 43V21Z"/>
+  <path fill="#ff9356" d="M4 17Q5 15 9 13L28 3.5Q32 1.5 36 3.5L59 15Q62 16.5 59.5 19L53.5 25Q52 26.5 49 25L34 17.5Q32 16.5 30 17.5L19 23Q18 23.5 18 25Z"/>
+  <path fill="#e34c21" d="M4 47Q5 49 9 51L28 60.5Q32 62.5 36 60.5L59 49Q62 47.5 59.5 45L53.5 39Q52 37.5 49 39L34 46.5Q32 47.5 30 46.5L19 41Q18 40.5 18 39Z"/>
+  <path fill="#ff6b32" d="M31 22C34 27 25 30 25 35C25 44.5 43 44.5 43 34Q43 31 41 28Q41 30 38 31Q38 26 31 22Z"/>
+</svg>

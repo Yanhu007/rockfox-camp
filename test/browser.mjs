@@ -103,6 +103,19 @@ async function check(browser, viewport) {
     await page.goto(`${gateway.url}/admin#${view}`);
     await page.getByRole('heading', { level: 1, name: heading, exact: true }).waitFor();
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), view);
+    if (view === 'overview') {
+      const readMark = async selector => {
+        const logo = await page.locator(selector).evaluate(async img => {
+          await img.decode();
+          return { src: img.currentSrc, width: img.clientWidth, height: img.clientHeight };
+        });
+        assert(logo.width > 0 && logo.width === logo.height, selector);
+        return logo.src;
+      };
+      const product = await readMark(viewport.width > 900 ? '.brand img' : '.console-host img');
+      assert.equal(await page.locator('link[rel="icon"]').evaluate(link => link.href), product);
+      assert.notEqual(await readMark('.sidebar-foot img'), product);
+    }
     if (view === 'clients') {
       appRunning = false;
       launches.length = 0;

@@ -607,7 +607,7 @@ function renderCurrent() {
     button.classList.toggle('active', active);
     button.setAttribute('aria-current', active ? 'page' : 'false');
   });
-  document.title = `${VIEW_META[store.view].title} · Rockfox Gateway`;
+  document.title = `${VIEW_META[store.view].title} · Rockfox Camp`;
   const renderers = {
     overview: renderOverview,
     connections: renderConnections,
@@ -653,7 +653,7 @@ function renderOverview() {
         <button class="button small" data-action="copy-text" data-text="${esc(address)}">${icon('copy')}复制地址</button>
       </section>
       <section class="onboarding-card">
-        <h2>开始使用 Rockfox Gateway</h2>
+        <h2>开始使用 Rockfox Camp</h2>
         <p>本地网关已就绪。完成以下三步即可让 Codex、Claude Desktop 或 VS Code 通过本机路由访问模型。</p>
         <div class="onboarding-steps">
           <div class="onboarding-step"><strong>1. 添加供应商账户</strong><span>复用本机 gh 或原生 Broker 凭据，令牌不落盘。</span></div>

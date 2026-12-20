@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="#e34c21" role="img" aria-labelledby="title">
+  <title id="title">Rockfox</title>
+  <path fill="#ff9356" d="M8 26 4 6Q3 1 7 4L23 16H41L57 4Q61 1 60 6L56 26Z"/>
+  <path d="M8 26 23 16H41L56 26H50Q44 26 40 30L32 38 24 30Q20 26 14 26Z"/>
+  <path fill="#ff6b32" d="M23 16H41L32 38Z"/>
+  <path d="M8 32H14Q18 32 21 35L24 38C28 42 28 46 29 50C29.5 52 30.5 53 32 53
+           S34.5 52 35 50C36 46 36 42 40 38L43 35Q46 32 50 32H56L61 37
+           Q63 39 60 41.25L35 60Q32 62.25 29 60L4 41.25Q1 39 3 37Z"/>
+</svg>

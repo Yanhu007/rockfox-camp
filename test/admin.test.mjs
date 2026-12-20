@@ -169,9 +169,10 @@ test('admin console is same-origin, cookie-gated and never exposes the gateway k
   assert.equal(f.records.at(-1).source, undefined);
   assert.equal(f.records.at(-1).requestSource, 'client');
 
-  for (const path of ['/admin/app.js', '/admin/styles.css']) {
+  for (const path of ['/admin/app.js', '/admin/styles.css', '/admin/rockfox.svg', '/admin/camp.svg']) {
     const asset = await fetch(`${f.gateway.url}${path}`);
     assert.equal(asset.status, 200);
+    if (path.endsWith('.svg')) assert.match(asset.headers.get('content-type'), /^image\/svg\+xml\b/);
     assert(!((await asset.text()).includes(key)));
   }
   const hostileOrigin = await f.admin('/admin/api/smoke', {

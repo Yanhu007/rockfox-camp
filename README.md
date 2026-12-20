@@ -1,7 +1,12 @@
-# Rockfox MS LLM Gateway
+# Rockfox Camp
 
-A standalone local Node.js gateway for GitHub Copilot and Microsoft 365 Copilot.
-It exposes native OpenAI and Anthropic inference APIs for Codex, Claude Desktop,
+<img align="right" src="admin/camp.svg" width="88" height="88" alt="">
+
+Rockfox Camp is a personal AI workspace for connecting models, setting up and
+launching AI agents, and tracking usage.
+
+Its local Node.js gateway connects to GitHub Copilot and Microsoft 365 Copilot
+and exposes native OpenAI and Anthropic inference APIs for Codex, Claude Desktop,
 VS Code Copilot and [Google Antigravity](#google-antigravity-app-and-cli) (Gemini only).
 No desktop application's source, build system, profile
 storage, Git history or runtime installation is included or required.
@@ -15,6 +20,7 @@ run `npm test` and `npm run build`, then follow the configuration below.
 
 | 任务 | 仓库文档 |
 |---|---|
+| 下载品牌标志 | [Rockfox 与 Camp 原图、尺寸、浅色和深色版本](docs/brand/README.md) |
 | 设计和评审变更 | [架构、开发与管理后台 UX 规范](docs/engineering-handbook.md) |
 | 添加、安装与管理客户端 | [我的客户端与安装](docs/deployment.md#我的客户端与安装) · [接入中心设计与路线图](docs/client-hub.md) |
 | 选择回归用例、判断验收范围 | [测试规范](docs/engineering-handbook.md#测试规范) |

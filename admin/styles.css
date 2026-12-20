@@ -110,26 +110,19 @@ svg {
 .brand {
   display: flex;
   align-items: center;
-  gap: 11px;
+  gap: 10px;
   min-height: 45px;
   padding: 0 7px 18px;
 }
 
 .brand-mark {
-  position: relative;
-  display: grid;
-  width: 34px;
-  height: 34px;
-  place-items: center;
-  padding: 0;
-  overflow: hidden;
-  background: var(--accent);
-  border-radius: 10px;
-  box-shadow: none;
-  color: white;
-  font-size: 14px;
-  font-weight: 760;
-  letter-spacing: -0.03em;
+  flex-shrink: 0;
+}
+
+.console-host {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
 }
 
 .brand strong,
@@ -138,19 +131,18 @@ svg {
   line-height: 1.15;
 }
 
-.brand strong {
-  font-size: 15px;
+.brand strong,
+.console-host {
+  font-size: 17px;
   font-weight: 720;
-  letter-spacing: 0.015em;
+  letter-spacing: -0.025em;
 }
 
 .brand small {
-  margin-top: 4px;
+  margin-top: 2px;
   color: var(--sidebar-muted);
   font-size: 12px;
   font-weight: 560;
-  letter-spacing: 0.055em;
-  text-transform: uppercase;
 }
 
 .environment-tag {
@@ -322,20 +314,7 @@ svg {
   padding: 4px 5px 0;
 }
 
-.avatar {
-  display: grid;
-  width: 30px;
-  height: 30px;
-  place-items: center;
-  color: #dff8ef;
-  background: #24413d;
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  border-radius: 8px;
-  font-size: 12px;
-  font-weight: 750;
-}
-
-.sidebar-foot > div:nth-child(2) {
+.sidebar-foot > div {
   min-width: 0;
   flex: 1;
 }
@@ -353,7 +332,7 @@ svg {
 
 .sidebar-foot small {
   margin-top: 1px;
-  color: #617a75;
+  color: var(--sidebar-muted);
   font-size: 12px;
 }
 
@@ -3379,28 +3358,6 @@ button[disabled] {
 .sidebar {
   background: #171a17;
   border-right-color: #343933;
-}
-
-.brand-mark {
-  width: 36px;
-  height: 36px;
-  color: #20110d;
-  background: var(--accent-bright);
-  border-radius: 4px;
-  font-family: "Avenir Next", sans-serif;
-  font-size: 15px;
-  font-weight: 800;
-}
-
-.brand-mark::before {
-  position: absolute;
-  top: 0;
-  right: 0;
-  width: 8px;
-  height: 8px;
-  content: "";
-  background: #171a17;
-  clip-path: polygon(100% 0, 100% 100%, 0 0);
 }
 
 .environment-tag {
