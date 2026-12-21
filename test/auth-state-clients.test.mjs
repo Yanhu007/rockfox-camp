@@ -60,11 +60,12 @@ test('Windows PowerShell worker reuses a private process and clears request vari
     const workers = channel('child_process');
     const events = new Set();
     const observe = ({ process: child }) => child.once('spawn', () => {
-      if (!child.spawnargs.includes('-EncodedCommand')) return;
+      if (!child.spawnfile.toLowerCase().endsWith('powershell.exe')) return;
       events.add('spawned');
       child.stdout.once('data', chunk => {
         events.add('output');
         if (String(chunk).startsWith('\uFEFF')) events.add('bom');
+        if (String(chunk).includes('__ROCKFOX_READY__')) events.add('ready');
         if (String(chunk).includes('__ROCKFOX_RES_')) events.add('response');
       });
     });
@@ -81,6 +82,8 @@ test('Windows PowerShell worker reuses a private process and clears request vari
       assert.equal(first.text, vars.CAMP_TEST_TEXT);
       await assert.rejects(runPowerShell(`throw 'fixture-failure'`, { vars }), /fixture-failure/);
       assert.equal(await runPowerShell(`if ($env:CAMP_TEST_TEXT) { throw 'retained' }; $PID`), String(first.pid));
+      await assert.rejects(runPowerShell('Start-Sleep -Seconds 5', { timeout: 200 }), /command timed out/);
+      assert.equal(await runPowerShell(`Test-Path -LiteralPath $env:CAMP_TEST_STAGE`, { vars }), 'True');
     } catch (error) {
       const phase = await readFile(stage, 'utf8').catch(cause => {
         if (cause.code !== 'ENOENT') throw cause;

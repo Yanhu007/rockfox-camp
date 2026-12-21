@@ -37,6 +37,7 @@
 - [x] **M1.6b** [受控版本切换](cli.md#切换已托管的服务版本)按实例确认、私有备份、验证后激活。[隔离演练](../test/verify-cli-package.mjs)覆盖忙时拒绝、模拟第二版本、激活失败自动恢复、失效确认与手动回退。[候选测试](../test/camp-server.test.mjs)验证同步预演不改客户端、未激活时不可推理。
 - [x] **M1.6c** [候选隔离](../test/camp-server.test.mjs)验证无账户、两页模型、陈旧目录拒绝、损坏列表及中断任务保留。正式激活前，普通 HTTP 和[保留原授权的 HTTPS 入口](../test/antigravity.test.mjs)均不可用，只有内部自检可读，未触发上游推理。
 - [x] **M1.6d** [单账户预检](../test/providerAccounts.test.mjs)用 Windows 账户发现逻辑和模拟上游验证：仅 GitHub 可激活，未配置 M365 不报缺失；旧绑定消失或目录失败则拒绝。预检不落盘分类或目录，分页复用临时快照，激活后恢复正常刷新。
+- [x] **M1.6e** [Windows Worker](../windows.mjs)改用显式 UTF-8 管道，收到就绪帧后才发送首条请求。x64 已核对私有 ACL、Unicode、失败后进程复用和超时重建。旧包的 ARM64 实装问题单列 M4.5b.2。
 - [x] **M1.6** [启动项迁移](deployment.md#迁移已有登录启动项)识别 Windows 旧任务和 macOS LaunchAgent，绑定用户、状态目录、原端口和启动定义，确认后才备份、验证和切换。[平台适配测试](../test/startup.test.mjs)与[包内迁移演练](../test/verify-cli-package.mjs)覆盖忙时拒绝、旧定义变化、失败恢复和原开关保留。使用隔离任务/临时文件，未替用户迁移真实登录项。
 
 ## M2 · Rockfox Camp CLI

@@ -4,11 +4,15 @@ import { win32 } from 'node:path';
 
 const WORKER_MAX_AGE_MS = 24 * 60 * 60_000;
 const WORKER_MAX_CALLS = 500;
+const WORKER_READY = '__ROCKFOX_READY__';
 const WORKER_LOOP = `
 $ErrorActionPreference = 'Stop'
-[Console]::InputEncoding = [Text.Encoding]::UTF8
-[Console]::OutputEncoding = [Text.Encoding]::UTF8
-while ($null -ne ($line = [Console]::In.ReadLine())) {
+$utf8 = [Text.UTF8Encoding]::new($false)
+$reader = [IO.StreamReader]::new([Console]::OpenStandardInput(), $utf8)
+$writer = [IO.StreamWriter]::new([Console]::OpenStandardOutput(), $utf8)
+$writer.AutoFlush = $true
+$writer.WriteLine('${WORKER_READY}')
+while ($null -ne ($line = $reader.ReadLine())) {
   if (!$line) { continue }
   $req = $line | ConvertFrom-Json
   $id = $req.id
@@ -24,17 +28,17 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
     $sb = [scriptblock]::Create($code)
     $out = (& $sb | Out-String).Trim()
     $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($out))
-    [Console]::Out.WriteLine("__ROCKFOX_RES_$($id)__ ok $b64")
+    $response = "__ROCKFOX_RES_$($id)__ ok $b64"
   } catch {
     $msg = ($_.Exception.Message | Out-String).Trim()
     $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($msg))
-    [Console]::Out.WriteLine("__ROCKFOX_RES_$($id)__ err $b64")
+    $response = "__ROCKFOX_RES_$($id)__ err $b64"
   } finally {
     foreach ($k in $saved.Keys) {
       [Environment]::SetEnvironmentVariable($k, $saved[$k], 'Process')
     }
-    [Console]::Out.Flush()
   }
+  $writer.WriteLine($response)
 }
 `.trim();
 
@@ -75,13 +79,12 @@ function ensureWorker() {
     workerExitHooked = true;
     process.once('exit', () => destroyWorker(worker));
   }
-  const encoded = Buffer.from(WORKER_LOOP, 'utf16le').toString('base64');
-  const child = spawn(powershellCommand(), ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], {
+  const child = spawn(powershellCommand(), ['-NoProfile', '-NonInteractive', '-Command', WORKER_LOOP], {
     windowsHide: true,
     stdio: ['pipe', 'pipe', 'ignore'],
     env: cleanEnv(),
   });
-  const instance = { child, buffer: '', pending: null, createdAt: Date.now(), calls: 0 };
+  const instance = { child, buffer: '', ready: false, pending: null, createdAt: Date.now(), calls: 0 };
   child.stdout.setEncoding('utf8');
   child.stdout.on('data', chunk => {
     instance.buffer += chunk;
@@ -89,6 +92,13 @@ function ensureWorker() {
     while ((idx = instance.buffer.indexOf('\n')) >= 0) {
       const line = instance.buffer.slice(0, idx).replace(/\r$/, '');
       instance.buffer = instance.buffer.slice(idx + 1);
+      if (!instance.ready) {
+        if (line === WORKER_READY) {
+          instance.ready = true;
+          instance.pending?.send();
+        }
+        continue;
+      }
       if (!instance.pending) continue;
       const prefix = `__ROCKFOX_RES_${instance.pending.id}__ `;
       if (!line.startsWith(prefix)) continue;
@@ -113,6 +123,7 @@ function ensureWorker() {
     destroyWorker(instance);
   };
   child.on('error', failAll);
+  child.stdin.on('error', failAll);
   child.on('exit', () => failAll(new Error('PowerShell worker exited')));
   worker = instance;
   setWorkerRef(false);
@@ -128,25 +139,20 @@ function runOnWorker(script, vars, timeout) {
       if (inst.pending?.id === id) {
         inst.pending = null;
         destroyWorker(inst);
-        reject(new Error(`PowerShell command timed out after ${timeout}ms`));
+        reject(new Error(`PowerShell ${inst.ready ? 'command' : 'worker startup'} timed out after ${timeout}ms`));
       }
     }, timeout);
     timer.unref?.();
     inst.calls++;
-    inst.pending = { id, resolve, reject, timer };
     const payload = JSON.stringify({
       id,
       b64: Buffer.from(script, 'utf8').toString('base64'),
       ...(vars ? { vars } : {}),
     });
-    inst.child.stdin.write(`${payload}\n`, error => {
-      if (error && inst.pending?.id === id) {
-        inst.pending = null;
-        clearTimeout(timer);
-        destroyWorker(inst);
-        reject(error);
-      }
-    });
+    // Do not send the first request until the worker owns both redirected streams.
+    const send = () => inst.child.stdin.write(`${payload}\n`);
+    inst.pending = { id, resolve, reject, timer, send };
+    if (inst.ready) send();
   })).finally(() => {
     if (worker && !worker.pending) {
       setWorkerRef(false);
