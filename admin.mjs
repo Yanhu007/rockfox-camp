@@ -1,0 +1,2232 @@
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { access, readFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  configureClaude,
+  configureClaudePath,
+  configureCodex,
+  configureVSCode,
+  fileContentHash,
+  inspectVSCodeTargetGroup,
+  managedCodexCatalogPath,
+  parseGatewayTarget,
+  supportsVSCodeModel,
+  vscodeSetupModels,
+  vscodeModelsPath,
+  listClientBackups,
+  planClientConfiguration,
+  previewClientRestore,
+  restoreClientBackup,
+} from './clients.mjs';
+import { restartClientApp } from './clientApps.mjs';
+import { openCodexCliSession } from './clientRegistry.mjs';
+import { lifecycleIssue } from './admin/modules/lifecycle.js';
+import { createAntigravityClients } from './antigravityClients.mjs';
+import { createClientManager } from './clientManager.mjs';
+import { clientKey } from './clientIdentity.mjs';
+import { createAccountUsage } from './accountUsage.mjs';
+import { ProxyError } from './state.mjs';
+import { WINDOWS_LOGIN_TASK, windowsLoginTask } from './windows.mjs';
+import { summarizeInferenceUsage } from './usage.mjs';
+import {
+  clearUsageHistory,
+  syncAndReadUsageHistory,
+  updateUsageHistorySettings,
+} from './usageHistory.mjs';
+import { analyzeRuntimeHealth, clientHealth } from './healthAnalysis.mjs';
+import { catalogPageError } from './clientSync.mjs';
+import { validateGithubAccount } from './githubAccounts.mjs';
+import {
+  GATEWAY_WIRES,
+  preferredModel,
+  smokeRequestSpec,
+  supportsAntigravity,
+  supportsClaudeMessages,
+  supportsCodexResponses,
+  supportsWire,
+  validateSmokePayload,
+  wireForEndpoint,
+} from './capabilities.mjs';
+import {
+  isProviderId,
+  providerDefinition,
+  validateProviderAccount,
+} from './providerRegistry.mjs';
+
+const SESSION_COOKIE = 'rockfox_admin';
+const SESSION_TTL = 8 * 60 * 60_000;
+const MAX_ADMIN_BODY = 64 * 1024;
+const MAX_RECENT_RECORDS = 750;
+const MAX_USAGE_RECORDS = 10_000;
+const STATIC_ASSETS = new Map([
+  ['/admin', ['./admin/index.html', 'text/html; charset=utf-8']],
+  ['/admin/', ['./admin/index.html', 'text/html; charset=utf-8']],
+  ...['rockfox', 'camp'].map(name =>
+    [`/admin/${name}.svg`, [`./admin/${name}.svg`, 'image/svg+xml; charset=utf-8']]),
+  ['/admin/app.js', ['./admin/app.js', 'text/javascript; charset=utf-8']],
+  ['/admin/shared/capabilities.mjs', ['./capabilities.mjs', 'text/javascript; charset=utf-8']],
+  ...['format', 'models', 'accounts', 'usage', 'diagnostics', 'clients', 'clientHub', 'lifecycle'].map(name =>
+    [`/admin/modules/${name}.js`, [`./admin/modules/${name}.js`, 'text/javascript; charset=utf-8']]),
+  ['/admin/styles.css', ['./admin/styles.css', 'text/css; charset=utf-8']],
+  ...['console', 'accounts', 'models', 'clients', 'usage'].map(name =>
+    [`/admin/${name}.css`, [`./admin/${name}.css`, 'text/css; charset=utf-8']]),
+]);
+
+function safeTokenEqual(actual, expected) {
+  if (typeof actual !== 'string' || typeof expected !== 'string') return false;
+  const left = Buffer.from(actual);
+  const right = Buffer.from(expected);
+  return left.length === right.length && timingSafeEqual(left, right);
+}
+
+function cookies(header) {
+  const result = new Map();
+  for (const part of String(header || '').split(';')) {
+    const separator = part.indexOf('=');
+    if (separator > 0) result.set(part.slice(0, separator).trim(), part.slice(separator + 1).trim());
+  }
+  return result;
+}
+
+function requestOrigin(authority) {
+  return `http://${authority}`;
+}
+
+function securityHeaders(contentType) {
+  return {
+    'Content-Type': contentType,
+    'Cache-Control': 'no-store',
+    'Content-Security-Policy': "default-src 'self'; base-uri 'none'; connect-src 'self'; "
+      + "font-src 'self'; frame-ancestors 'none'; form-action 'self'; img-src 'self' data:; "
+      + "object-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'",
+    'Permissions-Policy': 'camera=(), geolocation=(), microphone=()',
+    'Referrer-Policy': 'no-referrer',
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY',
+  };
+}
+
+function send(res, status, contentType, body, extra = {}) {
+  if (res.destroyed || res.writableEnded) return;
+  res.writeHead(status, { ...securityHeaders(contentType), ...extra });
+  res.end(body);
+}
+
+function reply(res, status, value, extra = {}) {
+  send(res, status, 'application/json; charset=utf-8', JSON.stringify(value), extra);
+}
+
+function failure(res, status, code, message, extra = {}) {
+  reply(res, status, {
+    type: 'error',
+    error: {
+      type: 'admin_error',
+      code,
+      message: message || code,
+      ...(extra.requestId ? { requestId: extra.requestId } : {}),
+      ...(extra.phase ? { phase: extra.phase } : {}),
+    },
+  });
+}
+
+function classifyStatusCode(code, status) {
+  const normalized = String(code || '');
+  if (['GATEWAY_BUSY', 'CONCURRENCY_LIMIT_EXCEEDED'].includes(normalized)) return 'local_limit';
+  if (status === 429 || /HTTP_429|RATE_LIMIT/i.test(normalized)) return 'rate_limited';
+  if (status === 401 || /HTTP_401|LOGIN_REQUIRED|ACCOUNT_UNAVAILABLE|TOKEN_.*401/i.test(normalized)) {
+    return 'auth_failed';
+  }
+  if (status === 403 || /HTTP_403|NOT_AUTHORIZED|FEATURE_NOT_AUTHORIZED/i.test(normalized)) {
+    return 'policy_blocked';
+  }
+  return 'upstream_error';
+}
+
+function throwAdmin(code, status = 400) {
+  throw new ProxyError(code, status);
+}
+
+async function requestJson(req) {
+  const declared = Number(req.headers['content-length']);
+  if (declared > MAX_ADMIN_BODY) throwAdmin('ADMIN_REQUEST_TOO_LARGE', 413);
+  const chunks = [];
+  let bytes = 0;
+  for await (const chunk of req) {
+    bytes += chunk.length;
+    if (bytes > MAX_ADMIN_BODY) throwAdmin('ADMIN_REQUEST_TOO_LARGE', 413);
+    chunks.push(chunk);
+  }
+  try {
+    const value = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error();
+    return value;
+  } catch {
+    throwAdmin('INVALID_ADMIN_JSON');
+  }
+}
+
+function percentile(values, fraction) {
+  if (!values.length) return null;
+  const sorted = [...values].sort((left, right) => left - right);
+  return sorted[Math.min(sorted.length - 1, Math.ceil(sorted.length * fraction) - 1)];
+}
+
+function metricSummary(records, active, maximumConcurrent) {
+  const boundary = Date.now();
+  const recentRecords = records.filter(record =>
+    Number.isFinite(Date.parse(record.timestamp)) && Date.parse(record.timestamp) >= boundary - 60 * 60_000);
+  const allInference = recentRecords.filter(record =>
+    ['chat', 'messages', 'responses'].includes(record.action));
+  const inference = allInference.filter(record => record.requestSource === 'client');
+  const checks = allInference.filter(record => record.requestSource === 'admin');
+  const successful = inference.filter(record => record.outcome === 'success').length;
+  const successfulChecks = checks.filter(record => record.outcome === 'success').length;
+  const durations = inference.filter(record => record.outcome === 'success')
+    .map(record => record.durationMs).filter(Number.isFinite);
+  const errorCounts = {};
+  for (const record of inference) {
+    if (record.code) errorCounts[record.code] = (errorCounts[record.code] || 0) + 1;
+  }
+  const bucketSize = 5 * 60_000;
+  const timeline = Array.from({ length: 12 }, (_, index) => {
+    const start = boundary - (11 - index) * bucketSize;
+    const rows = inference.filter(record => {
+      const timestamp = Date.parse(record.timestamp);
+      return Number.isFinite(timestamp) && timestamp >= start - bucketSize && timestamp < start + 1;
+    });
+    return {
+      label: new Date(start).toISOString(),
+      total: rows.length,
+      successes: rows.filter(record => record.outcome === 'success').length,
+      failures: rows.filter(record => record.outcome !== 'success').length,
+    };
+  });
+  return {
+    active,
+    maximumConcurrent,
+    totalRequests: inference.length,
+    successfulRequests: successful,
+    failedRequests: inference.length - successful,
+    checkCount: checks.length,
+    successfulChecks,
+    failedChecks: checks.length - successfulChecks,
+    successRate: inference.length >= 3
+      ? Math.round(successful / inference.length * 1000) / 10
+      : null,
+    averageLatencyMs: durations.length
+      ? Math.round(durations.reduce((total, duration) => total + duration, 0) / durations.length)
+      : null,
+    p95LatencyMs: percentile(durations, 0.95),
+    latencySamples: durations.length,
+    outcomeCounts: inference.reduce((result, record) => {
+      result[record.outcome] = (result[record.outcome] || 0) + 1;
+      return result;
+    }, {}),
+    providerCounts: inference.reduce((result, record) => {
+      if (record.provider) result[record.provider] = (result[record.provider] || 0) + 1;
+      return result;
+    }, {}),
+    topErrors: Object.entries(errorCounts)
+      .sort((left, right) => right[1] - left[1])
+      .slice(0, 5)
+      .map(([code, count]) => ({ code, count })),
+    timeline,
+  };
+}
+
+function displayPath(path, home) {
+  if (!path || !home) return path;
+  if (path === home) return '~';
+  const separator = path.includes('\\') && !path.includes('/') ? '\\' : '/';
+  const prefix = home.endsWith(separator) ? home : `${home}${separator}`;
+  return path.startsWith(prefix) ? `~${separator}${path.slice(prefix.length)}` : path;
+}
+
+function inspectClientEndpoint(value, url, client) {
+  if (typeof value !== 'string') return null;
+  try {
+    const parsed = new URL(value);
+    if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) return null;
+    const path = parsed.pathname.replace(/\/$/, '');
+    const route = path.replace(/^\/(?:github|m365|providers\/[\w-]+)(?:\/accounts\/[\w.@-]+)?(?=\/|$)/, '');
+    const valid = client === 'codex' ? route === '/v1'
+      : client === 'claude' ? route === '/claude' || !path
+        : /^(?:\/claude)?\/v1\/(?:responses|messages|chat\/completions)$/.test(route);
+    if (!valid) return null;
+    const endpoint = `${parsed.origin}${path}`;
+    const provider = providerFromEndpoint(endpoint) || 'unified';
+    const providerAccount = accountFromEndpoint(endpoint);
+    if (provider === 'github' && !providerAccount) {
+      return { status: 'not_configured', otherProvider: true };
+    }
+    return {
+      status: parsed.origin === new URL(url).origin ? 'configured' : 'different_url',
+      endpoint,
+      provider,
+      providerAccount,
+      githubAccount: githubAccountFromEndpoint(endpoint),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function accountFromEndpoint(value) {
+  try {
+    const path = new URL(value).pathname;
+    const scoped = /\/providers\/[^/]+\/accounts\/([^/]+)(?:\/|$)/.exec(path);
+    const legacy = /\/github\/accounts\/([^/]+)(?:\/|$)/.exec(path);
+    const match = scoped || legacy;
+    return match ? decodeURIComponent(match[1]) : null;
+  } catch {
+    return null;
+  }
+}
+
+function providerFromEndpoint(value) {
+  try {
+    const path = new URL(value).pathname;
+    const scoped = /^\/providers\/([^/]+)/.exec(path);
+    if (scoped) return decodeURIComponent(scoped[1]);
+    const legacy = /^\/(github|m365)(?:\/|$)/.exec(path);
+    return legacy?.[1] || null;
+  } catch {
+    return null;
+  }
+}
+
+function githubAccountFromEndpoint(value) {
+  return providerFromEndpoint(value) === 'm365' ? null : accountFromEndpoint(value);
+}
+
+async function optionalFile(path) {
+  try {
+    return { status: 'present', content: await readFile(path, 'utf8') };
+  } catch (error) {
+    if (error.code === 'ENOENT') return { status: 'missing' };
+    return { status: 'error', code: `FILE_${error.code || 'UNREADABLE'}` };
+  }
+}
+
+async function pathPresent(path) {
+  try {
+    await access(path);
+    return true;
+  } catch (error) {
+    if (error.code === 'ENOENT') return false;
+    throw error;
+  }
+}
+
+function parseCodex(text, url, key) {
+  const [top, ...sections] = `\n${text}`.split(/\r?\n(?=[ \t]*\[)/);
+  const selected = /^[ \t]*model_provider\s*=\s*["']([^"'\r\n]+)["']/m.exec(top)?.[1];
+  const local = sections.filter(section => /^\s*\[model_providers\.copilot_local_[\w-]+\]/.test(section));
+  const active = local.find(section => section.trimStart().startsWith(`[model_providers.${selected}]`));
+  if (!active) return { status: local.length ? 'inactive' : 'not_configured', otherProvider: Boolean(selected) };
+  const base = /^[ \t]*base_url\s*=\s*["']([^"'\r\n]+)["']/m.exec(active)?.[1];
+  const info = inspectClientEndpoint(base, url, 'codex');
+  if (!info) return { error: 'INVALID_CODEX_ENDPOINT' };
+  if (info.status === 'not_configured') return info;
+  const credential = /^[ \t]*http_headers\s*=\s*\{\s*Authorization\s*=\s*"Bearer ([^"\r\n]+)"\s*\}[ \t]*(?:#.*)?$/m.exec(active)?.[1];
+  const attributed = credential === clientKey(key, 'codex');
+  const valid = (attributed || credential === key)
+    && /^[ \t]*wire_api[ \t]*=[ \t]*(?:"responses"|'responses')[ \t]*(?:#.*)?$/m.test(active)
+    && /^[ \t]*requires_openai_auth[ \t]*=[ \t]*false[ \t]*(?:#.*)?$/m.test(active)
+    && /^[ \t]*supports_websockets[ \t]*=[ \t]*false[ \t]*(?:#.*)?$/m.test(active);
+  return { ...info, selected, attributed, valid,
+    catalog: /^[ \t]*model_catalog_json\s*=\s*["']([^"'\r\n]+)["']/m.exec(top)?.[1]?.replaceAll('\\\\', '\\') || null,
+    model: /^[ \t]*model\s*=\s*["']([^"'\r\n]+)["']/m.exec(top)?.[1] || null };
+}
+
+function parseClaude(text) {
+  try {
+    const metadata = JSON.parse(text);
+    if (!Array.isArray(metadata.entries) || typeof metadata.appliedId !== 'string') {
+      return { configured: false, error: 'INVALID_CLAUDE_CONFIG_LIBRARY' };
+    }
+    const localEntries = metadata.entries.filter(entry =>
+      typeof entry?.name === 'string' && entry.name.startsWith('Local Copilot ('));
+    const active = localEntries.find(entry => entry.id === metadata.appliedId);
+    if (!active) return { status: localEntries.length ? 'inactive' : 'not_configured', otherProvider: Boolean(metadata.appliedId) };
+    if (!/^[A-Za-z0-9-]{1,100}$/.test(active.id)) return { error: 'INVALID_CLAUDE_CONFIG_LIBRARY' };
+    return { profile: active.name, activeId: active.id };
+  } catch {
+    return { configured: false, error: 'INVALID_CLAUDE_CONFIG_LIBRARY' };
+  }
+
+}
+
+function parseVSCode(text, url) {
+  try {
+    const groups = JSON.parse(text);
+    if (!Array.isArray(groups)) return { error: 'INVALID_VSCODE_CONFIG' };
+    let other;
+    const bindings = [];
+    for (const group of groups) {
+      if (group?.vendor !== 'customendpoint' || !Array.isArray(group.models)) continue;
+      for (const model of group.models) {
+        const info = inspectClientEndpoint(model?.url, url, 'vscode');
+        if (!info || info.status === 'not_configured') continue;
+        if (info.status === 'configured') {
+          const target = parseGatewayTarget(info.endpoint, url);
+          const wire = target && wireForEndpoint(target.endpoint);
+          if (!wire || typeof model.id !== 'string' || !model.id.trim()) continue;
+          const apiType = model.apiType ?? group.apiType;
+          if (apiType && apiType !== wire && !(wire === 'chat' && apiType === 'chat-completions')) continue;
+          bindings.push({ ...info, id: model.id, target });
+          continue;
+        }
+        if (['127.0.0.1', 'localhost', '[::1]'].includes(new URL(info.endpoint).hostname)) other ||= info;
+      }
+    }
+    return bindings.length ? { ...bindings[0], bindings } : other || { status: 'not_configured' };
+  } catch {
+    return { error: 'INVALID_VSCODE_CONFIG' };
+  }
+}
+
+function parseM365Account(file) {
+  if (file.status === 'missing') return { configured: false, error: null };
+  if (file.status === 'error') return { configured: false, error: file.code };
+  try {
+    const account = JSON.parse(file.content);
+    if (typeof account?.nativeAccountId !== 'string' || !account.nativeAccountId
+      || typeof account?.homeAccountId !== 'string' || !account.homeAccountId) {
+      return { configured: false, error: 'INVALID_M365_ACCOUNT' };
+    }
+    return { configured: true, error: null };
+  } catch {
+    return { configured: false, error: 'INVALID_M365_ACCOUNT' };
+  }
+}
+
+async function inspectClients({ directory, home, platform, env, url, m365Supported, key }) {
+  const codexPath = join(home, '.codex', 'config.toml');
+  const claudePath = join(configureClaudePath(home, platform, env), '_meta.json');
+  const vscodePath = vscodeModelsPath(home, platform, env);
+  const servicePath = join(home, 'Library', 'LaunchAgents', 'com.kosmos.copilot-llm-proxy.plist');
+  const [codexFile, claudeFile, vscodeFile, m365AccountFile, service] = await Promise.all([
+    optionalFile(codexPath),
+    optionalFile(claudePath),
+    optionalFile(vscodePath),
+    directory && m365Supported
+      ? optionalFile(join(directory, 'm365-account.json'))
+      : Promise.resolve({ status: 'missing' }),
+    platform === 'darwin' ? pathPresent(servicePath) : Promise.resolve(false),
+  ]);
+  const inspect = (file, parse) => file.status === 'present'
+    ? parse(file.content, url)
+    : { status: 'not_configured', error: file.code };
+  const codex = inspect(codexFile, text => parseCodex(text, url, key));
+  const claude = inspect(claudeFile, parseClaude);
+  const vscode = inspect(vscodeFile, parseVSCode);
+  if (claude.activeId) {
+    const profile = await optionalFile(join(claudePath, '..', `${claude.activeId}.json`));
+    if (profile.status === 'present') {
+      try {
+        const parsed = JSON.parse(profile.content);
+        claude.attributed = parsed.inferenceGatewayApiKey === clientKey(key, 'claude');
+        claude.valid = (claude.attributed || parsed.inferenceGatewayApiKey === key)
+          && parsed.inferenceProvider === 'gateway' && parsed.inferenceGatewayAuthScheme === 'bearer'
+          && parsed.modelDiscoveryEnabled === true;
+        Object.assign(claude, inspectClientEndpoint(parsed.inferenceGatewayBaseUrl, url, 'claude')
+          || { error: 'INVALID_CLAUDE_PROFILE' });
+      } catch {
+        claude.error = 'INVALID_CLAUDE_PROFILE';
+      }
+    } else if (profile.status === 'error') {
+      claude.error = profile.code;
+    } else {
+      claude.error = 'CLAUDE_PROFILE_MISSING';
+    }
+  }
+  const summary = info => ({
+    status: info.error ? 'error' : info.status,
+    attributed: info.attributed,
+    configurationIssue: info.valid === false ? 'CLIENT_CONFIGURATION_INVALID' : null,
+    conflict: Boolean(info.otherProvider || info.status === 'different_url'),
+    provider: info.provider || null,
+    githubAccount: info.githubAccount || null,
+    providerAccount: info.providerAccount || null,
+    endpoint: info.endpoint || null,
+    error: info.error || null,
+  });
+  const m365Account = parseM365Account(m365AccountFile);
+  const managedCatalog = managedCodexCatalogPath(home, codex.selected, codex.catalog);
+  const clients = [
+    {
+      id: 'codex',
+      name: 'ChatGPT / Codex',
+      ...summary(codex),
+      model: codex.model || null,
+      catalogSync: codex.status === 'configured' ? (managedCatalog ? 'managed' : 'manual') : null,
+      path: displayPath(codexPath, home),
+      actions: ['configure', 'preview'],
+    },
+    {
+      id: 'claude',
+      name: 'Claude Desktop',
+      ...summary(claude),
+      profile: claude.profile || null,
+      path: displayPath(claudePath, home),
+      actions: ['configure', 'preview'],
+    },
+    {
+      id: 'vscode',
+      name: 'VS Code Copilot',
+      ...summary(vscode),
+      path: displayPath(vscodePath, home),
+      actions: ['guide', 'preview'],
+    },
+  ];
+  return {
+    clients,
+    vscodeBindings: vscode.bindings || [],
+    restartSettings: {
+      codex: [codex.selected, codex.endpoint, codex.model, codex.attributed, codex.valid, codex.catalog],
+      claude: [claude.activeId, claude.endpoint, claude.attributed, claude.valid],
+    },
+    managedCatalog,
+    m365AccountConfigured: m365Account.configured,
+    m365AccountError: m365Account.error,
+    serviceInstalled: platform === 'darwin' ? service : null,
+    servicePath: platform === 'darwin' ? displayPath(servicePath, home)
+      : platform === 'win32' ? 'Windows Task Scheduler' : '当前平台不自动管理',
+  };
+}
+
+async function readAuditRecords(directory, limit) {
+  if (!directory) {
+    return { records: [], totalAvailable: 0, truncated: false, malformed: 0, source: 'memory' };
+  }
+  const records = [];
+  let malformed = 0;
+  for (const name of ['gateway.log.1', 'gateway.log']) {
+    const source = join(directory, name);
+    let text;
+    try {
+      text = await readFile(source, 'utf8');
+    } catch (error) {
+      if (error.code === 'ENOENT') continue;
+      throw error;
+    }
+    for (const line of text.split('\n')) {
+      if (!line.trim()) continue;
+      try {
+        const record = JSON.parse(line);
+        if (record && typeof record === 'object' && !Array.isArray(record)) records.push(record);
+        else malformed++;
+      } catch {
+        malformed++;
+      }
+    }
+  }
+  records.sort((left, right) => String(left.timestamp).localeCompare(String(right.timestamp)));
+  // Overlapping rotated logs may contain the same terminal. Keep the newest
+  // occurrence before applying the window; events without IDs are independent.
+  const seen = new Set();
+  const unique = records.reverse().filter(record => {
+    if (!record.id) return true;
+    if (seen.has(record.id)) return false;
+    seen.add(record.id);
+    return true;
+  }).reverse();
+  const totalAvailable = unique.length;
+  return {
+    records: unique.slice(-limit),
+    totalAvailable,
+    truncated: totalAvailable > limit,
+    malformed,
+    source: 'audit',
+  };
+}
+
+export function isAdminRequest(url) {
+  const path = String(url || '').split('?', 1)[0];
+  return path === '/admin' || path.startsWith('/admin/');
+}
+
+export function createAdminConsole({
+  key,
+  providers,
+  directory,
+  home = homedir(),
+  platform = process.platform,
+  env = process.env,
+  maximum = 32 * 1024 * 1024,
+  timeoutMs = 10 * 60_000,
+  maximumConcurrent = 8,
+  accountUsage: suppliedAccountUsage,
+  antigravityLauncher,
+  clientHubOptions,
+}) {
+  const hub = createClientManager({ ...clientHubOptions, directory, home, platform, env });
+  const startedAt = new Date().toISOString();
+  const sessions = new Map();
+  const providerChecks = new Map();
+  const modelCache = new Map();
+  const records = [];
+  const accountCache = new Map();
+  const recordIds = new Set();
+  let historyLoaded = false;
+  let windowsService;
+  function loginTaskStatus() {
+    if (platform !== 'win32' || process.platform !== 'win32' || home !== homedir()) return null;
+    if (!windowsService || windowsService.expires <= Date.now()) {
+      windowsService = { expires: Date.now() + 30_000, status: windowsLoginTask() };
+    }
+    return windowsService.status;
+  }
+  const accountUsage = suppliedAccountUsage || createAccountUsage({
+    tokenProvider: (signal, account, providerId) =>
+      providers.githubToken(signal, account, providerId),
+  });
+
+  const supported = provider => !providers.isSupported || providers.isSupported(provider);
+  const definitions = typeof providers.providerDefinitions === 'function'
+    ? providers.providerDefinitions()
+    : [
+      {
+        id: 'github',
+        name: 'GitHub Copilot',
+        shortName: 'GitHub Copilot',
+        kind: 'github',
+        host: 'github.com',
+      },
+      {
+        id: 'm365',
+        name: 'Microsoft 365 Copilot',
+        shortName: 'Microsoft 365',
+        kind: 'm365',
+        host: null,
+      },
+    ];
+  const definitionById = new Map(definitions.map(provider => [provider.id, provider]));
+  const validProvider = provider => provider === 'unified' || definitionById.has(provider);
+
+  const accountState = async (provider, signal, force = false) => {
+    if (typeof providers.providerAccountList === 'function') {
+      return providers.providerAccountList(provider, signal, force);
+    }
+    if (provider === 'github' && typeof providers.githubAccountList === 'function') {
+      const accounts = await providers.githubAccountList(signal, force);
+      return {
+        ...definitionById.get(provider),
+        providerId: provider,
+        ...accounts,
+        unassignedAccounts: [],
+      };
+    }
+    return {
+      ...definitionById.get(provider),
+      providerId: provider,
+      activeAccount: null,
+      defaultAccount: null,
+      accounts: [],
+      unassignedAccounts: [],
+      error: provider === 'm365' ? 'M365_LOGIN_REQUIRED' : 'GITHUB_LOGIN_REQUIRED',
+    };
+  };
+
+  const accountStates = async (signal, force = false) => {
+    if (typeof providers.providerAccountLists === 'function') {
+      return providers.providerAccountLists(signal, force);
+    }
+    return Promise.all(definitions.map(async provider => {
+      if (!supported(provider.id)) {
+        return {
+          ...provider,
+          providerId: provider.id,
+          activeAccount: null,
+          defaultAccount: null,
+          accounts: [],
+          unassignedAccounts: [],
+          supported: false,
+          error: 'M365_PROVIDER_DISABLED',
+        };
+      }
+      return { ...await accountState(provider.id, signal, force), supported: true };
+    }));
+  };
+
+  const cachedAccountCall = async (key, ttl, load, force = false) => {
+    const current = accountCache.get(key);
+    if (!force && current?.value && current.expiresAt > Date.now()) return current.value;
+    if (!force && current?.pending) return current.pending;
+    const previous = current;
+    const pending = load().then(value => {
+      accountCache.set(key, { value, expiresAt: Date.now() + ttl });
+      return value;
+    }, error => {
+      if (accountCache.get(key)?.pending === pending) {
+        if (previous?.value) accountCache.set(key, previous);
+        else accountCache.delete(key);
+      }
+      throw error;
+    });
+    accountCache.set(key, { ...previous, pending });
+    return pending;
+  };
+
+  const remember = record => {
+    if (record.id && recordIds.has(record.id)) return;
+    const terminal = { timestamp: new Date().toISOString(), ...record };
+    if (terminal.id) recordIds.add(terminal.id);
+    records.push(terminal);
+    if (records.length > MAX_RECENT_RECORDS) {
+      const removed = records.splice(0, records.length - MAX_RECENT_RECORDS);
+      for (const record of removed) if (record.id) recordIds.delete(record.id);
+    }
+    if (record.provider && record.action === 'models') {
+      const previous = providerChecks.get(record.provider);
+      const prevTime = Date.parse(previous?.lastAttemptAt || previous?.checkedAt || '');
+      const nextTime = Date.parse(terminal.timestamp);
+      const keepStale = Boolean(previous?.stale && record.outcome === 'success'
+        && (!Number.isFinite(prevTime) || !Number.isFinite(nextTime) || nextTime <= prevTime + 5_000));
+      if (!keepStale && (!previous || !Number.isFinite(prevTime) || prevTime <= nextTime)) {
+        providerChecks.set(record.provider, {
+          status: record.outcome === 'success' ? 'connected' : 'error',
+          checkedAt: record.outcome === 'success' ? terminal.timestamp : previous?.checkedAt || terminal.timestamp,
+          lastSuccessAt: record.outcome === 'success' ? terminal.timestamp : previous?.lastSuccessAt || null,
+          lastAttemptAt: terminal.timestamp,
+          modelCount: record.modelCount ?? previous?.modelCount ?? null,
+          error: record.outcome === 'success' ? null : record.code || 'PROVIDER_CHECK_FAILED',
+          statusCode: record.status ?? null,
+          stale: false,
+        });
+      }
+    }
+  };
+
+  const hydrateHistory = async () => {
+    if (historyLoaded || !directory) {
+      historyLoaded = true;
+      return;
+    }
+    const persisted = await readAuditRecords(directory, MAX_RECENT_RECORDS);
+    for (const record of persisted.records) remember(record);
+    records.sort((left, right) => String(left.timestamp).localeCompare(String(right.timestamp)));
+    historyLoaded = true;
+  };
+
+  const usageRecords = async () => {
+    const persisted = await readAuditRecords(directory, MAX_USAGE_RECORDS);
+    const knownIds = new Set(persisted.records.map(record => record.id));
+    const merged = [
+      ...persisted.records,
+      ...records.filter(record => record.id && !knownIds.has(record.id)),
+    ].sort((left, right) => String(left.timestamp).localeCompare(String(right.timestamp)));
+    const limited = merged.slice(-MAX_USAGE_RECORDS);
+    return {
+      records: limited,
+      historyWindow: {
+        limit: MAX_USAGE_RECORDS,
+        loadedRecords: limited.length,
+        totalAvailable: Math.max(persisted.totalAvailable || 0, merged.length),
+        truncated: Boolean(persisted.truncated || merged.length > MAX_USAGE_RECORDS),
+        malformed: persisted.malformed,
+        earliestRecordAt: limited[0]?.timestamp || null,
+        latestRecordAt: limited.at(-1)?.timestamp || null,
+      },
+    };
+  };
+
+  const pruneSessions = () => {
+    const now = Date.now();
+    for (const [token, expiresAt] of sessions) {
+      if (expiresAt <= now) sessions.delete(token);
+    }
+  };
+
+  const validSession = req => {
+    pruneSessions();
+    const token = cookies(req.headers.cookie).get(SESSION_COOKIE);
+    for (const [candidate, expiresAt] of sessions) {
+      if (expiresAt > Date.now() && safeTokenEqual(token, candidate)) return true;
+    }
+    return false;
+  };
+
+  const issueSession = res => {
+    pruneSessions();
+    const token = randomBytes(32).toString('base64url');
+    sessions.set(token, Date.now() + SESSION_TTL);
+    if (sessions.size > 8) {
+      const oldest = sessions.keys().next().value;
+      sessions.delete(oldest);
+    }
+    res.setHeader('Set-Cookie', `${SESSION_COOKIE}=${token}; HttpOnly; SameSite=Strict; `
+      + `Path=/admin; Max-Age=${SESSION_TTL / 1000}`);
+  };
+
+  const providerSummary = (id, inspection, accounts) => {
+    const check = providerChecks.get(id);
+    const available = supported(id);
+    const definition = definitionById.get(id) || { id, name: id, shortName: id, kind: 'github' };
+    const providerAccounts = accounts?.accounts || [];
+    const snapshots = providers.catalogSnapshot?.() || {};
+    const summarizedAccounts = providerAccounts.map(account => {
+      const name = account.login || account.id;
+      const snapshot = snapshots[`${id}:${String(name || '').toLowerCase()}`];
+      const matches = record => record.provider === id
+        && (record.providerAccount || record.githubAccount) === name;
+      const auditCatalog = records.findLast(record => matches(record) && record.action === 'models');
+      const snapshotTime = Date.parse(snapshot?.lastAttemptAt || snapshot?.checkedAt || '');
+      const auditTime = Date.parse(auditCatalog?.timestamp || '');
+      // Never let a cache-hit 200 /v1/models audit record mask a fresher/active upstream snapshot error.
+      const useSnapshot = Boolean(snapshot) && (
+        !auditCatalog
+        || Boolean(snapshot.error && auditCatalog.outcome === 'success')
+        || (Number.isFinite(snapshotTime) && (!Number.isFinite(auditTime) || snapshotTime >= auditTime))
+      );
+      const catalog = useSnapshot
+        ? {
+          checkedAt: snapshot.lastSuccessAt ?? (snapshot.error ? null : snapshot.checkedAt ?? null),
+          lastSuccessAt: snapshot.lastSuccessAt ?? (snapshot.error ? null : snapshot.checkedAt ?? null),
+          lastAttemptAt: snapshot.lastAttemptAt || snapshot.checkedAt || null,
+          modelCount: snapshot.modelCount ?? null,
+          error: snapshot.error || null,
+          status: snapshot.status ?? null,
+          stale: Boolean(snapshot.stale),
+          state: snapshot.error
+            ? (snapshot.stale ? 'stale' : classifyStatusCode(snapshot.error, snapshot.status))
+            : 'fresh',
+        }
+        : auditCatalog && {
+          checkedAt: auditCatalog.timestamp,
+          lastSuccessAt: auditCatalog.outcome === 'success' ? auditCatalog.timestamp : null,
+          lastAttemptAt: auditCatalog.timestamp,
+          modelCount: auditCatalog.modelCount ?? null,
+          error: auditCatalog.outcome === 'success' ? null : auditCatalog.code || 'PROVIDER_CHECK_FAILED',
+          status: auditCatalog.status ?? null,
+          stale: false,
+          state: auditCatalog.outcome === 'success'
+            ? 'fresh'
+            : classifyStatusCode(auditCatalog.code, auditCatalog.status),
+        };
+      const lastInference = records.findLast(record => matches(record)
+        && ['messages', 'responses', 'chat'].includes(record.action));
+      const inference = lastInference && {
+        requestId: lastInference.id || null,
+        requestSource: lastInference.requestSource || null,
+        phase: lastInference.phase || null,
+        checkedAt: lastInference.timestamp,
+        outcome: lastInference.outcome,
+        error: lastInference.code || null,
+        status: lastInference.status ?? null,
+        category: lastInference.outcome === 'success'
+          ? 'ok'
+          : classifyStatusCode(lastInference.code, lastInference.status),
+      };
+      const authState = account.state === 'success' || !account.state
+        ? 'ready'
+        : account.state === 'missing' ? 'missing' : 'error';
+      const auth = {
+        state: authState,
+        detail: account.state || 'success',
+        error: authState === 'ready' ? null : (account.error || account.state),
+      };
+      const overallState = auth.state !== 'ready'
+        ? 'auth_error'
+        : inference?.category === 'rate_limited' || catalog?.state === 'rate_limited'
+          ? 'rate_limited'
+          : catalog?.state === 'policy_blocked' || inference?.category === 'policy_blocked'
+            ? 'policy_blocked'
+            : catalog?.state === 'auth_failed' || inference?.category === 'auth_failed'
+              ? 'auth_error'
+              : catalog?.state === 'stale'
+                ? 'stale'
+                : catalog?.error
+                  ? 'error'
+                  : catalog?.modelCount !== null && catalog?.modelCount !== undefined
+                    ? 'connected'
+                    : 'unverified';
+      return {
+        ...account,
+        auth,
+        catalog,
+        inference,
+        overallState,
+      };
+    });
+    const anyStale = Boolean(check?.stale || summarizedAccounts.some(account => account.catalog?.stale));
+    const anyRateLimited = summarizedAccounts.some(account => account.overallState === 'rate_limited');
+    const anyConnected = summarizedAccounts.some(account =>
+      ['connected', 'stale', 'rate_limited'].includes(account.overallState));
+    const status = !available ? 'unsupported'
+      : check?.status === 'connected' || anyConnected ? 'connected'
+        : check?.status === 'error' || (id === 'm365' && inspection.m365AccountError) ? 'error' : 'unverified';
+    const healthState = !available ? 'unsupported'
+      : anyRateLimited ? 'rate_limited'
+        : anyStale ? 'stale'
+          : status;
+    return {
+      id,
+      name: definition.name,
+      shortName: definition.shortName || definition.name,
+      kind: definition.kind,
+      host: definition.host || null,
+      copilotApiOrigin: definition.copilotApiOrigin || null,
+      loginUrl: definition.loginUrl || null,
+      supported: available,
+      status,
+      healthState,
+      stale: anyStale,
+      checkedAt: check?.lastSuccessAt ?? null,
+      lastSuccessAt: check?.lastSuccessAt ?? null,
+      lastAttemptAt: check?.lastAttemptAt || check?.checkedAt || null,
+      modelCount: check?.modelCount ?? null,
+      error: check?.error || (id === 'm365' ? inspection.m365AccountError : accounts?.error || null),
+      accountConfigured: providerAccounts.length > 0,
+      accountCount: providerAccounts.length,
+      activeAccount: accounts?.activeAccount || null,
+      defaultAccount: accounts?.defaultAccount || null,
+      accounts: summarizedAccounts,
+      unassignedAccounts: accounts?.unassignedAccounts || [],
+      platformNote: !available
+        ? '当前平台仅支持 GitHub Copilot；M365 操作会在认证前被明确拒绝。'
+        : definition.kind === 'github'
+          ? `复用 ${definition.host} 的 gh Keychain 凭据，不读取注入令牌。`
+          : '使用 Microsoft Native Broker，访问令牌不落盘。',
+    };
+  };
+
+  const noteProviderFailure = (provider, error) => {
+    for (const key of modelCache.keys()) {
+      if (key === provider || key.startsWith(`${provider}:`)) modelCache.delete(key);
+    }
+    const previous = providerChecks.get(provider);
+    const nowIso = new Date().toISOString();
+    providerChecks.set(provider, {
+      status: 'error',
+      checkedAt: previous?.lastSuccessAt || nowIso,
+      lastSuccessAt: previous?.lastSuccessAt || null,
+      lastAttemptAt: nowIso,
+      modelCount: null,
+      error: error instanceof ProxyError ? error.code : 'PROVIDER_CHECK_FAILED',
+      statusCode: error instanceof ProxyError ? error.status : 502,
+      stale: false,
+    });
+  };
+
+  const fetchGatewayWithMeta = async (runtime, path, body, signal, providerAccount, provider) => {
+    const response = await fetch(`${runtime.url}${path}`, {
+      method: body === undefined ? 'GET' : 'POST',
+      redirect: 'error',
+      headers: {
+        Authorization: `Bearer ${key}`,
+        'Content-Type': 'application/json',
+        'X-Rockfox-Source': 'admin',
+        ...(providerAccount
+          ? {
+            'X-Rockfox-Provider-Account': providerAccount,
+            ...(provider === 'github'
+              || definitionById.get(provider)?.kind === 'github'
+              ? { 'X-Rockfox-GitHub-Account': providerAccount }
+              : {}),
+          }
+          : {}),
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal,
+    });
+    const requestId = response.headers.get('x-request-id') || null;
+    let value;
+    try { value = await response.json(); }
+    catch {
+      const error = new ProxyError(`ADMIN_GATEWAY_HTTP_${response.status}`, response.status);
+      if (requestId) error.requestId = requestId;
+      throw error;
+    }
+    if (!response.ok) {
+      const code = typeof value?.error?.code === 'string' ? value.error.code : `ADMIN_GATEWAY_HTTP_${response.status}`;
+      const error = new ProxyError(code, response.status);
+      if (requestId) error.requestId = requestId;
+      throw error;
+    }
+    return { value, requestId, status: response.status };
+  };
+
+  const fetchGateway = async (runtime, path, body, signal, providerAccount, provider) =>
+    (await fetchGatewayWithMeta(runtime, path, body, signal, providerAccount, provider)).value;
+
+  const scopedGatewayBase = (provider, account, claude = false) => {
+    const suffix = claude ? '/claude' : '';
+    if (provider === 'unified') return '';
+    if (account) {
+      if (provider === 'github') return `/github/accounts/${encodeURIComponent(account)}${suffix}`;
+      return `/providers/${provider}/accounts/${encodeURIComponent(account)}${suffix}`;
+    }
+    if (provider === 'github' || provider === 'm365') return `/${provider}${suffix}`;
+    return `/providers/${provider}${suffix}`;
+  };
+
+  const fetchPaginatedCatalog = async (runtime, provider, providerAccount, signal) => {
+    const basePath = `${scopedGatewayBase(provider, providerAccount)}/v1/models`;
+    const allModels = [];
+    const seenIds = new Set();
+    const seenCursors = new Set();
+    let afterId = null;
+    let pages = 0;
+    let firstPage = null;
+    let snapshotVersion = null;
+    const maxPages = 20;
+
+    while (true) {
+      pages++;
+      if (pages > maxPages) throwAdmin('CATALOG_PAGINATION_LIMIT_EXCEEDED', 502);
+      const query = new URLSearchParams({ include_others: 'true', limit: '1000' });
+      if (afterId) query.set('after_id', afterId);
+      const page = await fetchGateway(runtime, `${basePath}?${query}`, undefined,
+        signal, providerAccount, provider);
+      const problem = catalogPageError(page, snapshotVersion);
+      if (problem === 'snapshot_changed') throwAdmin('CATALOG_SNAPSHOT_CHANGED', 503);
+      if (problem === 'invalid_cursor') throwAdmin('INVALID_MODEL_CURSOR', 502);
+      if (problem) throwAdmin('INVALID_MODEL_CATALOG', 502);
+      if (pages === 1) {
+        firstPage = { ...page, errors: [] };
+        snapshotVersion = page.snapshot_version;
+      }
+      firstPage.partial ||= page.partial || Boolean(page.errors?.length);
+      firstPage.stale ||= page.stale || Boolean(page.refresh_error) || Boolean(page.errors?.some(item => item?.stale));
+      if (page.refresh_error) firstPage.refresh_error = page.refresh_error;
+      for (const error of page.errors || []) {
+        if (!firstPage.errors.some(e => e.provider === error.provider
+          && e.providerAccount === error.providerAccount && e.code === error.code)) firstPage.errors.push(error);
+      }
+      for (const item of page.data) {
+        if (typeof item?.id === 'string' && seenIds.has(item.id)) {
+          throwAdmin('INVALID_MODEL_CATALOG', 502);
+        }
+        if (typeof item?.id === 'string') seenIds.add(item.id);
+        allModels.push(item);
+      }
+      if (!page.has_more) break;
+      const nextCursor = typeof page.last_id === 'string' ? page.last_id : '';
+      if (!nextCursor || !page.data.length || seenCursors.has(nextCursor)) {
+        throwAdmin('INVALID_MODEL_CURSOR', 502);
+      }
+      seenCursors.add(nextCursor);
+      afterId = nextCursor;
+    }
+
+    return {
+      ...firstPage,
+      data: allModels,
+      has_more: false,
+      first_id: allModels[0]?.id ?? null,
+      last_id: allModels.at(-1)?.id ?? null,
+      pages,
+      snapshot_version: snapshotVersion,
+    };
+  };
+
+  const queryModels = async (runtime, provider, providerAccount, force = false) => {
+    if (!validProvider(provider)) throwAdmin('INVALID_PROVIDER');
+    if (provider === 'm365' && !supported(provider)) throwAdmin('M365_PROVIDER_DISABLED', 503);
+    const signal = AbortSignal.timeout(120_000);
+    let refreshInfo = null;
+    try {
+      if (force && typeof providers.refreshCatalog === 'function') {
+        const refreshed = await providers.refreshCatalog(signal, {
+          provider: provider === 'unified' ? undefined : provider,
+          account: providerAccount || undefined,
+        });
+        if (refreshed && typeof refreshed === 'object' && typeof refreshed.ok === 'boolean') {
+          const failedItem = (refreshed.results || []).find(item => !item.ok) || null;
+          refreshInfo = {
+            attempted: true,
+            ok: refreshed.ok,
+            attemptedAt: refreshed.attemptedAt || new Date().toISOString(),
+            succeeded: refreshed.succeeded ?? 0,
+            failed: refreshed.failed ?? 0,
+            error: failedItem?.error || null,
+            status: failedItem?.status || null,
+            results: refreshed.results || [],
+          };
+        }
+      }
+      const catalog = await fetchPaginatedCatalog(runtime, provider, providerAccount, signal);
+      modelCache.set(`${provider}:${providerAccount || 'default'}`, catalog.data);
+      const previous = providerChecks.get(provider);
+      const nowIso = new Date().toISOString();
+      const isStale = Boolean(catalog.stale || (refreshInfo && !refreshInfo.ok));
+      const lastSuccessAt = catalog.last_success_at
+        || (isStale ? (previous?.lastSuccessAt || previous?.checkedAt || null) : nowIso);
+      const lastAttemptAt = refreshInfo?.attemptedAt
+        || catalog.last_attempt_at
+        || nowIso;
+      const effectiveError = refreshInfo?.error || catalog.refresh_error?.code || null;
+      providerChecks.set(provider, {
+        status: 'connected',
+        checkedAt: lastSuccessAt,
+        lastSuccessAt,
+        lastAttemptAt,
+        modelCount: catalog.data.length,
+        error: isStale ? effectiveError : null,
+        statusCode: isStale ? (refreshInfo?.status || catalog.refresh_error?.status || 503) : 200,
+        stale: isStale,
+      });
+      return {
+        ...catalog,
+        provider,
+        providerAccount: providerAccount || null,
+        checkedAt: lastSuccessAt,
+        lastSuccessAt,
+        lastAttemptAt,
+        stale: isStale,
+        ...(refreshInfo ? { refresh: refreshInfo } : {}),
+      };
+    } catch (error) {
+      noteProviderFailure(provider, error);
+      throw error;
+    }
+  };
+
+  const resolveUsageAccount = async (provider, account, signal) => {
+    if (provider === 'm365' || definitionById.get(provider)?.kind === 'm365') {
+      throwAdmin('GITHUB_PROVIDER_REQUIRED', 400);
+    }
+    if (account) {
+      return provider === 'github'
+        ? validateGithubAccount(account)
+        : validateProviderAccount(provider, account);
+    }
+    if (typeof providers.resolveProviderAccount === 'function' && provider !== 'github') {
+      return (await providers.resolveProviderAccount(provider, undefined, signal)).account;
+    }
+    return providers.githubAccount(undefined, signal);
+  };
+
+  const smoke = async (runtime, body) => {
+    const { provider, model, wire, githubAccount } = body;
+    const providerAccount = body.providerAccount || githubAccount || null;
+    if (!validProvider(provider)) throwAdmin('INVALID_PROVIDER');
+    if (typeof model !== 'string' || !model || model.length > 200) throwAdmin('INVALID_MODEL');
+    if (!GATEWAY_WIRES.includes(wire)) throwAdmin('INVALID_WIRE');
+    if (body.confirm !== true) throwAdmin('SMOKE_CONFIRMATION_REQUIRED', 409);
+    const started = Date.now();
+    let selected;
+    try {
+      const catalog = await queryModels(runtime, provider, providerAccount);
+      selected = catalog.data.find(item => item.id === model);
+      if (!selected) throwAdmin('MODEL_NOT_FOUND', 404);
+      if (!supportsWire(selected, wire)) throwAdmin('MODEL_WIRE_NOT_SUPPORTED', 409);
+    } catch (error) {
+      if (error && typeof error === 'object' && !error.phase) error.phase = 'catalog_precheck';
+      throw error;
+    }
+    const spec = smokeRequestSpec(wire, model);
+    const path = `${scopedGatewayBase(provider, providerAccount)}/v1/${spec.route}`;
+    let result;
+    let requestId;
+    try {
+      const response = await fetchGatewayWithMeta(runtime, path, spec.body,
+        AbortSignal.timeout(120_000), providerAccount, provider);
+      result = response.value;
+      requestId = response.requestId;
+    } catch (error) {
+      if (error && typeof error === 'object') error.phase = 'inference';
+      throw error;
+    }
+    const ok = validateSmokePayload(wire, result);
+    if (!ok) {
+      const error = new ProxyError('SMOKE_INVALID_RESPONSE', 502);
+      error.phase = 'response_validation';
+      if (requestId) error.requestId = requestId;
+      throw error;
+    }
+    return {
+      outcome: 'success',
+      provider,
+      providerAccount,
+      model,
+      wire,
+      durationMs: Date.now() - started,
+      requestId,
+    };
+  };
+
+  const assertCompleteCatalog = catalog => {
+    if (catalog.partial || catalog.stale || catalog.has_more
+      || (Array.isArray(catalog.errors) && catalog.errors.length > 0)) {
+      throwAdmin('INCOMPLETE_MODEL_CATALOG', 503);
+    }
+  };
+
+  const antigravity = createAntigravityClients({
+    directory, home, platform, key, launcher: antigravityLauncher,
+    async catalog(runtime, provider, account) {
+      const catalog = await queryModels(runtime, provider, account);
+      assertCompleteCatalog(catalog);
+      return catalog;
+    },
+  });
+
+  const prepareConfiguration = async (runtime, body, currentClient) => {
+    const { client, provider, githubAccount } = body;
+    let { model } = body;
+    const providerAccount = body.providerAccount || githubAccount || null;
+    if (!validProvider(provider)) throwAdmin('INVALID_PROVIDER');
+    if (client === 'vscode') throwAdmin('VSCODE_MANUAL_SECRET_REQUIRED', 409);
+    if (!['codex', 'claude'].includes(client)) throwAdmin('INVALID_CLIENT');
+    if (client === 'codex' && model != null && (typeof model !== 'string' || !model)) throwAdmin('MODEL_REQUIRED');
+    if (client === 'claude' && !directory) throwAdmin('ADMIN_STATE_DIRECTORY_REQUIRED', 503);
+    if (githubAccount && body.providerAccount && githubAccount !== body.providerAccount) {
+      throwAdmin('AMBIGUOUS_PROVIDER_ACCOUNT');
+    }
+    const catalog = await queryModels(runtime, provider, providerAccount);
+    assertCompleteCatalog(catalog);
+    const candidates = catalog.data.filter(item => provider !== 'unified' || !item.isDefaultAlias);
+    let modelChange;
+    if (client === 'codex' && model == null) {
+      const current = currentClient ?? (await inspectLocalClients(runtime)).clients.find(row => row.id === client);
+      const compatible = candidates.filter(supportsCodexResponses);
+      const original = current.provider === provider && current.providerAccount === providerAccount ? current.model : null;
+      model = compatible.find(item => item.id === original)?.id ?? preferredModel(compatible)?.id;
+      if (original && original !== model && model) modelChange = { previous: original, next: model };
+    }
+    if (client === 'codex' && !candidates.some(item => item.id === model && supportsCodexResponses(item))) {
+      throwAdmin('LIVE_RESPONSES_MODEL_REQUIRED', 409);
+    }
+    if (client === 'claude' && !candidates.some(supportsClaudeMessages)) {
+      throwAdmin('LIVE_CLAUDE_MESSAGES_MODEL_REQUIRED', 409);
+    }
+    const options = { client, url: runtime.url, directory, provider, providerAccount, home, platform, env,
+      model: client === 'codex' ? model : null, catalog: catalog.data };
+    const plan = await planClientConfiguration(options);
+    if (modelChange) plan.modelChange = modelChange;
+    plan.expectedHashes.selection = createHash('sha256')
+      .update(JSON.stringify([client, provider, providerAccount, plan.model, plan.endpoint, catalog.snapshot_version]))
+      .digest('hex');
+    return { plan, options, candidates };
+  };
+
+  function desktopLifecycle(installation) {
+    const { status, running, pid, startedAt, path, version, appId } = installation;
+    const action = running === true ? 'restart' : 'start';
+    const issue = lifecycleIssue(installation, action);
+    const revision = createHash('sha256').update(JSON.stringify([
+      status, running, pid, startedAt, path, version, appId, issue,
+    ])).digest('hex');
+    return { action: issue ? null : action, issue, revision };
+  }
+
+  async function applyDesktopLifecycle(client, action, installation) {
+    const inspect = async () => (await hub.inspect(client)).installation;
+    if (!installation) installation = await inspect();
+    const lifecycle = desktopLifecycle(installation);
+    if (lifecycle.action !== action) return { outcome: 'launch_failed', code: lifecycle.issue || 'CLIENT_STATE_CHANGED' };
+    const restart = clientHubOptions?.restart ?? (home === homedir() ? restartClientApp : null);
+    const result = await restart?.(client, { platform, allowQuit: action === 'restart', expected: installation, inspect });
+    if (restart) void inspect().catch(() => {});
+    return result?.restarted ? { outcome: action === 'restart' ? 'restarted' : 'started' }
+      : { outcome: 'launch_failed', code: /^CLIENT_[A-Z_]+$/.test(result?.reason)
+        ? result.reason : result?.reason === 'restart_confirmation_required' ? 'CLIENT_STATE_CHANGED' : 'CLIENT_OPEN_FAILED' };
+  }
+
+  const previewClientConfiguration = async (runtime, body) => {
+    const { plan } = await prepareConfiguration(runtime, body);
+    await initializeHub(runtime);
+    const lifecycle = desktopLifecycle((await hub.inspect(body.client)).installation);
+    return {
+      outcome: 'preview',
+      ...plan,
+      lifecycle,
+      targetFiles: plan.targetFiles.map(({ rawPath, ...rest }) => ({
+        ...rest,
+        path: displayPath(rawPath, home),
+      })),
+    };
+  };
+
+  const configureClient = async (runtime, body, prepared, connection) => {
+    if (body.confirm !== true) throwAdmin('CONFIGURATION_CONFIRMATION_REQUIRED', 409);
+    const { plan, options } = prepared ?? await prepareConfiguration(runtime, body);
+    const { client, provider, providerAccount, model } = options;
+    if (!body.expectedHashes?.selection) throwAdmin('CONFIG_PREVIEW_REQUIRED', 409);
+    if (body.expectedHashes.selection !== plan.expectedHashes.selection) {
+      throwAdmin('CONFIG_TARGET_CHANGED_SINCE_PREVIEW', 409);
+    }
+    for (const [role, hash] of Object.entries(plan.expectedHashes)) {
+      if (body.expectedHashes[role] !== hash) throwAdmin('CONFIG_FILE_CHANGED_SINCE_PREVIEW', 409);
+    }
+    const action = connection ? connection.action : body.restart === true ? 'restart' : body.launch === true ? 'start' : null;
+    const installation = await observeBeforeWrite(runtime, client);
+    const lifecycle = desktopLifecycle(installation);
+    if (action) {
+      if (lifecycle.issue) throwAdmin(lifecycle.issue, 409);
+      if (action !== lifecycle.action || (connection?.revision ?? body.lifecycleRevision) !== lifecycle.revision) {
+        if (!connection?.afterInstall) throwAdmin('CLIENT_STATE_CHANGED', 409);
+        if (action !== lifecycle.action) throwAdmin('CLIENT_STATE_CHANGED', 409);
+      }
+    }
+    const configure = client === 'codex' ? configureCodex : configureClaude;
+    const result = await configure({ ...options, key: clientKey(key, client) });
+    const execution = action ? await applyDesktopLifecycle(client, action, installation)
+      : { outcome: 'saved', ...(lifecycle.issue ? { code: lifecycle.issue } : {}) };
+    return {
+      outcome: 'success', client, provider, providerAccount,
+      ...(client === 'codex' ? { model, catalogWritten: Boolean(result.catalogPath) } : {}),
+      backupCreated: Boolean(result.backup),
+      lifecycle: execution,
+      restarted: execution.outcome === 'restarted',
+    };
+  };
+
+  const inspectLocalClients = runtime => inspectClients({
+    directory, home, platform, env, url: runtime.url, m365Supported: supported('m365'), key,
+  });
+  const connecting = new Set();
+  async function clientOperation(client, operation) {
+    if (connecting.has(client)) throwAdmin('CLIENT_BUSY', 409);
+    connecting.add(client);
+    try { return await operation(); } finally { connecting.delete(client); }
+  }
+  const initializeHub = (runtime, inspected, sessions) => hub.initialize(async () => {
+    const legacy = inspected || await inspectLocalClients(runtime);
+    const saved = sessions || await antigravity.state();
+    return [
+      ...legacy.clients.filter(item => item.status === 'configured').map(item => item.id),
+      ...saved.filter(item => item.saved).map(item => `antigravity-${item.client}`),
+    ];
+  });
+  async function observeSettings(id, installation, inspection, saved) {
+    if (!installation.running || !Number.isFinite(installation.startedAt)) return false;
+    if (id === 'antigravity-app') return hub.restartRequired(id, installation, saved ?? null);
+    const settings = inspection.restartSettings[id];
+    if (!settings) return false;
+    const catalog = id === 'codex' && inspection.managedCatalog
+      ? await fileContentHash(inspection.managedCatalog) : null;
+    return hub.restartRequired(id, installation, [...settings, catalog]);
+  }
+  async function observeBeforeWrite(runtime, id) {
+    if (!['codex', 'claude', 'antigravity-app'].includes(id)) return;
+    const { installation } = await hub.inspect(id);
+    if (!installation.running || !Number.isFinite(installation.startedAt)) return installation;
+    if (id === 'antigravity-app') {
+      const app = (await antigravity.state()).find(row => row.client === 'app');
+      if (app.error) throwAdmin(app.error, 409);
+      await observeSettings(id, installation, null, app.saved);
+    } else {
+      await observeSettings(id, installation, await inspectLocalClients(runtime));
+    }
+    return installation;
+  }
+  async function connectionPlan(runtime, body) {
+    const { client } = body;
+    const item = await hub.inspect(client);
+    if (item.job && !['completed', 'failed', 'cancelled'].includes(item.job.phase)) {
+      throwAdmin('CLIENT_INSTALL_BUSY', 409);
+    }
+    const missing = item.installation.status === 'missing' && item.automatic;
+    if (!missing && item.installation.status !== 'installed') {
+      throwAdmin(item.installation.code || 'CLIENT_MANUAL_INSTALL_REQUIRED', 409);
+    }
+    const session = client === 'antigravity-cli' ? 'cli' : client === 'antigravity-app' ? 'app' : null;
+    const codexCli = client === 'codex-cli';
+    const configClient = codexCli ? 'codex' : client;
+    let target;
+    let prepared;
+    let choices;
+    let running = item.installation.running === true;
+    let conflict = false;
+    let unchanged = false;
+    let files = [];
+    let proof;
+    let pending = false;
+    if (session) {
+      const prior = (await antigravity.state()).find(row => row.client === session);
+      if (prior.error) throwAdmin(prior.error, 409);
+      target = body.provider === undefined && prior.saved ? prior.saved
+        : { provider: body.provider ?? 'unified', account: body.account ?? null, model: body.model ?? null };
+      const preview = await antigravity.preview(runtime, { ...target, client: session });
+      const absent = session === 'cli' ? 'ANTIGRAVITY_CLI_NOT_FOUND' : 'ANTIGRAVITY_APP_NOT_VERIFIED';
+      if (preview.issue && !(missing && preview.issue === absent)) throwAdmin(preview.issue, 409);
+      running = preview.running;
+      choices = preview.choices.map(choice => choice.model);
+      proof = preview.choices.find(choice => choice.model === target.model)?.revision;
+      if (!proof && target.model == null && !choices.includes(null)) {
+        return { summary: { client, ...target, choices, modelCount: choices.length, selectModel: true } };
+      }
+      if (!proof) throwAdmin('MODEL_NOT_FOUND', 409);
+      unchanged = preview.previous?.provider === target.provider && preview.previous.account === target.account
+        && preview.previous.model === target.model;
+    } else {
+      if (!['codex', 'codex-cli', 'claude'].includes(client)) throwAdmin('VSCODE_MANUAL_SECRET_REQUIRED', 409);
+      const inspection = await inspectLocalClients(runtime);
+      const current = inspection.clients.find(row => row.id === configClient);
+      if (current.error) throwAdmin(current.error, 409);
+      conflict = current.conflict;
+      const reuse = body.provider === undefined && ['configured', 'different_url'].includes(current.status);
+      const provider = reuse ? current.provider : body.provider ?? 'unified';
+      const account = reuse ? current.providerAccount : body.account ?? null;
+      if (provider === 'unified' && account) throwAdmin('AMBIGUOUS_PROVIDER_ACCOUNT');
+      if (provider === 'github') validateGithubAccount(account);
+      else if (account) validateProviderAccount(provider, account);
+      prepared = await prepareConfiguration(runtime, {
+        client: configClient, provider, providerAccount: account, model: body.model,
+      }, current);
+      const { plan, candidates } = prepared;
+      target = { provider, account, model: plan.model };
+      choices = candidates.filter(configClient === 'codex' ? supportsCodexResponses : supportsClaudeMessages).map(m => m.id);
+      unchanged = current.status === 'configured' && current.attributed && !current.configurationIssue
+        && current.catalogSync !== 'manual'
+        && current.provider === provider && current.providerAccount === account
+        && (configClient === 'claude' || current.model === plan.model);
+      if (!unchanged) files = plan.targetFiles.map(f => ({ path: displayPath(f.rawPath, home), diff: f.diffPreview }));
+      if (!codexCli && unchanged && running) pending = await observeSettings(client, item.installation, inspection);
+      proof = plan.expectedHashes;
+    }
+    const release = missing ? await hub.plan(client) : null;
+    const desktop = session || codexCli || missing ? null : desktopLifecycle(item.installation);
+    const noRestartNeeded = !codexCli && unchanged && running && !pending;
+    const action = desktop ? (noRestartNeeded ? null : desktop.action)
+      : codexCli || session === 'cli' ? 'session' : running ? 'restart' : 'start';
+    const issue = noRestartNeeded ? null : desktop?.issue ?? null;
+    if (body.launch === true && issue) throwAdmin(issue, 409);
+    const launch = Boolean(action && body.launch !== false);
+    const revision = createHash('sha256').update(JSON.stringify([
+      client, target, proof, running, conflict, unchanged, action, launch, release?.revision,
+      desktop?.revision, item.installation.version, item.installation.path,
+    ])).digest('hex');
+    const modelCount = choices.filter(Boolean).length;
+    return { summary: { client, ...target, running, conflict, unchanged, choices, modelCount, files, release, revision,
+      action, launch, issue, modelChange: prepared?.plan.modelChange }, prepared, session, proof, desktop, installation: item.installation };
+  }
+  async function connect(runtime, body) {
+    const { client, launch, confirm, revision } = body;
+    if (confirm !== true || typeof launch !== 'boolean' || !revision) throwAdmin('CONFIGURATION_CONFIRMATION_REQUIRED', 409);
+    return clientOperation(client, async () => {
+      const { summary, prepared, session, proof, desktop, installation } = await connectionPlan(runtime, body);
+      if (summary.selectModel) throwAdmin('ANTIGRAVITY_MODEL_REQUIRED', 409);
+      if (summary.revision !== revision) throwAdmin('CONFIG_TARGET_CHANGED_SINCE_PREVIEW', 409);
+      if (summary.conflict && body.replace !== true) throwAdmin('CLIENT_REPLACE_CONFIRMATION_REQUIRED', 409);
+      if (launch !== summary.launch) throwAdmin('CLIENT_STATE_CHANGED', 409);
+      const restart = launch && summary.action === 'restart';
+      if (restart && body.restart !== true) throwAdmin('CLIENT_RESTART_CONFIRMATION_REQUIRED', 409);
+      const apply = async () => {
+        if (session) {
+          await observeBeforeWrite(runtime, client);
+          return antigravity.configure(runtime, {
+            client: session, provider: summary.provider, account: summary.account, model: summary.model,
+            revision: proof, launch, restart, confirm: true,
+          });
+        }
+        if (client === 'codex-cli') {
+          if (!summary.unchanged) {
+            await configureClient(runtime, {
+              client: 'codex', confirm, expectedHashes: proof, provider: summary.provider,
+              providerAccount: summary.account, model: summary.model,
+            }, summary.release ? undefined : prepared, { action: null, revision: null, afterInstall: Boolean(summary.release) });
+          } else {
+            const checked = summary.release ? await prepareConfiguration(runtime, {
+              client: 'codex', provider: summary.provider, providerAccount: summary.account, model: summary.model,
+            }) : prepared;
+            if (JSON.stringify(checked.plan.expectedHashes) !== JSON.stringify(proof)) {
+              throwAdmin('CONFIG_TARGET_CHANGED_SINCE_PREVIEW', 409);
+            }
+          }
+          if (!launch) return { outcome: 'saved' };
+          try {
+            await openCodexCliSession({ directory, home, platform, env });
+            return { outcome: 'terminal' };
+          } catch (error) {
+            return { outcome: 'launch_failed', code: error instanceof ProxyError ? error.code : 'CLIENT_OPEN_FAILED' };
+          }
+        }
+        if (summary.unchanged) {
+          const checked = summary.release ? await prepareConfiguration(runtime, {
+            client, provider: summary.provider, providerAccount: summary.account, model: summary.model,
+          }) : prepared;
+          if (JSON.stringify(checked.plan.expectedHashes) !== JSON.stringify(proof)) {
+            throwAdmin('CONFIG_TARGET_CHANGED_SINCE_PREVIEW', 409);
+          }
+          if (!launch) return { outcome: 'saved', ...(summary.issue ? { code: summary.issue } : {}) };
+          return applyDesktopLifecycle(client, summary.action, summary.release ? undefined : installation);
+        }
+        const configured = await configureClient(runtime, {
+          client, confirm, expectedHashes: proof, provider: summary.provider,
+          providerAccount: summary.account, model: summary.model,
+        }, summary.release ? undefined : prepared, { action: launch ? summary.action : null,
+          revision: desktop?.revision, afterInstall: Boolean(summary.release) });
+        return configured.lifecycle;
+      };
+      if (summary.release) {
+        const job = await hub.start({ client, revision: summary.release.revision, confirm: true }, apply);
+        return { job };
+      }
+      const result = await apply();
+      await hub.membership(client, true, result);
+      return result;
+    });
+  }
+  function clientCatalogs(runtime) {
+    const catalogs = new Map();
+    return function models(provider, account) {
+      const id = JSON.stringify([provider, account || null]);
+      if (!catalogs.has(id)) {
+        catalogs.set(id, queryModels(runtime, provider, account).then(result => {
+          assertCompleteCatalog(result);
+          return result.data.filter(item => !item.isDefaultAlias);
+        }));
+      }
+      return catalogs.get(id);
+    };
+  }
+
+  const configClientId = id => (id === 'codex-cli' ? 'codex' : id);
+
+  async function desktopAvailability(inspection, id, models) {
+    const keyId = configClientId(id);
+    const info = inspection.clients.find(row => row.id === keyId);
+    if (info?.status !== 'configured') throwAdmin(info?.error || 'CLIENT_CONFIGURATION_NOT_FOUND', 409);
+    if (keyId === 'vscode') {
+      const compatible = new Set();
+      const checked = new Set();
+      const unavailableModels = [];
+      for (const { id: modelId, target } of inspection.vscodeBindings) {
+        const wire = wireForEndpoint(target.endpoint);
+        const binding = JSON.stringify([target.provider, target.account, modelId, wire]);
+        if (checked.has(binding)) continue;
+        checked.add(binding);
+        const list = await models(target.provider, target.account);
+        const model = list.find(m => m.id === modelId);
+        if (model && supportsVSCodeModel(model, target)) {
+          compatible.add(`${target.provider}/${target.account || ''}/${modelId}`);
+        } else {
+          unavailableModels.push({ id: modelId, wire, provider: target.provider, account: target.account,
+            code: model ? 'MODEL_WIRE_NOT_SUPPORTED' : 'MODEL_NOT_FOUND' });
+        }
+      }
+      return { modelCount: compatible.size, unavailableModels, issue: compatible.size ? null : 'MODEL_NOT_FOUND' };
+    }
+    const list = await models(info.provider, info.providerAccount);
+    const compatible = list.filter(keyId === 'codex' ? supportsCodexResponses : supportsClaudeMessages);
+    const missing = !compatible.length || (keyId === 'codex' && !compatible.some(item => item.id === info.model));
+    return { modelCount: compatible.length, issue: missing ? 'MODEL_NOT_FOUND' : info.configurationIssue };
+  }
+
+  async function verifyDesktop(runtime, id, supplier) {
+    const keyId = configClientId(id);
+    const inspection = await inspectLocalClients(runtime);
+    const scoped = keyId === 'vscode' && supplier ? {
+      ...inspection,
+      vscodeBindings: inspection.vscodeBindings.filter(({ target }) =>
+        target.provider === supplier.provider && target.account === supplier.account),
+    } : inspection;
+    const { issue } = await desktopAvailability(scoped, keyId, clientCatalogs(runtime));
+    if (issue) throwAdmin(issue, 409);
+    const current = await inspectLocalClients(runtime);
+    const target = snapshot => keyId === 'vscode' ? snapshot.vscodeBindings : snapshot.clients.find(row => row.id === keyId);
+    if (JSON.stringify(target(current)) !== JSON.stringify(target(inspection))) throwAdmin('CLIENT_STATE_CHANGED', 409);
+  }
+
+  async function clientInsights(runtime) {
+    const [inspection, sessions, history] = await Promise.all([
+      inspectLocalClients(runtime), antigravity.state(), usageRecords(),
+    ]);
+    const models = clientCatalogs(runtime);
+    const results = [];
+    const now = Date.now();
+    for (const member of hub.members()) {
+      const { id, installation } = member;
+      const keyId = configClientId(id);
+      const info = inspection.clients.find(row => row.id === keyId);
+      const saved = sessions.find(row => `antigravity-${row.client}` === id)?.saved;
+      const health = clientHealth(history.records, keyId, now);
+      const result = { id, health, modelCount: null, restartRequired: false };
+      if (['codex', 'claude'].includes(id)) result.lifecycle = desktopLifecycle(installation);
+      results.push(result);
+      if (!saved && info?.status !== 'configured') continue;
+      try {
+        result.restartRequired = await observeSettings(id, installation, inspection, saved);
+        if (!saved) {
+          Object.assign(result, await desktopAvailability(inspection, keyId, models));
+        } else {
+          const list = await models(saved.provider, saved.account);
+          const compatible = list.filter(item => supportsAntigravity(item, saved.provider === 'unified')
+            && (!saved.model || item.id === saved.model));
+          result.modelCount = compatible.length;
+          if (!saved.model && compatible.length > 32) result.issue = 'ANTIGRAVITY_MODEL_REQUIRED';
+          if (!compatible.length) result.issue = 'MODEL_NOT_FOUND';
+        }
+      } catch (error) {
+        result.issue = error instanceof ProxyError ? error.code : 'PROVIDER_CHECK_FAILED';
+      }
+    }
+    return { results, historyWindow: history.historyWindow, unattributed: clientHealth(history.records, undefined, now).requests };
+  }
+  const state = async runtime => {
+    await hydrateHistory();
+    const loginTask = loginTaskStatus();
+    const inspection = await inspectLocalClients(runtime);
+    const sessions = await antigravity.state();
+    let clientHub;
+    try {
+      await initializeHub(runtime, inspection, sessions);
+      clientHub = { members: hub.members(), job: hub.currentJob() };
+      for (const member of clientHub.members) {
+        const last = records.findLast(record => record.clientId === member.id && ['chat', 'responses', 'messages'].includes(record.action)
+          && record.requestSource === 'client' && Date.now() - Date.parse(record.timestamp) < 24 * 60 * 60_000);
+        if (last) member.lastCall = { id: last.id, outcome: last.outcome, timestamp: last.timestamp };
+      }
+    } catch (error) {
+      clientHub = { members: [], error: error instanceof ProxyError ? error.code : 'CLIENT_STATE_WRITE_FAILED' };
+    }
+    const accounts = await accountStates(AbortSignal.timeout(20_000));
+    const accountsByProvider = new Map(accounts.map(item => [item.providerId, item]));
+    const summaries = {
+      gateway: {
+        status: runtime.closing ? 'degraded' : 'running',
+        url: runtime.url,
+        adminUrl: `${runtime.url}/admin`,
+        startedAt,
+        uptimeSeconds: Math.max(0, Math.floor((Date.now() - Date.parse(startedAt)) / 1000)),
+        host: '127.0.0.1',
+        node: process.version,
+        platform,
+      },
+      providers: definitions.map(provider =>
+        providerSummary(provider.id, inspection, accountsByProvider.get(provider.id))),
+      metrics: metricSummary(records, runtime.active, maximumConcurrent),
+      clients: inspection.clients,
+      antigravity: sessions,
+      clientHub,
+      limits: {
+        maximumConcurrent,
+        maximumRequestBytes: maximum,
+        timeoutMs,
+      },
+      storage: {
+        stateDirectory: displayPath(directory, home) || '仅内存测试状态',
+        serviceInstalled: inspection.serviceInstalled,
+        servicePath: inspection.servicePath,
+        ...(platform === 'win32' ? {
+          loginTask: { name: WINDOWS_LOGIN_TASK, status: await loginTask || 'unknown' },
+          cliPath: fileURLToPath(new URL('./cli.mjs', import.meta.url)),
+          nodePath: process.execPath,
+          windowsStateDirectory: directory,
+        } : {}),
+      },
+      recent: [...records]
+        .filter(record => record.action && record.action !== 'unknown')
+        .reverse()
+        .slice(0, 12),
+      serverTime: new Date().toISOString(),
+    };
+    summaries.health = analyzeRuntimeHealth({
+      records,
+      providers: summaries.providers,
+    });
+    return summaries;
+  };
+
+  const api = async (req, res, requestUrl, runtime) => {
+    const path = requestUrl.pathname;
+    if (req.headers['sec-fetch-site'] === 'cross-site') throwAdmin('INVALID_ADMIN_ORIGIN', 403);
+    if (['POST', 'DELETE'].includes(req.method) && runtime.closing) {
+      throwAdmin('GATEWAY_ADMISSION_STOPPED', 503);
+    }
+    if (req.method === 'GET' && path === '/admin/api/state') {
+      reply(res, 200, await state(runtime));
+      return;
+    }
+    if (req.method === 'GET' && path === '/admin/api/providers/accounts') {
+      const force = requestUrl.searchParams.get('refresh') === 'true';
+      const provider = requestUrl.searchParams.get('provider');
+      if (provider) {
+        if (!definitionById.has(provider)) throwAdmin('INVALID_PROVIDER');
+        reply(res, 200, await accountState(provider, AbortSignal.timeout(20_000), force));
+      } else {
+        reply(res, 200, {
+          object: 'list',
+          data: await accountStates(AbortSignal.timeout(20_000), force),
+        });
+      }
+      return;
+    }
+    if (req.method === 'POST' && path === '/admin/api/providers/accounts/default') {
+      const body = await requestJson(req);
+      if (body.confirm !== true) throwAdmin('PROVIDER_ACCOUNT_CONFIRMATION_REQUIRED', 409);
+      if (!definitionById.has(body.provider)) throwAdmin('INVALID_PROVIDER');
+      const provider = body.provider;
+      const account = validateProviderAccount(provider, body.account);
+      const selected = await providers.setProviderDefaultAccount(
+        provider,
+        account,
+        AbortSignal.timeout(15_000),
+      );
+      accountCache.clear();
+      reply(res, 200, { outcome: 'success', provider, defaultAccount: selected });
+      return;
+    }
+    if (req.method === 'POST' && path === '/admin/api/providers/accounts/assign') {
+      const body = await requestJson(req);
+      if (body.confirm !== true) throwAdmin('PROVIDER_ACCOUNT_ASSIGNMENT_REQUIRED', 409);
+      if (!definitionById.has(body.provider)) throwAdmin('INVALID_PROVIDER');
+      const account = validateProviderAccount(body.provider, body.account);
+      const selected = await providers.assignProviderAccount(
+        body.provider,
+        account,
+        AbortSignal.timeout(20_000),
+      );
+      accountCache.clear();
+      reply(res, 200, {
+        outcome: 'success',
+        provider: body.provider,
+        account: selected,
+      });
+      return;
+    }
+    if (req.method === 'POST' && path === '/admin/api/providers/accounts/login') {
+      const body = await requestJson(req);
+      if (body.confirm !== true) throwAdmin('PROVIDER_LOGIN_CONFIRMATION_REQUIRED', 409);
+      if (!definitionById.has(body.provider)) throwAdmin('INVALID_PROVIDER');
+      const account = body.account
+        ? (body.provider === 'github'
+          ? validateGithubAccount(body.account)
+          : validateProviderAccount(body.provider, body.account))
+        : undefined;
+      reply(res, 202, await providers.startProviderLogin(
+        body.provider,
+        AbortSignal.timeout(20_000),
+        account ? { account } : {},
+      ));
+      return;
+    }
+    if (req.method === 'POST' && path === '/admin/api/providers/accounts/remove') {
+      const body = await requestJson(req);
+      if (body.confirm !== true) throwAdmin('PROVIDER_ACCOUNT_REMOVE_CONFIRMATION_REQUIRED', 409);
+      if (!definitionById.has(body.provider)) throwAdmin('INVALID_PROVIDER');
+      const account = body.provider === 'github'
+        ? validateGithubAccount(body.account)
+        : validateProviderAccount(body.provider, body.account);
+      if (typeof providers.removeProviderAccount !== 'function') {
+        throwAdmin('GITHUB_ACCOUNT_MANAGER_UNAVAILABLE', 503);
+      }
+      const removed = await providers.removeProviderAccount(
+        body.provider,
+        account,
+        AbortSignal.timeout(20_000),
+      );
+      accountCache.clear();
+      for (const cacheKey of [...modelCache.keys()]) {
+        if (cacheKey === body.provider || cacheKey.startsWith(`${body.provider}:`) || cacheKey.startsWith('unified:')) {
+          modelCache.delete(cacheKey);
+        }
+      }
+      providerChecks.delete(body.provider);
+      reply(res, 200, { outcome: 'success', provider: body.provider, account: removed });
+      return;
+    }
+    if (req.method === 'GET' && path === '/admin/api/providers/accounts/login') {
+      const provider = requestUrl.searchParams.get('provider');
+      if (!definitionById.has(provider)) throwAdmin('INVALID_PROVIDER');
+      reply(res, 200, providers.providerLoginStatus(provider) || { status: 'idle', providerId: provider });
+      return;
+    }
+    if (req.method === 'DELETE' && path === '/admin/api/providers/accounts/login') {
+      const provider = requestUrl.searchParams.get('provider');
+      if (!definitionById.has(provider)) throwAdmin('INVALID_PROVIDER');
+      reply(res, 200, providers.cancelProviderLogin(provider)
+        || { status: 'idle', providerId: provider });
+      return;
+    }
+    if (req.method === 'GET' && path === '/admin/api/github/accounts') {
+      const force = requestUrl.searchParams.get('refresh') === 'true';
+      reply(res, 200, await providers.githubAccountList(AbortSignal.timeout(20_000), force));
+      return;
+    }
+    if (req.method === 'POST' && path === '/admin/api/github/accounts/default') {
+      const body = await requestJson(req);
+      if (body.confirm !== true) throwAdmin('GITHUB_ACCOUNT_CONFIRMATION_REQUIRED', 409);
+      const account = validateGithubAccount(body.account);
+      const selected = await providers.setGithubDefaultAccount(account, AbortSignal.timeout(15_000));
+      for (const key of accountCache.keys()) {
+        if (key.startsWith('copilot-quota:')
+          || key.startsWith('billing-scopes:')
+          || key.startsWith('billing:')) accountCache.delete(key);
+      }
+      reply(res, 200, { outcome: 'success', defaultAccount: selected });
+      return;
+    }
+    if (req.method === 'POST' && path === '/admin/api/github/accounts/login') {
+      const body = await requestJson(req);
+      if (body.confirm !== true) throwAdmin('GITHUB_ACCOUNT_LOGIN_CONFIRMATION_REQUIRED', 409);
+      reply(res, 202, await providers.startGithubLogin(AbortSignal.timeout(20_000)));
+      return;
+    }
+    if (req.method === 'GET' && path === '/admin/api/github/accounts/login') {
+      reply(res, 200, providers.githubLoginStatus() || { status: 'idle' });
+      return;
+    }
+    if (req.method === 'DELETE' && path === '/admin/api/github/accounts/login') {
+      reply(res, 200, providers.cancelGithubLogin() || { status: 'idle' });
+      return;
+    }
+    if (req.method === 'GET' && path === '/admin/api/models') {
+      const provider = requestUrl.searchParams.get('provider');
+      const providerAccount = requestUrl.searchParams.get('account') || undefined;
+      const force = requestUrl.searchParams.get('refresh') === 'true';
+      reply(res, 200, await queryModels(runtime, provider, providerAccount, force));
+      return;
+    }
+    if (req.method === 'GET' && path === '/admin/api/logs') {
+      const requestedId = requestUrl.searchParams.get('requestId') || '';
+      const requestedLimit = Number(requestUrl.searchParams.get('limit') || 150);
+      if (!Number.isInteger(requestedLimit) || requestedLimit < 1 || requestedLimit > 500) {
+        throwAdmin('INVALID_LOG_LIMIT');
+      }
+      const value = await readAuditRecords(directory, requestedId ? MAX_USAGE_RECORDS : requestedLimit);
+      const knownIds = new Set(value.records.map(record => record.id));
+      const allMerged = [
+        ...value.records,
+        ...[...records].filter(record => record.id && !knownIds.has(record.id)),
+      ].sort((left, right) => String(left.timestamp).localeCompare(String(right.timestamp)));
+      const merged = allMerged.slice(-requestedLimit);
+      if (requestedId) {
+        const matched = allMerged.findLast(record => record.id === requestedId) || null;
+        reply(res, 200, {
+          object: 'list',
+          data: merged,
+          requestedId,
+          matched,
+          notFoundReason: matched ? null : 'ROTATED_OR_MISSING',
+          malformed: value.malformed,
+          source: value.source,
+        });
+        return;
+      }
+      reply(res, 200, { object: 'list', data: merged, malformed: value.malformed, source: value.source });
+      return;
+    }
+    if (req.method === 'GET' && path === '/admin/api/usage') {
+      const range = requestUrl.searchParams.get('range') || '24h';
+      if (!['1h', '24h', '7d', '30d'].includes(range)) throwAdmin('INVALID_USAGE_RANGE');
+      const account = requestUrl.searchParams.get('account') || undefined;
+      const provider = requestUrl.searchParams.get('provider') || undefined;
+      const loaded = await usageRecords();
+      let all = loaded.records;
+      if (provider) all = all.filter(record => record.provider === provider);
+      if (account) all = all.filter(record =>
+        (record.providerAccount || record.githubAccount) === account);
+      const trendModel = requestUrl.searchParams.get('trendModel') || '';
+      if (trendModel.length > 200) throwAdmin('INVALID_MODEL');
+      reply(res, 200, {
+        ...summarizeInferenceUsage(all, range, Date.now(), trendModel),
+        historyWindow: loaded.historyWindow,
+      });
+      return;
+    }
+    if (req.method === 'GET' && path === '/admin/api/usage/history') {
+      const days = Number(requestUrl.searchParams.get('days') || 90);
+      if (!Number.isInteger(days) || days < 1 || days > 365) throwAdmin('INVALID_HISTORY_DAYS');
+      const loaded = await usageRecords();
+      reply(res, 200, await syncAndReadUsageHistory(directory, loaded.records, { days }));
+      return;
+    }
+    if (req.method === 'POST' && path === '/admin/api/usage/history/settings') {
+      const body = await requestJson(req);
+      if (body.confirm !== true) throwAdmin('USAGE_HISTORY_CONFIRMATION_REQUIRED', 409);
+      reply(res, 200, await updateUsageHistorySettings(directory, {
+        enabled: body.enabled,
+        retentionDays: body.retentionDays,
+        maxBytes: body.maxBytes,
+      }));
+      return;
+    }
+    if (req.method === 'POST' && path === '/admin/api/usage/history/clear') {
+      const body = await requestJson(req);
+      if (body.confirm !== true) throwAdmin('USAGE_HISTORY_CONFIRMATION_REQUIRED', 409);
+      reply(res, 200, await clearUsageHistory(directory));
+      return;
+    }
+    if (req.method === 'GET' && path === '/admin/api/health-analysis') {
+      const current = await state(runtime);
+      reply(res, 200, current.health);
+      return;
+    }
+    if (req.method === 'GET' && path === '/admin/api/quota') {
+      const force = requestUrl.searchParams.get('refresh') === 'true';
+      const account = requestUrl.searchParams.get('account') || undefined;
+      const provider = requestUrl.searchParams.get('provider') || 'github';
+      const resolved = await resolveUsageAccount(
+        provider,
+        account,
+        AbortSignal.timeout(15_000),
+      );
+      const result = await cachedAccountCall(
+        `copilot-quota:${provider}:${resolved}`,
+        3 * 60_000,
+        () => accountUsage.quota(resolved, AbortSignal.timeout(15_000), provider),
+        force,
+      );
+      reply(res, 200, result);
+      return;
+    }
+    if (req.method === 'GET' && path === '/admin/api/billing/scopes') {
+      const force = requestUrl.searchParams.get('refresh') === 'true';
+      const account = requestUrl.searchParams.get('account') || undefined;
+      const provider = requestUrl.searchParams.get('provider') || 'github';
+      const resolved = await resolveUsageAccount(
+        provider,
+        account,
+        AbortSignal.timeout(15_000),
+      );
+      const result = await cachedAccountCall(
+        `billing-scopes:${provider}:${resolved}`,
+        15 * 60_000,
+        () => accountUsage.billingScopes(resolved, AbortSignal.timeout(15_000), provider),
+        force,
+      );
+      reply(res, 200, result);
+      return;
+    }
+    if (req.method === 'GET' && path === '/admin/api/billing') {
+      const now = new Date();
+      const scope = requestUrl.searchParams.get('scope') || 'user';
+      const account = requestUrl.searchParams.get('account');
+      const githubAccount = requestUrl.searchParams.get('githubAccount') || undefined;
+      const provider = requestUrl.searchParams.get('provider') || 'github';
+      const year = Number(requestUrl.searchParams.get('year') || now.getFullYear());
+      const month = Number(requestUrl.searchParams.get('month') || now.getMonth() + 1);
+      const force = requestUrl.searchParams.get('refresh') === 'true';
+      if (!account) throwAdmin('BILLING_ACCOUNT_REQUIRED');
+      if (!['user', 'organization'].includes(scope)) throwAdmin('INVALID_BILLING_SCOPE');
+      if (!/^[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,98}[A-Za-z0-9])?$/.test(account)
+        || account.length > 100) throwAdmin('INVALID_BILLING_ACCOUNT');
+      if (!Number.isInteger(year) || year < 2024 || year > 2100
+        || !Number.isInteger(month) || month < 1 || month > 12) {
+        throwAdmin('INVALID_BILLING_PERIOD');
+      }
+      const resolved = await resolveUsageAccount(
+        provider,
+        githubAccount,
+        AbortSignal.timeout(15_000),
+      );
+      const key = `billing:${provider}:${resolved}:${scope}:${account}:${year}:${month}`;
+      const result = await cachedAccountCall(
+        key,
+        15 * 60_000,
+        () => accountUsage.billing(
+          { scope, account, year, month, githubAccount: resolved, providerId: provider },
+          AbortSignal.timeout(30_000),
+        ),
+        force,
+      );
+      reply(res, 200, result);
+      return;
+    }
+    if (req.method === 'POST' && path === '/admin/api/smoke') {
+      reply(res, 200, await smoke(runtime, await requestJson(req)));
+      return;
+    }
+    if (req.method === 'POST' && path === '/admin/api/configure/preview') {
+      reply(res, 200, await previewClientConfiguration(runtime, await requestJson(req)));
+      return;
+    }
+    if (req.method === 'POST' && path === '/admin/api/configure') {
+      await initializeHub(runtime);
+      const body = await requestJson(req);
+      const result = await clientOperation(body.client, async () => {
+        const job = hub.currentJob();
+        if (job?.client === body.client && !['completed', 'failed', 'cancelled'].includes(job.phase)) {
+          throwAdmin('CLIENT_INSTALL_BUSY', 409);
+        }
+        const configured = await configureClient(runtime, body);
+        await hub.membership(configured.client, true, configured.lifecycle);
+        return configured;
+      });
+      reply(res, 200, result);
+      return;
+    }
+    if (req.method === 'POST' && path === '/admin/api/antigravity/preview') {
+      reply(res, 200, await antigravity.preview(runtime, await requestJson(req)));
+      return;
+    }
+    if (req.method === 'POST' && path === '/admin/api/antigravity/configure') {
+      await initializeHub(runtime);
+      const body = await requestJson(req);
+      if (body.client === 'app' && body.confirm === true) await observeBeforeWrite(runtime, 'antigravity-app');
+      const result = await antigravity.configure(runtime, body);
+      await hub.membership(`antigravity-${body.client}`, true, result);
+      reply(res, 200, result);
+      return;
+    }
+    if (req.method === 'GET' && path === '/admin/api/clients/vscode/models') {
+      const provider = requestUrl.searchParams.get('provider');
+      const account = requestUrl.searchParams.get('account') || null;
+      if (provider === 'unified') {
+        if (account) throwAdmin('AMBIGUOUS_PROVIDER_ACCOUNT');
+      } else if (provider === 'github') validateGithubAccount(account);
+      else if (account) validateProviderAccount(provider, account);
+      const catalog = await queryModels(runtime, provider, account, requestUrl.searchParams.get('refresh') === 'true');
+      assertCompleteCatalog(catalog);
+      const target = await inspectVSCodeTargetGroup({ home, platform, env, url: runtime.url });
+      reply(res, 200, {
+        models: vscodeSetupModels(catalog.data, runtime.url, provider, account),
+        targetGroup: { ready: target.ready, groupName: target.groupName, path: displayPath(target.path, home) },
+      });
+      return;
+    }
+    if (req.method === 'POST' && path === '/admin/api/clients/vscode/configure') {
+      const { provider, account = null, confirm } = await requestJson(req);
+      if (confirm !== true) throwAdmin('CONFIGURATION_CONFIRMATION_REQUIRED', 409);
+      if (provider === 'unified') {
+        if (account) throwAdmin('AMBIGUOUS_PROVIDER_ACCOUNT');
+      } else if (provider === 'github') validateGithubAccount(account);
+      else if (account) validateProviderAccount(provider, account);
+      const catalog = await queryModels(runtime, provider, account);
+      assertCompleteCatalog(catalog);
+      const written = await configureVSCode({
+        home, platform, env, url: runtime.url, provider, providerAccount: account, catalog: catalog.data,
+      });
+      await verifyDesktop(runtime, 'vscode', { provider, account });
+      await initializeHub(runtime);
+      const members = await hub.membership('vscode', true);
+      reply(res, 200, {
+        outcome: 'success',
+        groupName: written.groupName,
+        modelCount: written.modelCount,
+        backupCreated: written.backupCreated,
+        members,
+      });
+      return;
+    }
+    if (req.method === 'POST' && path === '/admin/api/clients/members') {
+      const { client, confirm, supplier } = await requestJson(req);
+      if (confirm !== true) throwAdmin('CONFIGURATION_CONFIRMATION_REQUIRED', 409);
+      if (client !== 'vscode') throwAdmin('CLIENT_CONFIGURATION_NOT_FOUND', 409);
+      await verifyDesktop(runtime, client, supplier);
+      await initializeHub(runtime);
+      reply(res, 200, { members: await hub.membership(client, true) });
+      return;
+    }
+    if (path.startsWith('/admin/api/clients/')) await initializeHub(runtime);
+    if (req.method === 'GET' && path === '/admin/api/clients/insights') {
+      reply(res, 200, await clientInsights(runtime));
+      return;
+    }
+    if (req.method === 'GET' && path === '/admin/api/clients/catalog') {
+      reply(res, 200, hub.catalog(Object.fromEntries(requestUrl.searchParams)));
+      return;
+    }
+    if (req.method === 'POST' && path === '/admin/api/clients/inspect') {
+      const { client } = await requestJson(req);
+      reply(res, 200, await hub.inspect(client));
+      return;
+    }
+    if (req.method === 'POST' && path === '/admin/api/clients/run') {
+      const body = await requestJson(req);
+      if (body.confirm !== true) throwAdmin('CONFIGURATION_CONFIRMATION_REQUIRED', 409);
+      const result = await clientOperation(body.client, () => hub.runClient(body.client, body.action,
+        client => antigravity.launchSaved(runtime, client, body.target), id => verifyDesktop(runtime, id)));
+      reply(res, 200, result);
+      return;
+    }
+    if (req.method === 'POST' && path === '/admin/api/clients/connect/preview') {
+      const { summary } = await connectionPlan(runtime, await requestJson(req));
+      reply(res, 200, summary);
+      return;
+    }
+    if (req.method === 'POST' && path === '/admin/api/clients/connect') {
+      const result = await connect(runtime, await requestJson(req));
+      reply(res, result.job ? 202 : 200, result);
+      return;
+    }
+    const removeMember = /^\/admin\/api\/clients\/members\/([\w-]+)$/.exec(path);
+    if (req.method === 'DELETE' && removeMember) {
+      if (requestUrl.searchParams.get('confirm') !== 'true') throwAdmin('CONFIGURATION_CONFIRMATION_REQUIRED', 409);
+      reply(res, 200, { members: await clientOperation(removeMember[1], () => hub.membership(removeMember[1], false)) });
+      return;
+    }
+    if (req.method === 'POST' && path === '/admin/api/clients/install/preview') {
+      reply(res, 200, await hub.plan((await requestJson(req)).client));
+      return;
+    }
+    if (req.method === 'POST' && path === '/admin/api/clients/install') {
+      reply(res, 202, await hub.start(await requestJson(req)));
+      return;
+    }
+    const job = /^\/admin\/api\/clients\/jobs\/([\da-f-]+)(\/cancel)?$/.exec(path);
+    if (job && req.method === (job[2] ? 'POST' : 'GET')) {
+      reply(res, 200, hub.job(job[1], Boolean(job[2])));
+      return;
+    }
+    if (req.method === 'POST' && path === '/admin/api/clients/restart') {
+      const body = await requestJson(req);
+      if (body.confirm !== true) throwAdmin('CLIENT_RESTART_CONFIRMATION_REQUIRED', 409);
+      if (!['codex', 'claude'].includes(body.client)) throwAdmin('INVALID_CLIENT');
+      const result = await clientOperation(body.client, async () => {
+        await verifyDesktop(runtime, body.client);
+        const item = await hub.inspect(body.client);
+        if (!item.added) throwAdmin('CLIENT_CONFIGURATION_NOT_FOUND', 409);
+        const lifecycle = desktopLifecycle(item.installation);
+        if (lifecycle.issue) throwAdmin(lifecycle.issue, 409);
+        if (lifecycle.action !== 'restart' || body.revision !== lifecycle.revision) throwAdmin('CLIENT_STATE_CHANGED', 409);
+        const execution = await applyDesktopLifecycle(body.client, 'restart', item.installation);
+        await hub.membership(body.client, true, execution);
+        return execution;
+      });
+      reply(res, 200, result);
+      return;
+    }
+    if (req.method === 'GET' && path === '/admin/api/clients/backups') {
+      const client = configClientId(requestUrl.searchParams.get('client'));
+      const listed = await listClientBackups({ client, home, platform, env, directory });
+      reply(res, 200, {
+        client: listed.client,
+        targetPath: displayPath(listed.targetRawPath, home),
+        currentHash: listed.currentHash,
+        backups: listed.backups,
+      });
+      return;
+    }
+    if (req.method === 'POST' && path === '/admin/api/clients/restore/preview') {
+      const body = await requestJson(req);
+      const preview = await previewClientRestore({
+        client: configClientId(body.client),
+        backupId: body.backupId,
+        directory,
+        home,
+        platform,
+        env,
+      });
+      reply(res, 200, {
+        outcome: 'preview',
+        client: preview.client,
+        backupId: preview.backupId,
+        targetPath: displayPath(preview.targetRawPath, home),
+        currentHash: preview.currentHash,
+        backupHash: preview.backupHash,
+        diffPreview: preview.diffPreview,
+        note: preview.note,
+      });
+      return;
+    }
+    if (req.method === 'POST' && path === '/admin/api/clients/restore') {
+      const body = await requestJson(req);
+      if (body.confirm !== true) throwAdmin('RESTORE_CONFIRMATION_REQUIRED', 409);
+      const restored = await clientOperation(body.client, async () => {
+        await observeBeforeWrite(runtime, body.client);
+        return restoreClientBackup({
+          client: body.client,
+          backupId: body.backupId,
+          directory,
+          expectedCurrentHash: body.expectedCurrentHash,
+          expectedBackupHash: body.expectedBackupHash,
+          home,
+          platform,
+          env,
+        });
+      });
+      reply(res, 200, {
+        outcome: 'success',
+        client: restored.client,
+        backupId: restored.backupId,
+        restoredPath: displayPath(restored.restoredPath, home),
+        safetyBackupCreated: restored.safetyBackupCreated,
+      });
+      return;
+    }
+    throwAdmin('ADMIN_ROUTE_NOT_FOUND', 404);
+  };
+
+  return {
+    close: () => Promise.all([antigravity.close(), hub.close()]),
+    async beforeCodexSync(url) {
+      await initializeHub({ url });
+      await observeBeforeWrite({ url }, 'codex');
+    },
+    record(record) {
+      remember(record);
+    },
+    async handle(req, res, runtime) {
+      if (req.headers.host !== runtime.authority) {
+        failure(res, 403, 'INVALID_ORIGIN', '请求未通过本机来源校验。');
+        return;
+      }
+      const origin = requestOrigin(runtime.authority);
+      const suppliedOrigin = req.headers.origin;
+      if (suppliedOrigin && suppliedOrigin !== origin) {
+        failure(res, 403, 'INVALID_ORIGIN', '请求未通过本机来源校验。');
+        return;
+      }
+      let requestUrl;
+      try { requestUrl = new URL(req.url, origin); }
+      catch { failure(res, 400, 'INVALID_ADMIN_URL'); return; }
+      try {
+        const asset = STATIC_ASSETS.get(requestUrl.pathname);
+        if (asset) {
+          if (req.method !== 'GET') throwAdmin('ADMIN_METHOD_NOT_ALLOWED', 405);
+          if (requestUrl.pathname === '/admin' || requestUrl.pathname === '/admin/') {
+            if (!validSession(req)) issueSession(res);
+          }
+          const data = await readFile(new URL(asset[0], import.meta.url));
+          send(res, 200, asset[1], data);
+          return;
+        }
+        if (!requestUrl.pathname.startsWith('/admin/api/')) {
+          throwAdmin('ADMIN_ROUTE_NOT_FOUND', 404);
+        }
+        if (!validSession(req)) throwAdmin('ADMIN_SESSION_REQUIRED', 401);
+        if (['POST', 'DELETE'].includes(req.method) && suppliedOrigin !== origin) {
+          throwAdmin('ADMIN_CSRF_ORIGIN_REQUIRED', 403);
+        }
+        if (req.method === 'POST' && !req.headers['content-type']?.startsWith('application/json')) {
+          throwAdmin('ADMIN_JSON_CONTENT_TYPE_REQUIRED', 415);
+        }
+        await api(req, res, requestUrl, runtime);
+      } catch (error) {
+        if (res.headersSent) {
+          res.destroy();
+          return;
+        }
+        const code = error instanceof ProxyError ? error.code : 'ADMIN_OPERATION_FAILED';
+        const status = error instanceof ProxyError ? error.status : 500;
+        if (!(error instanceof ProxyError)) {
+          process.stderr.write('ADMIN_OPERATION_FAILED\n');
+        }
+        failure(res, status, code, {
+          ADMIN_SESSION_REQUIRED: '管理会话已过期，请刷新页面。',
+          INVALID_ADMIN_ORIGIN: '仅允许来自本机控制台的请求。',
+          ADMIN_CSRF_ORIGIN_REQUIRED: '缺少同源请求标识。',
+          M365_PROVIDER_DISABLED: '当前平台不支持 M365 Copilot。',
+          GITHUB_LOGIN_REQUIRED: 'GitHub Copilot 尚未通过 gh 登录。',
+          M365_LOGIN_REQUIRED: '请先在 Windows 上通过 CLI 完成 M365 登录。',
+          MODEL_NOT_FOUND: '所选模型不在实时目录中。',
+          MODEL_WIRE_NOT_SUPPORTED: '所选模型不支持该协议。',
+          INCOMPLETE_MODEL_CATALOG: '模型目录不完整或处于陈旧缓存状态，为保护现有客户端配置已取消写入，请先刷新确认目录完整后再重试。',
+          CONFIG_FILE_CHANGED_SINCE_PREVIEW: '目标配置文件在预览后已被外部修改，请重新预览最新差异后再写入。',
+          CONFIG_TARGET_CHANGED_SINCE_PREVIEW: '目标或模型目录已变化，请重新预览。',
+          CONFIG_PREVIEW_REQUIRED: '写入前请先预览当前目标。',
+          CLIENT_RESTART_CONFIRMATION_REQUIRED: '请先确认重启客户端应用。',
+          RESTORE_CONFIRMATION_REQUIRED: '请先确认恢复备份配置。',
+          RESTORE_PREVIEW_REQUIRED: '请重新预览当前文件和备份后再确认。',
+          UNSUPPORTED_RESTORE_FORMAT: '不能可靠识别受管配置，请手动核对备份。',
+          UNMANAGED_BACKUP: '这不是网关受管配置，请手动核对备份。',
+          CLAUDE_RESTORE_PROFILE_UNAVAILABLE: '原配置项已不存在或当前配置库不支持切换。',
+          BACKUP_NOT_FOUND: '未找到指定的备份文件。',
+          INVALID_BACKUP_ID: '无效的备份文件名。',
+          USAGE_HISTORY_CONFIRMATION_REQUIRED: '请确认变更本机长期用量设置。',
+          VSCODE_MANUAL_SECRET_REQUIRED: 'VS Code 密钥必须通过原生 Secret Storage 配置。',
+          COPILOT_QUOTA_HTTP_401: 'GitHub 凭据已失效，请重新登录 gh。',
+          COPILOT_QUOTA_HTTP_403: '当前 GitHub 账户不能读取 Copilot 周期额度。',
+          BILLING_USER_HTTP_401: 'GitHub 凭据已失效，请重新登录 gh。',
+          BILLING_USER_HTTP_403: '当前凭据不能读取 GitHub 账单账户。',
+          GITHUB_ACCOUNT_LOGIN_CONFIRMATION_REQUIRED: '请先确认发起 GitHub 设备登录。',
+          GITHUB_ACCOUNT_MANAGER_UNAVAILABLE: '当前测试实例不支持交互式 GitHub 登录。',
+          GITHUB_CLI_NOT_FOUND: '未找到 gh，请先安装 GitHub CLI。',
+          GITHUB_ACCOUNT_NOT_FOUND: '该账户未出现在 gh 的已登录账户中。',
+          GITHUB_ACCOUNT_UNAVAILABLE: '该 GitHub 凭据当前不可用。',
+          PROVIDER_ACCOUNT_REMOVE_CONFIRMATION_REQUIRED: '请先确认删除该账户。',
+          GITHUB_ACCOUNT_REMOVE_FAILED: '无法从本机 gh 凭据中移除该账户。',
+        }[code] || code, { requestId: error?.requestId, phase: error?.phase });
+      }
+    },
+  };
+}
