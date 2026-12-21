@@ -6,6 +6,8 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { githubEnvironment } from '../auth.mjs';
+import { verifyPayload } from '../packages/bootstrap/payload.mjs';
+import { verifyCliArchive } from '../scripts/release.mjs';
 import source from '../package.json' with { type: 'json' };
 
 const npm = process.env.npm_execpath;
@@ -13,6 +15,7 @@ if (!npm) throw new Error('Run npm run verify:cli');
 const name = 'rockfox-camp-cli';
 const archive = resolve(process.argv[2] ?? `dist/${name}-${source.version}.tgz`);
 await access(archive);
+const receipt = process.argv[2] ? null : await verifyCliArchive(archive);
 const prefix = await mkdtemp(join(tmpdir(), 'camp-cli-install-'));
 const directory = join(prefix, 'state');
 const env = { ...githubEnvironment(), COPILOT_PROXY_HOME: directory };
@@ -38,12 +41,16 @@ try {
   assert.equal(pkg.version, source.version);
   assert(!pkg.private && !pkg.devDependencies && !pkg.scripts);
   assert.deepEqual(pkg.bin, source.bin);
+  const payload = await verifyPayload(root, source.version, process.env.GITHUB_SHA);
+  if (receipt) assert.equal(payload.payloadSha256, receipt.payloadSha256);
   for (const bin of Object.keys(source.bin)) assert.equal(await run(bin, '--version'), source.version);
   assert.equal(JSON.parse(await run('rockfox-camp', 'status', '--json')).data.status, 'stopped');
   await assert.rejects(access(directory), { code: 'ENOENT' });
   const { startCampServer } = await import(pathToFileURL(join(root, 'packages', 'server', 'runtime.mjs')).href);
   instance = await startCampServer({ home: join(prefix, 'home'), directory, env: {}, port: 0,
     providers: { setCatalogChangeListener() {}, startCatalogRefresh() {}, close() {} }, notify: async () => {} });
+  const info = JSON.parse(await run('rockfox-camp', 'status', '--json')).data;
+  for (const field of ['revision', 'protocol', 'stateFormat', 'payloadSha256']) assert.equal(info[field], payload[field]);
   const url = await run('rockfox-camp', 'portal', '--page', 'clients', '--print-url');
   assert.equal(url, `${instance.url}/admin#clients`);
   assert.match(await (await fetch(url)).text(), /Rockfox Camp/);

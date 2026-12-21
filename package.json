@@ -17,6 +17,8 @@
     "stage:desktop": "npm run pack:cli && node scripts/stage-desktop.mjs",
     "build:desktop": "npm run stage:desktop && cargo build --locked --manifest-path apps/desktop/Cargo.toml",
     "verify:desktop": "cargo build --locked --manifest-path apps/desktop/Cargo.toml --example webview && node test/verify-desktop.mjs",
+    "release:record": "node scripts/release.mjs",
+    "release:manifest": "node scripts/release.mjs",
     "start": "node cli.mjs serve",
     "test": "node --test test/*.test.mjs",
     "test:browser": "node test/browser.mjs"

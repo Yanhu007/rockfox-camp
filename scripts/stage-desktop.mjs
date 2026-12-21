@@ -1,10 +1,12 @@
 import { execFileSync } from 'node:child_process';
-import { chmod, copyFile, cp, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, cp, mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { githubEnvironment } from '../auth.mjs';
 import { CLIENT_REGISTRY } from '../clientRegistry.mjs';
 import { PROVIDER_DEFINITIONS } from '../providerRegistry.mjs';
+import { verifyPayload } from '../packages/bootstrap/payload.mjs';
+import { artifactName, verifyCliArchive } from './release.mjs';
 import source from '../package.json' with { type: 'json' };
 
 const npm = process.env.npm_execpath;
@@ -17,7 +19,8 @@ const base = resolve(import.meta.dirname, '..');
 const desktop = join(base, 'apps', 'desktop');
 const gen = join(desktop, 'gen');
 const runtime = join(gen, 'runtime');
-const archive = join(base, 'dist', `rockfox-camp-cli-${source.version}.tgz`);
+const archive = join(base, 'dist', artifactName(source.version, 'cli'));
+const record = await verifyCliArchive(archive);
 const windows = process.platform === 'win32';
 await mkdir(gen, { recursive: true });
 const stage = await mkdtemp(join(gen, 'stage-'));
@@ -31,8 +34,8 @@ try {
     await rm(join(stage, 'node_modules', '.bin'), { recursive: true, force: true });
   }
   execFileSync('tar', ['-xf', archive, '--strip-components=1'], options);
-  const pkg = JSON.parse(await readFile(join(stage, 'package.json'), 'utf8'));
-  if (pkg.name !== 'rockfox-camp-cli' || pkg.version !== source.version) throw new Error('Mismatched Camp payload');
+  const payload = await verifyPayload(stage, source.version, record.revision);
+  if (payload.payloadSha256 !== record.payloadSha256) throw new Error('Unexpected desktop payload');
   const node = windows ? 'node.exe' : 'node';
   await copyFile(process.execPath, join(stage, node));
   if (!windows) await chmod(join(stage, node), 0o755);

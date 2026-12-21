@@ -1,0 +1,91 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { dirname, join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { cp, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import source from '../package.json' with { type: 'json' };
+import { describePayload, verifyPayload } from '../packages/bootstrap/payload.mjs';
+import { artifactName, assembleRelease, recordApp, recordArtifact, releaseManifest } from '../scripts/release.mjs';
+
+const revision = process.env.GITHUB_SHA ?? 'a'.repeat(40);
+const { version } = source;
+const tag = `v${version}`;
+
+test('release names retain the prerelease, product, platform and architecture', () => {
+  assert.equal(artifactName('1.2.3-rc.2', 'windows-arm64'), 'Rockfox-Camp-1.2.3-rc.2-windows-arm64.exe');
+  assert.equal(artifactName('1.2.3', 'macos-x64'), 'Rockfox-Camp-1.2.3-macos-x64.dmg');
+  assert.equal(artifactName('1.2.3', 'cli'), 'rockfox-camp-cli-1.2.3.tgz');
+  for (const value of ['v1.2.3', '1.2', '1.2.3-01', '1.2.3/rc', '01.2.3']) {
+    assert.throws(() => artifactName(value, 'cli'), /version/);
+  }
+  for (const target of ['x64', 'win32-x64', 'macos', 'windows-x86']) {
+    assert.throws(() => artifactName(version, target), /target/);
+  }
+});
+
+// Minimal inert headers only. Signing and actual installer behavior are separate release gates.
+function header(target) {
+  const data = Buffer.alloc(128);
+  if (target.startsWith('windows-')) {
+    data.write('MZ');
+    data.writeUInt32LE(64, 60);
+    data.write('PE', 64);
+    data.writeUInt16LE(target.endsWith('arm64') ? 0xaa64 : target.endsWith('x86') ? 0x14c : 0x8664, 68);
+  } else {
+    data.writeUInt32LE(0xfeedfacf);
+    data.writeUInt32LE(target.endsWith('x64') ? 0x01000007 : 0x0100000c, 4);
+  }
+  return data;
+}
+
+test('five records bind the actual files, shared payload, native architectures and one revision', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'camp-manifest-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const dir = join(root, 'out');
+  await mkdir(dir);
+  const pkg = join(root, 'package');
+  const files = ['server.mjs', 'cli.mjs', 'admin/index.html', 'admin/app.js', 'packages/server/runtime.mjs',
+    'packages/contracts/operations.mjs', 'broker-worker.mjs', 'LICENSE'];
+  for (const file of files) {
+    await mkdir(dirname(join(pkg, file)), { recursive: true });
+    await writeFile(join(pkg, file), `fixture ${file}`);
+  }
+  const camp = await describePayload(pkg, files, revision);
+  await writeFile(join(pkg, 'package.json'), JSON.stringify({ name: 'rockfox-camp-cli', version, bin: source.bin, camp }));
+  const cli = join(dir, artifactName(version, 'cli'));
+  execFileSync('tar', ['-czf', cli, '-C', root, 'package']);
+  const records = [await recordArtifact(cli, 'cli', camp)];
+  await assert.rejects(releaseManifest(dir, tag, revision), /Missing release targets/);
+  for (const target of ['windows-x64', 'windows-arm64', 'macos-x64', 'macos-arm64']) {
+    const installed = join(root, target);
+    const windows = target.startsWith('windows-');
+    const runtime = windows ? join(installed, 'runtime') : join(installed, 'Contents', 'Resources', 'runtime');
+    const app = windows ? join(installed, 'rockfox-camp.exe') : join(installed, 'Contents', 'MacOS', 'rockfox-camp');
+    const file = join(dir, artifactName(version, target));
+    await cp(pkg, runtime, { recursive: true });
+    await mkdir(dirname(app), { recursive: true });
+    await writeFile(app, header(target));
+    await writeFile(file, windows ? header('windows-x86') : Buffer.concat([Buffer.from('koly'), Buffer.alloc(508)]));
+    const node = join(runtime, windows ? 'node.exe' : 'node');
+    const record = () => recordApp(file, installed, windows ? 'win32' : 'darwin');
+    await writeFile(node, header(windows ? 'macos-x64' : 'windows-arm64'));
+    await assert.rejects(record(), /targets differ/);
+    await writeFile(node, header(target));
+    records.push(await record());
+  }
+  const release = await releaseManifest(dir, tag, revision);
+  assert.deepEqual(release.artifacts.map(a => a.name), records.map(a => a.name));
+  assert.equal(release.payloadSha256, camp.payloadSha256);
+  const assemble = rows => assembleRelease(rows, { tag, version, revision });
+  assert.throws(() => assemble([...records, records[1]]), /Duplicate/);
+  for (const change of [{ name: 'Rockfox-Camp-0.1.0-windows-x64-setup.exe' }, { name: 'Rockfox-Camp-0.1.0-x64.exe' },
+    { revision: null }, { stateFormat: 0 }, { protocol: 99 }, { payloadSha256: '0'.repeat(64) }]) {
+    assert.throws(() => assemble([records[0], { ...records[1], ...change }, ...records.slice(2)]), /Inconsistent/);
+  }
+  await assert.rejects(releaseManifest(dir, 'vwrong', revision), /tag/);
+  await writeFile(join(pkg, 'admin', 'app.js'), 'changed');
+  await assert.rejects(verifyPayload(pkg, version), /digest mismatch/);
+  await writeFile(join(dir, records[1].name), header('windows-arm64'));
+  await assert.rejects(releaseManifest(dir, tag, revision), /digest mismatch/);
+});

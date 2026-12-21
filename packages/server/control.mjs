@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path';
 import { createLoopbackCertificate } from '../../antigravity.mjs';
 import { ProxyError, writePrivate } from '../../state.mjs';
 import { CONTROL_FILE, controlPath, MAX_REQUEST } from '../control-client/index.mjs';
-import { CONTROL_VERSION, operations } from '../contracts/operations.mjs';
+import { CONTROL_VERSION, STATE_FORMAT, operations } from '../contracts/operations.mjs';
 import manifest from '../../package.json' with { type: 'json' };
 
 async function prepareUnixSocket(path) {
@@ -80,7 +80,8 @@ export async function acquireControl(directory) {
       if (!gateway) throw new ProxyError('SERVER_NOT_READY', 503);
       let data;
       if (operation === 'server.info') {
-        data = { instanceId, protocol: CONTROL_VERSION, version: manifest.version, url: gateway.url, pid: process.pid,
+        data = { instanceId, protocol: CONTROL_VERSION, stateFormat: STATE_FORMAT, version: manifest.version,
+          revision: manifest.camp?.revision ?? null, payloadSha256: manifest.camp?.payloadSha256 ?? null, url: gateway.url, pid: process.pid,
           ...gateway.activity(), operations: operations.filter(op => !op.legacy).map(op => op.id) };
       } else if (operation === 'server.stop') {
         if (input?.confirm !== true) throw new ProxyError('SERVER_STOP_CONFIRMATION_REQUIRED', 409);

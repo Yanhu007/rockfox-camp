@@ -8,6 +8,21 @@
 
 在根目录依次执行 `npm run pack:cli` 和 `npm run verify:cli`。第一步校验源文件，将运行模块、Portal、说明和许可打入 `dist/rockfox-camp-cli-<version>.tgz`。第二步在临时全局前缀中实际安装同一个包，核对两个命令、离线状态、模拟服务、管理页面与六个客户端，并验证卸载保留私有数据。自定义输出目录用 `npm run pack:cli -- --out DIR`，验证时用 `npm run verify:cli -- ARCHIVE`。这些命令不发布 npm 包或修改正式服务。
 
+## 公共载荷和发布清单
+
+CLI 归档是两个产品共享的业务载荷。打包前统一文本换行为 LF，避免 npm 安装时改写 Windows 上的命令首行。包内 `package.json` 的 `camp` 字段记录源码提交、控制协议、整个状态目录的兼容代次、文件清单及其 SHA-256。兼容代次不是单个文件的版本号，无法安全回退的状态变更须提升 `STATE_FORMAT`。运行时的 `status --json` 可核对相同标识。原生启动器、Node 和平台依赖不计入共享摘要，由最终制品摘要覆盖。
+
+`pack:cli` 同时写出同名 `.tgz.camp.json` 构建记录。Actions 使用 `GITHUB_SHA`；本地仅从干净提交制作候选时传 `--revision` 和完整提交 SHA。不传时记录为 `null`，可用于开发但不能汇总为发布清单。平台装配前核对归档、包名、命令和源码，解包后复算逐文件摘要。
+
+在目标平台从对应制品安装并核验后，执行以下命令。`INSTALL_ROOT` 在 Windows 指安装目录，在 macOS 指 `.app` 目录。使用最终签名、时间戳或公证装订后的原始制品；文件变化后须重新验收和记录。
+
+```sh
+npm run release:record -- --app "$INSTALLER" --installed "$INSTALL_ROOT"
+npm run --silent release:manifest -- --dir "$ARTIFACTS" --tag "$TAG" --revision "$SHA"
+```
+
+[记录工具](../scripts/release.mjs)核对安装包类型，从安装后的应用及其 Node 可执行文件读取目标架构，不把 NSIS 引导器的架构当成应用架构。在空的 `ARTIFACTS` 目录汇集一个 CLI、四个 [App 制品](product-plan.md#发布命名)和各自同名 `.camp.json`，再执行第二条命令。标准输出为 JSON；清单写到该目录之外。缺失、额外文件、重名、标签或版本不符、混用源码或公共载荷、制品被替换均阻止汇总。摘要和构建记录不能证明签名、来源或安装成功；这些命令不发布、不改标签。
+
 ## 桌面开发版
 
 在目标系统与架构上使用独立 Node.js、npm、系统 `tar` 和 rustup。仓库[锁定 Rust 工具链](../rust-toolchain.toml)，避免 Cargo 中间目录布局变化导致 Tauri 将运行资源复制到程序目录之外。升级工具链时须从空构建目录重验 `runtime/` 及实际启动。Windows 需要 MSVC、Windows SDK 和 WebView2；macOS 需要 Xcode 命令行工具及 WKWebView。开发构建不要求安装全局 Camp CLI 或 Tauri CLI。根目录安装开发依赖后执行：

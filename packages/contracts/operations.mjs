@@ -1,6 +1,8 @@
 import { ProxyError } from '../../state.mjs';
 
 export const CONTROL_VERSION = 1;
+// Compatibility epoch of the complete state directory, independent of individual JSON file versions.
+export const STATE_FORMAT = 1;
 export const PORTAL_PAGES = ['overview', 'connections', 'models', 'clients', 'usage', 'diagnostics', 'settings'];
 
 // The IPC transport accepts operation IDs, never a caller-supplied URL or executable.
