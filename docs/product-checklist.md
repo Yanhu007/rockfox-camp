@@ -69,6 +69,7 @@
 - [x] **M3.4b** [组合输入回归](../test/browser.mjs)覆盖选词期间方向键、Enter 和 Esc 不误选、不退出，提交后只查一次；异步诊断响应不替换输入中的文本框。Chromium 用 CDP 驱动组合输入，WebKit 用合成事件；不替代 Windows 或 macOS 系统输入法人工验收。
 - [x] **M3.4b.1** 添加客户端时立即聚焦搜索框，返回目录时还原所选项。[焦点回归](../test/browser.mjs)验证快速切换到其他控件不会被下一帧抢回，键盘测试从实际自动焦点开始。
 - [x] **M3.4c** 工作台抽屉的 Tab 和 Shift+Tab 在对话框内循环，不进入遮罩。[桌面设置](../apps/desktop/ui/settings.js)关联开关及操作影响说明，确认时先聚焦取消，Esc 取消不写入，操作后恢复焦点。Windows 上用 Chromium 和 WebKit 演练，使用替代系统接口，不代替读屏软件验收。
+- [x] **M3.4d** [原生窗口](../apps/desktop/src/lib.rs)已在前台时不重复显示和抢焦。Windows x64 实测隐藏、最小化、125% 缩放和恢复原页，派发与页面反馈分别计时。[较早的 macOS Intel 样本](https://github.com/Yanhu007/rockfox-camp/actions/runs/50865790688/job/156999600398)菜单 P95 为 137.8 ms，高于建议的 100 ms；[ARM64 样本](https://github.com/Yanhu007/rockfox-camp/actions/runs/50865790688/job/156999600470)为 59.8 ms。两者都不是本次优化后的结论。
 - [ ] **M3.4** Windows 与 macOS 分别实测窗口、输入法、键盘、缩放、无障碍、通知和恢复；记录热态菜单反馈与窗口恢复 P95。
 - [x] **M3.5** [两种顺序与跨端演练](ci-and-release.md#混装与跨入口任务)在 Windows x64 用隔离 npm 全局安装和 Release 程序目录部署通过。CLI 发起 Codex CLI 接入，App 观察同一任务，独立浏览器确认结果，退出 App 后 CLI 仍可查询相同实例和任务。模拟客户端仅下载和新建会话各一次；系统安装包见 M4.2、M4.3。
 

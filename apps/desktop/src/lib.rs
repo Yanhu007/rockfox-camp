@@ -148,16 +148,23 @@ async fn connect(window: WebviewWindow, start: bool) -> Result<(), String> {
 }
 
 fn show_main(app: &AppHandle) -> tauri::Result<()> {
-    #[cfg(target_os = "macos")]
-    app.show()?;
     if let Some(window) = app.get_webview_window("main") {
-        if !window.is_visible()? && recovery(&window.url()?) {
+        let visible = window.is_visible()?;
+        let minimized = window.is_minimized()?;
+        if visible && !minimized && window.is_focused()? {
+            return Ok(());
+        }
+        #[cfg(target_os = "macos")]
+        app.show()?;
+        if !visible && recovery(&window.url()?) {
             window.navigate(Url::parse(RECOVERY).unwrap())?;
         }
-        if window.is_minimized()? {
+        if minimized {
             window.unminimize()?;
         }
-        window.show()?;
+        if !visible {
+            window.show()?;
+        }
         window.set_focus()?;
     }
     Ok(())

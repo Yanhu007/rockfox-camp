@@ -114,26 +114,27 @@ fn measure_warm_window(window: &WebviewWindow) -> Result<()> {
         return true;
     })()"#,
     )?;
-    let measure = |action: &str, view: &str, index: usize| -> Result<f64> {
+    let measure = |action: &str, view: &str, index: usize| -> Result<(f64, f64)> {
         let ready = format!("window.campFrameReady?.('{view}', {index}) === true");
         let start = Instant::now();
         rockfox_camp::handle_menu(window.app_handle(), action);
+        let dispatched = start.elapsed().as_secs_f64() * 1000.0;
         wait_until(window, &ready, Duration::from_millis(4))?;
         if !window.is_visible()? || window.is_minimized()? {
             return Err("The ready WebView is not visible".into());
         }
-        Ok(start.elapsed().as_secs_f64() * 1000.0)
+        Ok((dispatched, start.elapsed().as_secs_f64() * 1000.0))
     };
     for i in 0..22 {
         let (action, view) = &pages[i % pages.len()];
-        let menu = measure(action, view, 2 * i)?;
+        let (dispatch, menu) = measure(action, view, 2 * i)?;
         thread::sleep(Duration::from_millis(500));
         window.close()?;
         wait_visible(window, false)?;
         thread::sleep(Duration::from_millis(350));
-        let restore = measure(&open, view, 2 * i + 1)?;
+        let (_, restore) = measure(&open, view, 2 * i + 1)?;
         if i >= 2 {
-            println!("timing:{{\"menu\":{menu},\"restore\":{restore}}}");
+            println!("timing:{{\"dispatch\":{dispatch},\"menu\":{menu},\"restore\":{restore}}}");
         }
     }
     Ok(())
@@ -176,10 +177,31 @@ fn check(window: &WebviewWindow) -> Result<()> {
         return Err("A second window was created".into());
     }
     checkpoint(window.url()?.as_str())?;
+    let app = window.app_handle();
+    window.minimize()?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !window.is_minimized()? {
+        if Instant::now() >= deadline {
+            return Err("Window did not minimize".into());
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    rockfox_camp::handle_menu(app, "camp.open");
+    wait_visible(window, true)?;
+    wait_for(
+        window,
+        "location.hash === '#clients' && (window.campInitialWidth = innerWidth) > 0",
+    )?;
+    window.set_zoom(1.25)?;
+    wait_for(window, "innerWidth < window.campInitialWidth && document.documentElement.scrollWidth <= innerWidth + 1")?;
+    window.set_zoom(1.0)?;
+    wait_for(
+        window,
+        "Math.abs(innerWidth - window.campInitialWidth) <= 1 && location.hash === '#clients'",
+    )?;
     if std::env::args_os().any(|arg| arg == "--timings") {
         measure_warm_window(window)?;
     }
-    let app = window.app_handle();
     rockfox_camp::handle_menu(app, &wait_menu(window, "camp.add", "添加客户端")?);
     wait_for(window, "!!document.querySelector('#clientSearch')")?;
     window.eval("document.querySelector('#drawerClose').click()")?;

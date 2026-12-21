@@ -200,10 +200,14 @@ try {
   assert.deepEqual(notices, ['notice:客户端任务已完成，请查看配置和启动结果。']);
   if (measure) {
     assert.equal(timings.length, 20);
+    assert(timings.every(row => row.dispatch >= 0 && row.dispatch <= row.menu));
+    const rank = Math.ceil(timings.length * 0.95) - 1;
+    const dispatch = timings.map(row => row.dispatch).sort((a, b) => a - b)[rank];
+    console.log(`${process.platform}-${process.arch} menu dispatch only P95=${dispatch.toFixed(1)}ms`);
     for (const [name, target] of [['menu', 100], ['restore', 500]]) {
       const samples = timings.map(row => row[name]).sort((a, b) => a - b);
       assert(samples.every(ms => Number.isFinite(ms) && ms > 0));
-      const p95 = samples[Math.ceil(samples.length * 0.95) - 1];
+      const p95 = samples[rank];
       console.log(`${process.platform}-${process.arch} warm ${name} n=${samples.length} P95=${p95.toFixed(1)}ms ` +
         `(${p95 <= target ? 'within' : 'above'} ${target}ms target)`);
     }
