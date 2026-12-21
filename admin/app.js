@@ -1441,7 +1441,11 @@ function openDrawer({ eyebrow = '操作', title, body, footer = '' }) {
   elements.drawerFooter.innerHTML = footer;
   elements.drawerLayer.hidden = false;
   document.body.style.overflow = 'hidden';
-  requestAnimationFrame(() => elements.drawerClose.focus());
+  requestAnimationFrame(() => {
+    if (!elements.drawerLayer.hidden && !elements.drawerLayer.contains(document.activeElement)) {
+      elements.drawerClose.focus({ preventScroll: true });
+    }
+  });
 }
 
 function safeLoginVerificationUrl(value, expectedHost) {

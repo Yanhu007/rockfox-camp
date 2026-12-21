@@ -246,12 +246,9 @@ export function createHubUI({ store, elements, api, post, openDrawer, closeDrawe
     };
     if (restore && search.entries) renderResults(body.querySelector('#clientResults'));
     else results();
-    requestAnimationFrame(() => {
-      if (!current(seq)) return;
-      const focused = restore && [...body.querySelectorAll('.hub-option')].find(item => item.dataset.client === search.focus);
-      (focused || field).focus({ preventScroll: true });
-      if (restore) body.scrollTop = search.scroll;
-    });
+    const focused = restore && [...body.querySelectorAll('.hub-option')].find(item => item.dataset.client === search.focus);
+    (focused || field).focus({ preventScroll: true });
+    if (restore) body.scrollTop = search.scroll;
   }
 
   function updateMember(item) {

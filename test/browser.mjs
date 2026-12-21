@@ -98,7 +98,7 @@ function buttonContrasts(buttons) {
 async function checkCatalogComposition(page) {
   const field = page.locator('#clientSearch');
   await page.locator('.hub-option').first().waitFor();
-  await field.focus();
+  await page.locator('#clientSearch:focus').waitFor();
   const queries = [];
   const observe = request => {
     const url = new URL(request.url());
@@ -237,8 +237,15 @@ async function check(browser, viewport) {
         };
         page.on('request', inspectRequest);
         assert.equal(await add.count(), 1);
+        await page.evaluate(() => {
+          document.addEventListener('click', () => document.querySelector('#clientKind').focus(), { once: true });
+        });
         await add.click();
         await options.first().waitFor();
+        assert(await page.locator('#clientKind').evaluate(async field => {
+          await new Promise(requestAnimationFrame);
+          return document.activeElement === field;
+        }), 'Opening a drawer must not steal focus after the user has moved it');
         await page.keyboard.press('Escape');
         assert(await add.evaluate(el => el === document.activeElement));
         assert.deepEqual(probes, []);
