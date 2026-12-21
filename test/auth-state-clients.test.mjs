@@ -86,10 +86,16 @@ test('Windows first writes are private and replacing a file preserves its existi
 });
 
 test('injected GitHub credentials are removed without changing process environment', () => {
-  const before = githubEnvironment();
-  assert(!Object.hasOwn(before, 'GH_TOKEN'));
-  assert(!Object.hasOwn(before, 'GITHUB_TOKEN'));
-  assert.equal(before.PATH, process.env.PATH);
+  for (const key of ['Path', 'PATH']) {
+    const source = { [key]: 'fixture-bin', GH_TOKEN: 'fixture', GITHUB_TOKEN: 'fixture', Gh_Token: 'fixture' };
+    assert.deepEqual(githubEnvironment(source), { [key]: 'fixture-bin' });
+    assert.equal(source.GH_TOKEN, 'fixture');
+    assert.equal(source.GITHUB_TOKEN, 'fixture');
+  }
+  const inherited = githubEnvironment();
+  const pathKey = Object.keys(process.env).find(key => key.toUpperCase() === 'PATH');
+  assert.equal(inherited[pathKey], process.env[pathKey]);
+  assert(!Object.keys(inherited).some(key => /^(GH_TOKEN|GITHUB_TOKEN)$/i.test(key)));
 });
 
 test('GitHub account manager enumerates keyring accounts and persists only the default login', async t => {

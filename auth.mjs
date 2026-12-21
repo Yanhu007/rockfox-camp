@@ -21,10 +21,11 @@ export function assertM365Supported(platform = process.platform) {
   }
 }
 
-export function githubEnvironment() {
-  const env = { ...process.env };
-  delete env.GH_TOKEN;
-  delete env.GITHUB_TOKEN;
+export function githubEnvironment(source = process.env) {
+  const env = { ...source };
+  for (const name of Object.keys(env)) {
+    if (/^(GH_TOKEN|GITHUB_TOKEN)$/i.test(name)) delete env[name];
+  }
   return env;
 }
 

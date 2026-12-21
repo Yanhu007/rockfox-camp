@@ -612,12 +612,21 @@ base_url = "${windows.url}/github/v1"
     await page.locator('#gatewayOffline').waitFor({ state: 'hidden', timeout: 15000 });
     await page.locator('.hub-option[data-client="codex"]').waitFor();
     assert.equal(await search.inputValue(), 'codex');
-    assert.equal(await page.locator('.hub-option').count(), 1);
+    const catalogIds = () => page.locator('.hub-option').evaluateAll(rows => rows.map(row => row.dataset.client).sort());
+    assert.deepEqual(await catalogIds(), ['codex', 'codex-cli']);
     await search.fill('');
-    await page.locator('#clientAllPlatforms').check();
     const agy = page.locator('.hub-option[data-client="antigravity-cli"]');
     await agy.waitFor();
-    assert(await agy.isDisabled());
+    const supported = ['antigravity-app', 'antigravity-cli', 'claude', 'codex', 'codex-cli', 'vscode'];
+    assert.deepEqual(await catalogIds(), supported);
+    assert(await agy.isEnabled());
+    assert.equal(await page.locator('.hub-option:disabled').count(), 0);
+    const allPlatforms = page.waitForResponse(response => response.url().includes('/clients/catalog?')
+      && new URL(response.url()).searchParams.get('all') === 'true');
+    await page.locator('#clientAllPlatforms').check();
+    await allPlatforms;
+    await agy.waitFor();
+    assert.deepEqual(await catalogIds(), supported);
     assert.doesNotMatch(await agy.textContent(), /手动安装/);
     assert.deepEqual(probes, []);
     await page.locator('.hub-option[data-client="codex"]').click();
