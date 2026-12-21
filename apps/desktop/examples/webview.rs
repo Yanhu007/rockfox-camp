@@ -1,10 +1,10 @@
 use std::{
     io::{self, Write},
-    sync::mpsc,
+    sync::{mpsc, Mutex},
     thread,
     time::{Duration, Instant},
 };
-use tauri::{Manager, WebviewWindow};
+use tauri::{menu::Menu, Manager, WebviewWindow, Wry};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -20,6 +20,15 @@ fn wait_for(window: &WebviewWindow, condition: &str) -> Result<()> {
             return Ok(());
         }
         if Instant::now() >= deadline {
+            let (tx, rx) = mpsc::channel();
+            window.eval_with_callback(
+                "[document.readyState, location.protocol, typeof window.__TAURI__, document.querySelector('h1')?.textContent, document.querySelector('#drawerTitle')?.textContent, document.querySelector('#drawerBody [role=progressbar]')?.getAttribute('aria-valuenow')]",
+                move |value| { let _ = tx.send(value); },
+            )?;
+            eprintln!(
+                "Fixture state: {:?}",
+                rx.recv_timeout(Duration::from_secs(2))
+            );
             return Err(format!("WebView did not reach: {condition}").into());
         }
         thread::sleep(Duration::from_millis(100));
@@ -46,6 +55,27 @@ fn wait_visible(window: &WebviewWindow, visible: bool) -> Result<()> {
         thread::sleep(Duration::from_millis(50));
     }
     Ok(())
+}
+
+fn wait_menu(window: &WebviewWindow, prefix: &str, label: &str) -> Result<String> {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while Instant::now() < deadline {
+        let menu = window.state::<Mutex<Menu<Wry>>>().lock().unwrap().clone();
+        let mut items = menu.items()?;
+        if let Some(group) = menu.get("camp.members") {
+            items.extend(group.as_submenu().ok_or("Missing submenu")?.items()?);
+        }
+        for item in items {
+            if let Some(item) = item.as_menuitem() {
+                let id = item.id().as_ref();
+                if id.starts_with(prefix) && item.text()?.contains(label) {
+                    return Ok(id.to_owned());
+                }
+            }
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    Err(format!("Missing menu item: {prefix} {label}").into())
 }
 
 fn check(window: &WebviewWindow) -> Result<()> {
@@ -75,7 +105,37 @@ fn check(window: &WebviewWindow) -> Result<()> {
     if window.app_handle().webview_windows().len() != 1 {
         return Err("A second window was created".into());
     }
-    checkpoint(window.url()?.as_str())
+    checkpoint(window.url()?.as_str())?;
+    let app = window.app_handle();
+    rockfox_camp::handle_menu(app, &wait_menu(window, "camp.add", "添加客户端")?);
+    wait_for(window, "!!document.querySelector('#clientSearch')")?;
+    window.eval("document.querySelector('#drawerClose').click()")?;
+    rockfox_camp::handle_menu(app, "camp.usage");
+    wait_for(
+        window,
+        "document.querySelector('h1')?.textContent.trim() === '用量与配额'",
+    )?;
+    checkpoint("install")?;
+    let job = wait_menu(window, "job:", "50%")?;
+    rockfox_camp::handle_menu(app, &job);
+    wait_for(
+        window,
+        "document.querySelector('#drawerBody [role=progressbar]')?.getAttribute('aria-valuenow') === '50'",
+    )?;
+    checkpoint(&job)?;
+    wait_for(
+        window,
+        "document.querySelector('#drawerTitle')?.textContent === '客户端配置完成'",
+    )?;
+    wait_menu(window, &job, "已完成")?;
+    let session = wait_menu(window, "client:session:codex-cli", "新建会话")?;
+    rockfox_camp::handle_menu(app, &session);
+    checkpoint("session")?;
+    wait_for(window, offline)?;
+    checkpoint("stopped")?;
+    window.eval("document.querySelector('#retry').click()")?;
+    wait_for(window, "location.pathname === '/admin' && document.querySelector('h1')?.textContent.trim() === '总览'")?;
+    checkpoint("reconnected")
 }
 
 fn main() -> Result<()> {
@@ -85,21 +145,18 @@ fn main() -> Result<()> {
     let mut context = tauri::generate_context!();
     let id: u32 = std::env::var("CAMP_WEBVIEW_TEST_ID")?.parse()?;
     context.config_mut().identifier = format!("com.rockfox.camp.test{id}");
-    rockfox_camp::build(context)?.run(|app, event| {
+    rockfox_camp::build(context, |_, text| println!("notice:{text}"))?.run(|app, event| {
         if !matches!(event, tauri::RunEvent::Ready) {
             rockfox_camp::on_event(app, event);
             return;
         }
         let window = app.get_webview_window("main").expect("No main window");
-        thread::spawn(move || {
-            let code = match check(&window) {
-                Ok(()) => 0,
-                Err(error) => {
-                    eprintln!("WebView check failed: {error}");
-                    1
-                }
-            };
-            window.app_handle().exit(code);
+        thread::spawn(move || match check(&window) {
+            Ok(()) => rockfox_camp::handle_menu(window.app_handle(), "camp.quit"),
+            Err(error) => {
+                eprintln!("WebView check failed: {error}");
+                window.app_handle().exit(1);
+            }
         });
     });
     Ok(())

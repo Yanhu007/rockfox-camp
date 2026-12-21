@@ -151,6 +151,10 @@ async function check(browser, viewport) {
       launches.length = 0;
       const add = page.locator('[data-action="hub-catalog"]');
       const options = page.locator('.hub-option');
+      await page.goto(`${gateway.url}/admin#clients?add`);
+      await page.locator('#clientSearch').waitFor();
+      assert.equal(new URL(page.url()).hash, '#clients');
+      await page.keyboard.press('Escape');
       const firstSetup = !cliInstalled;
       if (!cliInstalled) {
         assert.equal(await page.locator('.client-quick-row').count(), 0);
@@ -357,6 +361,10 @@ async function check(browser, viewport) {
       await refresh.click();
       await codexRow.getByText('待重启', { exact: true }).waitFor();
       const restart = codexRow.getByRole('button', { name: '重启', exact: true });
+      await page.goto(`${gateway.url}/admin#clients?restart=codex`);
+      await page.getByRole('button', { name: '确认重启' }).waitFor();
+      await page.getByRole('button', { name: '取消', exact: true }).click();
+      assert.equal(restarts.length, 0);
       await restart.click();
       await page.getByRole('button', { name: '取消', exact: true }).click();
       assert.equal(restarts.length, 0);

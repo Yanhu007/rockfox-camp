@@ -1,3 +1,9 @@
+export function primaryClientAction({ kind, sessionClient, installation, restartRequired }) {
+  if (kind === 'cli' || sessionClient === 'cli') return 'session';
+  if (!installation.running) return 'start';
+  return restartRequired ? 'restart' : 'open';
+}
+
 export function lifecycleIssue(app, action) {
   if (app.status !== 'installed') return app.code || 'CLIENT_OPEN_UNAVAILABLE';
   if (action !== 'session' && typeof app.running !== 'boolean') return app.code || 'CLIENT_RUNNING_UNKNOWN';

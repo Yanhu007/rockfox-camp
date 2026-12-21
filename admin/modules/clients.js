@@ -8,7 +8,7 @@ import {
   icon,
   logDetailRow,
 } from './format.js';
-import { lifecycleIssue } from './lifecycle.js';
+import { lifecycleIssue, primaryClientAction } from './lifecycle.js';
 
 export function clientModelList(models) {
   if (!models.length) return '';
@@ -72,7 +72,7 @@ export function renderClientRows(entries, providerName) {
     const missing = installation.status === 'missing';
     const available = installation.status === 'installed';
     const pendingRestart = available && installation.running && client.restartRequired;
-    const run = client.sessionClient === 'cli' || client.kind === 'cli' ? 'session' : pendingRestart ? 'restart' : installation.running ? 'open' : 'start';
+    const run = primaryClientAction(client);
     const runIssue = available && lifecycleIssue(installation, run);
     const runLabel = runIssue ? '检测运行' : missing ? '安装' : client.launchError && run === 'start' ? '重试启动'
       : { open: '打开', restart: '重启', start: '启动', session: '新建会话' }[run];

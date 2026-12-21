@@ -120,7 +120,7 @@ let reconnectTimer;
 let renewingSession;
 
 function readView() {
-  const view = window.location.hash.replace(/^#/, '');
+  const [view] = window.location.hash.slice(1).split('?');
   return Object.hasOwn(VIEW_META, view) ? view : 'overview';
 }
 
@@ -132,7 +132,9 @@ async function gatewayFetch(path, options) {
     if (error.name !== 'TypeError' && error.name !== 'TimeoutError') throw error;
     elements.offline.hidden = false;
     elements.lastUpdated.textContent = '连接中断';
-    reconnectTimer ??= setInterval(() => loadState({ silent: true }), 5000);
+    reconnectTimer ??= setInterval(() => {
+      if (!document.hidden) loadState({ silent: true });
+    }, 5000);
     throw new Error('无法连接本机网关。请确认网关已启动，连接恢复后再试。', { cause: error });
   }
 }
@@ -301,7 +303,7 @@ async function loadState({ silent = false, automatic = false, clientRefresh } = 
     }
     renderCurrent();
     if (recovered) void clientHub.reconnect();
-    if (store.view === 'clients') void clientHub.refresh(clientRefresh);
+    if (store.view === 'clients') void refreshClients(clientRefresh);
     if (store.view === 'overview') ensureOverviewUsage();
     if (store.view === 'usage') ensureUsagePage();
   } catch (error) {
@@ -971,6 +973,25 @@ const clientHub = createHubUI({
   configure: id => openClientDrawer(id, true), navigate, ensureModels, openClientDetails, openProviderLoginDrawer,
   refreshClientRows, clientSupplierRoutes,
 });
+
+async function refreshClients(button) {
+  const link = /^#clients\?(add|job=([\da-f-]{36})|restart=([a-z-]+))$/.exec(location.hash);
+  if (!link || !store.snapshot) return clientHub.refresh(button);
+  history.replaceState(null, '', '#clients');
+  if (!elements.drawerLayer.hidden) {
+    showToast('请先完成当前操作', '关闭当前面板后再选择快捷操作。');
+    return;
+  }
+  if (link[1] === 'add') return clientHub.catalog();
+  if (link[2]) return clientHub.showJob(link[2]);
+  // Deep links can open a confirmation, never execute a restart.
+  const seq = store.drawerSeq;
+  await clientHub.refresh(button);
+  if (store.view !== 'clients' || seq !== store.drawerSeq) return;
+  const member = store.snapshot.clientHub.members.find(item => item.id === link[3]);
+  if (!member?.restartRequired) return showToast('应用状态已变化', '请重新检测客户端后再操作。');
+  confirmClientRestart(member.id);
+}
 
 function refreshClientRows() {
   const workspace = document.querySelector('.client-workspace');
@@ -2791,7 +2812,7 @@ function bindEvents() {
     if (store.view === 'connections') ensureGithubAccounts();
     if (store.view === 'clients') {
       ensureGithubAccounts();
-      clientHub.refresh();
+      void refreshClients();
     }
   });
   window.addEventListener('keydown', event => {

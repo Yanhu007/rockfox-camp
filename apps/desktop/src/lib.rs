@@ -2,22 +2,34 @@ use serde_json::Value;
 use std::{path::Path, process::Command, sync::Mutex};
 use tauri::{
     image::Image,
-    menu::MenuBuilder,
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     webview::NewWindowResponse,
     AppHandle, Manager, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
 };
 
+mod menu;
+pub use menu::{handle_menu, notify};
+
+struct Endpoint {
+    url: Url,
+    instance: String,
+}
+
 #[derive(Default)]
-struct Portal(Mutex<Option<Url>>);
+struct Portal(Mutex<Option<Endpoint>>);
+
+const RECOVERY: &str = if cfg!(windows) {
+    "http://tauri.localhost"
+} else {
+    "tauri://localhost"
+};
 
 fn recovery(url: &Url) -> bool {
-    let origin = if cfg!(windows) {
-        "http://tauri.localhost/"
-    } else {
-        "tauri://localhost/"
-    };
-    matches!(url.as_str().strip_prefix(origin), Some("" | "index.html"))
+    // WKWebView keeps an empty path for the custom protocol's index document.
+    matches!(
+        url.as_str().strip_prefix(RECOVERY),
+        Some("" | "/" | "/index.html")
+    )
 }
 
 fn allowed(url: &Url, portal: &Portal) -> bool {
@@ -26,13 +38,14 @@ fn allowed(url: &Url, portal: &Portal) -> bool {
     }
     let mut page = url.clone();
     page.set_fragment(None);
-    portal
-        .0
-        .lock()
-        .is_ok_and(|allowed| allowed.as_ref() == Some(&page))
+    portal.0.lock().is_ok_and(|allowed| {
+        allowed
+            .as_ref()
+            .is_some_and(|endpoint| endpoint.url == page)
+    })
 }
 
-fn portal_url(reply: &Value) -> Result<Url, String> {
+fn portal_url(reply: &Value) -> Result<Endpoint, String> {
     if reply["version"] != 1 {
         return Err("CONTROL_VERSION_MISMATCH".into());
     }
@@ -62,11 +75,19 @@ fn portal_url(reply: &Value) -> Result<Url, String> {
         .and_then(|port| port.parse::<u16>().ok())
         .filter(|port| *port != 0)
         .ok_or("CONTROL_IDENTITY_INVALID")?;
-    Url::parse(&format!("http://127.0.0.1:{port}/admin"))
-        .map_err(|_| "CONTROL_IDENTITY_INVALID".into())
+    let instance = data["instanceId"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .ok_or("CONTROL_IDENTITY_INVALID")?;
+    let url = Url::parse(&format!("http://127.0.0.1:{port}/admin"))
+        .map_err(|_| "CONTROL_IDENTITY_INVALID")?;
+    Ok(Endpoint {
+        url,
+        instance: instance.into(),
+    })
 }
 
-fn service(runtime: &Path, start: bool) -> Result<Url, String> {
+fn node(runtime: &Path) -> Command {
     let mut command = Command::new(runtime.join(if cfg!(windows) { "node.exe" } else { "node" }));
     #[cfg(windows)]
     {
@@ -83,8 +104,12 @@ fn service(runtime: &Path, start: bool) -> Result<Url, String> {
     ] {
         command.env_remove(key);
     }
-    let output = command
-        .current_dir(runtime)
+    command.current_dir(runtime);
+    command
+}
+
+fn service(runtime: &Path, start: bool) -> Result<Endpoint, String> {
+    let output = node(runtime)
         .arg(runtime.join("cli.mjs"))
         .args([
             if start { "start" } else { "status" },
@@ -112,14 +137,15 @@ async fn connect(window: WebviewWindow, start: bool) -> Result<(), String> {
         .resource_dir()
         .map_err(|_| "RUNTIME_UNAVAILABLE")?
         .join("runtime");
-    let url = tauri::async_runtime::spawn_blocking(move || service(&runtime, start))
+    let endpoint = tauri::async_runtime::spawn_blocking(move || service(&runtime, start))
         .await
         .map_err(|_| "RUNTIME_UNAVAILABLE")??;
+    let url = endpoint.url.clone();
     *window
         .state::<Portal>()
         .0
         .lock()
-        .map_err(|_| "CONTROL_CONNECTION_FAILED")? = Some(url.clone());
+        .map_err(|_| "CONTROL_CONNECTION_FAILED")? = Some(endpoint);
     window
         .navigate(url)
         .map_err(|_| "PORTAL_UNAVAILABLE".into())
@@ -157,22 +183,15 @@ fn tray_icon() -> Image<'static> {
 }
 
 fn install_tray(app: &tauri::App) -> tauri::Result<()> {
-    let menu = MenuBuilder::new(app)
-        .text("camp.open", "打开 Rockfox Camp")
-        .separator()
-        .text("camp.quit", "退出桌面应用")
-        .build()?;
+    let menu = menu::initial(app.handle())?;
+    app.manage(Mutex::new(menu.clone()));
     TrayIconBuilder::with_id("camp")
         .tooltip("Rockfox Camp")
         .icon(tray_icon())
         .icon_as_template(cfg!(target_os = "macos"))
         .menu(&menu)
         .show_menu_on_left_click(cfg!(target_os = "macos"))
-        .on_menu_event(|app, event| match event.id().as_ref() {
-            "camp.open" => activate(app),
-            "camp.quit" => app.exit(0),
-            _ => (),
-        })
+        .on_menu_event(|app, event| handle_menu(app, event.id().as_ref()))
         .on_tray_icon_event(|tray, event| {
             if cfg!(windows)
                 && matches!(
@@ -192,17 +211,25 @@ fn install_tray(app: &tauri::App) -> tauri::Result<()> {
 }
 
 pub fn on_event(_app: &AppHandle, _event: tauri::RunEvent) {
+    if matches!(_event, tauri::RunEvent::Exit) {
+        menu::disconnect(_app);
+    }
     #[cfg(target_os = "macos")]
     if matches!(_event, tauri::RunEvent::Reopen { .. }) {
         activate(_app);
     }
 }
 
-pub fn build(context: tauri::Context<tauri::Wry>) -> tauri::Result<tauri::App> {
+pub fn build(
+    context: tauri::Context<tauri::Wry>,
+    send: fn(&AppHandle, &str),
+) -> tauri::Result<tauri::App> {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
             activate(app)
         }))
+        .plugin(tauri_plugin_notification::init())
+        .manage(menu::Feedback(send))
         .manage(Portal::default())
         .invoke_handler(tauri::generate_handler![connect])
         .on_window_event(|window, event| {
@@ -216,6 +243,8 @@ pub fn build(context: tauri::Context<tauri::Wry>) -> tauri::Result<tauri::App> {
         .setup(|app| {
             install_tray(app)?;
             let handle = app.handle().clone();
+            let links: Vec<String> = serde_json::from_str(include_str!("../gen/links.json"))?;
+            let browser = handle.clone();
             WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title("Rockfox Camp")
                 .inner_size(1160.0, 780.0)
@@ -224,9 +253,19 @@ pub fn build(context: tauri::Context<tauri::Wry>) -> tauri::Result<tauri::App> {
                 .incognito(true)
                 .zoom_hotkeys_enabled(true)
                 .on_navigation(move |url| allowed(url, &handle.state::<Portal>()))
-                .on_new_window(|_, _| NewWindowResponse::Deny)
+                .on_new_window(move |url, _| {
+                    if url.scheme() == "https" && links.iter().any(|link| link == url.as_str()) {
+                        if open::that_detached(url.as_str()).is_err() {
+                            menu::feedback(&browser, "无法打开系统浏览器，请检查默认浏览器设置。");
+                        }
+                    } else {
+                        menu::feedback(&browser, "此链接不在 Camp 登记的授权或安装页面中。");
+                    }
+                    NewWindowResponse::Deny
+                })
                 .on_download(|_, _| false)
                 .build()?;
+            menu::watch(app.handle());
             Ok(())
         })
         .build(context)
@@ -238,12 +277,26 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn recovery_accepts_the_app_index_but_not_other_origins_or_paths() {
+        for suffix in ["", "/", "/index.html"] {
+            assert!(recovery(
+                &Url::parse(&format!("{RECOVERY}{suffix}")).unwrap()
+            ));
+        }
+        for suffix in [".other", ":9000/", "/other.html", "/?start=true"] {
+            assert!(!recovery(
+                &Url::parse(&format!("{RECOVERY}{suffix}")).unwrap()
+            ));
+        }
+    }
+
+    #[test]
     fn navigation_is_limited_to_the_verified_portal_and_recovery() {
         let portal = Portal::default();
         let url = Url::parse("http://127.0.0.1:18189/admin#clients").unwrap();
         assert!(!allowed(&url, &portal));
         let mut reply = json!({"ok":true, "version":1, "data":{
-            "status":"running", "protocol":1, "operations":["overview"], "url":"http://127.0.0.1:18189"
+            "status":"running", "protocol":1, "instanceId":"test", "operations":["overview"], "url":"http://127.0.0.1:18189"
         }});
         *portal.0.lock().unwrap() = Some(portal_url(&reply).unwrap());
         assert!(allowed(&url, &portal));
@@ -257,6 +310,9 @@ mod tests {
         reply["data"]["url"] = json!("http://127.0.0.1:18189@example.invalid");
         assert!(portal_url(&reply).is_err());
         reply["data"]["protocol"] = json!(2);
-        assert_eq!(portal_url(&reply).unwrap_err(), "CONTROL_VERSION_MISMATCH");
+        assert_eq!(
+            portal_url(&reply).err().as_deref(),
+            Some("CONTROL_VERSION_MISMATCH")
+        );
     }
 }

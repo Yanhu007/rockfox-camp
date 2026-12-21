@@ -48,6 +48,7 @@ function formatProgressSummary(job) {
       parts.push(p.totalBytes ? `${formatBytes(p.bytes)} / ${formatBytes(p.totalBytes)}` : formatBytes(p.bytes));
     }
     if (p.speedBps > 0) parts.push(`${formatBytes(p.speedBps)}/s`);
+    if (!p.totalBytes) parts.push(formatElapsed(p.startedAt));
     return parts.join(' · ');
   }
   return formatElapsed(p.phaseStartedAt || p.startedAt);
@@ -55,7 +56,7 @@ function formatProgressSummary(job) {
 
 function renderJobProgress(job, clientName) {
   const p = job.progress || {};
-  const hasPercent = job.phase === 'downloading' && Number.isFinite(p.percent);
+  const hasPercent = job.phase === 'downloading' && p.totalBytes > 0 && Number.isFinite(p.percent);
   const steps = job.connect ? stepOrder : stepOrder.slice(0, 4);
   const activeIndex = steps.findIndex(([key]) => key === job.phase);
   const metric = hasPercent ? `${p.percent}%` : formatElapsed(p.startedAt);
@@ -103,15 +104,22 @@ export function installationLabel(member) {
   return [statuses[status], version].filter(Boolean).join(' · ');
 }
 
-export function pendingConnection(hub) {
-  const job = hub.job;
-  if (!job || hub.members.some(item => item.id === job.client) || job.phase === 'cancelled') return '';
+export function jobSummary(job) {
   const name = { codex: 'ChatGPT / Codex', 'codex-cli': 'Codex CLI', claude: 'Claude Desktop', vscode: 'VS Code',
     'antigravity-app': 'Google Antigravity App', 'antigravity-cli': 'Google Antigravity CLI' }[job.client];
   const p = job.progress;
-  const hasPercent = job.phase === 'downloading' && Number.isFinite(p?.percent);
+  const hasPercent = job.phase === 'downloading' && p?.totalBytes > 0 && Number.isFinite(p.percent);
   const summary = formatProgressSummary(job);
-  const label = `${name} · ${phases[job.phase]}${hasPercent ? ` ${p.percent}%` : ''}${summary ? `（${summary}）` : ''}`;
+  const phase = job.outcome === 'launch_failed' ? '已配置，启动失败' : phases[job.phase];
+  const label = `${name} · ${phase}${hasPercent ? ` ${p.percent}%` : ''}${summary ? `（${summary}）` : ''}`;
+  return { label, hasPercent, active: Boolean(isActive(job)) };
+}
+
+export function pendingConnection(hub) {
+  const job = hub.job;
+  if (!job || hub.members.some(item => item.id === job.client) || job.phase === 'cancelled') return '';
+  const { label, hasPercent } = jobSummary(job);
+  const p = job.progress;
   const miniBar = isActive(job)
     ? `<div class="hub-progress-track mini">${hasPercent ? `<div class="hub-progress-bar" style="width:${p.percent}%"></div>` : '<div class="hub-progress-bar indeterminate"></div>'}</div>`
     : '';
@@ -498,8 +506,12 @@ export function createHubUI({ store, elements, api, post, openDrawer, closeDrawe
     selected = { ...selected, job };
     store.snapshot.clientHub.job = job;
     updateMember(selected);
-    timer = setTimeout(async () => {
+    timer = setTimeout(async function update() {
       if (!current(seq)) return;
+      if (document.hidden) {
+        timer = setTimeout(update, 2000);
+        return;
+      }
       try {
         const next = await api(`${path}/jobs/${job.id}`);
         if (current(seq)) await follow(next, seq);
@@ -672,6 +684,20 @@ export function createHubUI({ store, elements, api, post, openDrawer, closeDrawe
   }
   return {
     catalog, inspect, act, stop,
+    async showJob(jobId) {
+      const seq = show('正在读取接入任务', '<p role="status">正在核对任务进度…</p>', cancel);
+      try {
+        const job = await api(`${path}/jobs/${jobId}`);
+        if (!current(seq)) return;
+        const item = await probe(job.client);
+        if (!current(seq)) return;
+        if (item.job?.id !== jobId) throw new Error('任务已更新，请查看最新接入进度。');
+        selected = item;
+        return follow(item.job);
+      } catch (error) {
+        if (current(seq)) show('无法读取接入任务', `<p role="alert">${esc(errorMessage(error))}</p>`, cancel);
+      }
+    },
     reconnect() {
       if (search && elements.drawerBody.querySelector('#clientResults')) return results();
     },

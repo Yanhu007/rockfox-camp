@@ -9,6 +9,9 @@ license = "MIT"
 tauri-build = "2.6"
 
 [dependencies]
+open = "5"
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tauri = { version = "2.11", features = ["custom-protocol", "tray-icon"] }
+tauri-plugin-notification = "2"
 tauri-plugin-single-instance = "2"

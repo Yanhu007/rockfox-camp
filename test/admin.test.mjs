@@ -258,6 +258,7 @@ test('each current control operation has a real Portal equivalent and a CLI bind
     quota: [account, v => v.remaining], 'billing.scopes': [account, v => v.organizations],
     'billing.show': [{ ...account, githubAccount: account.account }, v => v.aiCredits],
     'clients.catalog': [{}, v => v.entries.map(m => m.id)], 'clients.insights': [{}, v => v.results],
+    'clients.shortcuts': [{}, v => v.members],
     'clients.inspect': [{ client: 'codex' }, v => v.installation.status],
     'clients.preview': [{ ...account, client: 'codex' }, v => [v.provider, v.account, v.action, v.choices]],
     'clients.connect': [{ client: 'codex', planId: 'expired' }], 'clients.run': [{ client: 'codex' }],
@@ -830,13 +831,19 @@ test('Store Codex starts, focuses, and restarts only a confirmed process while p
   const insight = async () => (await (await f.admin('/admin/api/clients/insights')).json()).results[0];
   const pending = await insight();
   assert.equal(pending.restartRequired, true);
+  const shortcut = async () => (await f.gateway.invoke('clients.shortcuts', { refresh: true })).members[0];
+  assert.equal((await shortcut()).action, 'restart');
+  await f.gateway.invoke('clients.inspect', { client: 'codex' });
+  assert.equal((await f.gateway.invoke('clients.shortcuts')).members[0].action, 'restart');
   quitFailure = false;
   const restart = () => clientPost(f, 'restart', { client: 'codex', revision: pending.lifecycle.revision, confirm: true });
   assert.deepEqual(await (await restart()).json(), { outcome: 'restarted' });
   assert.equal((await insight()).restartRequired, false);
+  assert.equal((await shortcut()).action, 'open');
   assert.equal((await (await restart()).json()).error.code, 'CLIENT_STATE_CHANGED');
   pid = null;
   const configTarget = { client: 'codex', provider: target.provider, githubAccount: target.account, model: target.model };
+  assert.equal((await shortcut()).action, 'start');
   const normal = await previewConfig(f, configTarget);
   assert.equal(normal.lifecycle.action, 'start');
   const apply = () => f.admin('/admin/api/configure', {
@@ -849,6 +856,25 @@ test('Store Codex starts, focuses, and restarts only a confirmed process while p
   pid = null;
   assert.deepEqual((await (await apply()).json()).lifecycle, { outcome: 'started' });
   assert.deepEqual(operations, [['start', null], ['open', 100], ['restart', 101], ['restart', 101], ['start', null]]);
+});
+
+test('shortcut snapshots expose an authorization alert without account names or additional provider queries', async t => {
+  const f = await fixture(t);
+  let checks = 0;
+  let state = 'error';
+  f.providers.githubAccountList = async () => {
+    checks++;
+    return { host: 'github.com', accounts: [{ login: 'hidden-account', state }] };
+  };
+  for (const expected of [true, false]) {
+    await f.gateway.invoke('overview');
+    const before = checks;
+    const shortcuts = await f.gateway.invoke('clients.shortcuts');
+    assert.equal(shortcuts.authorizationRequired, expected);
+    assert(!JSON.stringify(shortcuts).includes('hidden-account'));
+    assert.equal(checks, before);
+    state = 'success';
+  }
 });
 
 test('smoke requires completed Responses and nonempty SystemOne answers', async t => {

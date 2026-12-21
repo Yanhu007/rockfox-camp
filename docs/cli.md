@@ -65,6 +65,8 @@ rockfox-camp clients run codex-cli --action session
 
 `clients run CLIENT` 按状态打开、启动或创建会话，不会重启。`clients restart CLIENT` 需另行确认。`clients backups CLIENT` 列出备份，`clients restore CLIENT BACKUP_ID --plan` 预览，去掉 `--plan` 才能确认恢复。Codex CLI 与桌面版共用配置和备份。`clients remove CLIENT` 仅从列表移除，不卸载软件或删除配置。
 
+`clients shortcuts` 读取系统菜单使用的摘要：已添加的客户端、可用操作、最近任务，以及工作台上次刷新时是否发现账户需要重新授权。不会为读取菜单重新查询供应商或扫描客户端。`--refresh` 仅重新检测个人列表。状态不确定时进入客户端页检查；提示重启不代表已同意重启。
+
 ## 用量、趋势与官方账单
 
 ```sh

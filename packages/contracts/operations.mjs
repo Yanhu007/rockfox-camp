@@ -25,6 +25,7 @@ const routes = [
   ['billing.scopes', 'GET', 'billing/scopes', 'read', 'provider account refresh'],
   ['billing.show', 'GET', 'billing', 'read', 'provider account githubAccount scope year month refresh'],
   ['clients.catalog', 'GET', 'clients/catalog', 'read', 'q kind cursor all'],
+  ['clients.shortcuts', 'POST', 'clients/shortcuts', 'read', 'refresh'],
   ['clients.insights', 'GET', 'clients/insights', 'read'],
   ['clients.inspect', 'POST', 'clients/inspect', 'read', 'client'],
   ['clients.preview', 'POST', 'clients/connect/preview', 'preview', 'client provider account model launch'],

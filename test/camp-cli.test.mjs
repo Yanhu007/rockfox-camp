@@ -152,13 +152,17 @@ test('CLI discovers and compares scoped models, and sends only explicitly approv
 
 test('CLI previews, applies and reuses Codex without implicit restarts or duplicate sessions', async t => {
   const launches = [];
+  const probes = [];
   const { cli, home } = await fixture(t, {
     providers: {
       githubAccount: async account => account,
       models: async () => [{ id: 'demo', supported_endpoints: ['/responses'] }],
     },
     clientHubOptions: {
-      arch: 'arm64', detect: async () => ({ status: 'installed', running: false }),
+      arch: 'arm64', detect: async entry => {
+        probes.push(entry.id);
+        return { status: 'installed', running: false, path: 'fixture-private' };
+      },
       openSession: async () => launches.push('session'),
     },
   });
@@ -174,6 +178,13 @@ test('CLI previews, applies and reuses Codex without implicit restarts or duplic
   assert.equal((await cli(apply)).outcome, 'terminal');
   assert.equal((await cli(apply, 6)).code, 'CLIENT_PLAN_EXPIRED');
   assert.deepEqual((await cli(['clients', 'list'])).map(c => c.id), ['codex-cli']);
+  probes.length = 0;
+  const shortcuts = await cli(['clients', 'shortcuts']);
+  assert.deepEqual(shortcuts.members, [{ id: 'codex-cli', name: 'Codex CLI', action: 'session' }]);
+  assert(!/fixture-private|demo/.test(JSON.stringify(shortcuts)));
+  assert.deepEqual(probes, []);
+  await cli(['clients', 'shortcuts', '--refresh']);
+  assert.deepEqual(probes, ['codex-cli']);
   const original = await readFile(join(home, '.codex', 'config.toml'), 'utf8');
   await cli(['clients', 'run', 'codex-cli']);
   assert.deepEqual(launches, ['session', 'session']);

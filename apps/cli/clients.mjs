@@ -153,6 +153,16 @@ export const clientCommands = {
     },
     format: rows => rows.map(r => `${r.id} · ${r.name} · ${statusLabel(r.status)} · ${r.provider || '—'} · ${r.issue || (r.restartRequired ? '待重启' : `${r.modelCount ?? '未知'} 个模型`)}`).join('\n') || '还没有添加客户端。请运行 rockfox-camp clients catalog。',
   },
+  'clients shortcuts': {
+    help: '查看系统菜单可用操作，--refresh 仅检测个人列表', flags: 'refresh', ops: ['clients.shortcuts'],
+    run: ({ call, values }) => call('clients.shortcuts', { refresh: values.refresh }),
+    format: ({ members, authorizationRequired, job }) => [
+      authorizationRequired && '有账户需要重新授权',
+      job && jobLine(job),
+      ...members.map(({ name, action }) => `${name} · ${{ start: '启动', open: '打开', session: '新建会话',
+        restart: '重启（需确认）', manage: '查看客户端' }[action]}`),
+    ].filter(Boolean).join('\n') || '还没有添加客户端。',
+  },
   'clients inspect': { ...clientArg, help: '只读检测安装与运行状态', ops: ['clients.inspect'],
     run: ({ call, positionals: [client] }) => call('clients.inspect', { client }) },
   'clients connect': { ...connectSpec, help: '预览或执行接入计划' },

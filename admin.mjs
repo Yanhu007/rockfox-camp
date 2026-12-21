@@ -22,7 +22,7 @@ import {
 } from './clients.mjs';
 import { restartClientApp } from './clientApps.mjs';
 import { openCodexCliSession } from './clientRegistry.mjs';
-import { lifecycleIssue } from './admin/modules/lifecycle.js';
+import { lifecycleIssue, primaryClientAction, sameDesktopState } from './admin/modules/lifecycle.js';
 import { createAntigravityClients } from './antigravityClients.mjs';
 import { createClientManager } from './clientManager.mjs';
 import { clientKey } from './clientIdentity.mjs';
@@ -596,6 +596,8 @@ export function createAdminConsole({
   const records = [];
   const accountCache = new Map();
   const recordIds = new Set();
+  const restarts = new Map();
+  let authorizationRequired = false;
   let historyLoaded = false;
   let windowsService;
   function loginTaskStatus() {
@@ -1336,12 +1338,38 @@ export function createAdminConsole({
   });
   async function observeSettings(id, installation, inspection, saved) {
     if (!installation.running || !Number.isFinite(installation.startedAt)) return false;
-    if (id === 'antigravity-app') return hub.restartRequired(id, installation, saved ?? null);
-    const settings = inspection.restartSettings[id];
-    if (!settings) return false;
-    const catalog = id === 'codex' && inspection.managedCatalog
-      ? await fileContentHash(inspection.managedCatalog) : null;
-    return hub.restartRequired(id, installation, [...settings, catalog]);
+    let settings = saved ?? null;
+    if (id !== 'antigravity-app') {
+      if (!inspection.restartSettings[id]) return false;
+      const catalog = id === 'codex' && inspection.managedCatalog
+        ? await fileContentHash(inspection.managedCatalog) : null;
+      settings = [...inspection.restartSettings[id], catalog];
+    }
+    const changed = await hub.restartRequired(id, installation, settings);
+    if (changed) restarts.set(id, installation);
+    else restarts.delete(id);
+    return changed;
+  }
+  async function shortcuts(runtime, refresh) {
+    if (refresh) {
+      const checked = await Promise.all(hub.members().map(member => hub.inspect(member.id)));
+      const running = checked.filter(({ id, installation }) =>
+        ['codex', 'claude', 'antigravity-app'].includes(id) && installation.running);
+      if (running.length) {
+        const inspection = await inspectLocalClients(runtime);
+        const app = (await antigravity.state()).find(row => row.client === 'app');
+        for (const { id, installation } of running) {
+          if (id === 'antigravity-app' && app?.error) throwAdmin(app.error, 409);
+          await observeSettings(id, installation, inspection, app?.saved);
+        }
+      }
+    }
+    const members = hub.members().map(({ id, name, kind, installation }) => {
+      const pending = restarts.get(id);
+      const action = primaryClientAction({ kind, installation, restartRequired: pending && sameDesktopState(pending, installation) });
+      return { id, name, action: lifecycleIssue(installation, action) ? 'manage' : action };
+    });
+    return { members, authorizationRequired, job: hub.currentJob() };
   }
   async function observeBeforeWrite(runtime, id) {
     if (!['codex', 'claude', 'antigravity-app'].includes(id)) return;
@@ -1705,6 +1733,8 @@ export function createAdminConsole({
       records,
       providers: summaries.providers,
     });
+    authorizationRequired = summaries.providers.some(provider =>
+      provider.supported && provider.accounts.some(account => account.overallState === 'auth_error'));
     return summaries;
   };
 
@@ -1959,6 +1989,7 @@ export function createAdminConsole({
       return { members: await hub.membership(client, true) };
     }
     await initializeHub(runtime);
+    if (id === 'clients.shortcuts') return shortcuts(runtime, force);
     if (id === 'clients.insights') return clientInsights(runtime);
     if (id === 'clients.catalog') return hub.catalog(body);
     if (id === 'clients.inspect') return hub.inspect(body.client);
