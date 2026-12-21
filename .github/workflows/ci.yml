@@ -10,13 +10,44 @@ permissions:
   contents: read
 
 jobs:
+  payload:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24.x
+      - run: npm run pack:cli
+      - run: node --test test/release.test.mjs
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rockfox-camp-cli
+          path: |
+            dist/rockfox-camp-cli-*.tgz
+            dist/rockfox-camp-cli-*.tgz.camp.json
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
   desktop:
+    needs: payload
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
+        include:
+          - os: windows-latest
+            arch: x64
+          - os: windows-11-arm
+            arch: arm64
+          - os: macos-26-intel
+            arch: x64
+          - os: macos-latest
+            arch: arm64
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 35
+    timeout-minutes: 45
     env:
       CARGO_PROFILE_DEV_DEBUG: 0
       CARGO_INCREMENTAL: 0
@@ -27,12 +58,25 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: 24.x
+          architecture: ${{ matrix.arch }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: rockfox-camp-cli
+          path: dist
+      - name: Check the native architecture
+        run: node -e "require('node:assert/strict').equal(process.arch, '${{ matrix.arch }}')"
       - run: npm ci --no-audit --no-fund
-      - run: npm run build:desktop
+      - run: npm run stage:desktop:from-cli
+      - run: cargo build --locked --manifest-path apps/desktop/Cargo.toml
       - run: cargo test --locked --manifest-path apps/desktop/Cargo.toml
       - run: npm run verify:desktop
+      - run: npm run bundle:desktop
+      - run: npm run verify:bundle
+        env:
+          CAMP_TEST_HOST: ${{ runner.environment }}
 
   gateway:
+    needs: payload
     strategy:
       fail-fast: false
       matrix:
@@ -48,12 +92,16 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: ${{ matrix.node }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: rockfox-camp-cli
+          path: dist
       - run: npm ci --no-audit --no-fund
       - run: npm run build
       - if: runner.os == 'macOS' || runner.os == 'Windows'
@@ -62,6 +110,8 @@ jobs:
         name: Portable contracts and simulated broker
         run: node --test test/architecture.test.mjs test/usage.test.mjs test/broker-worker.test.mjs test/accountUsage.test.mjs test/clientHub.test.mjs test/clientApps.test.mjs
       - run: npm pack --dry-run
+      - if: runner.os == 'macOS' || runner.os == 'Windows'
+        run: npm run verify:cli
       - if: runner.os == 'macOS' && matrix.node == '24.x'
         name: Check the installed artifact in Chromium and WebKit
         shell: bash
@@ -69,10 +119,9 @@ jobs:
           set -euo pipefail
           ./node_modules/.bin/playwright install --only-shell chromium webkit
           out="$(mktemp -d)"
-          archive="$out/rockfox-camp-$(node -p "require('./package.json').version").tgz"
-          npm pack --pack-destination "$out"
+          archive="$PWD/dist/rockfox-camp-cli-$(node -p "require('./package.json').version").tgz"
           shasum -a 256 "$archive"
           npm install --prefix "$out/verify" --no-audit --no-fund "$archive"
-          pkg="$out/verify/node_modules/rockfox-camp"
-          (cd "$pkg" && npm run build && node cli.mjs help)
+          pkg="$out/verify/node_modules/rockfox-camp-cli"
+          (cd "$pkg" && node cli.mjs help)
           npm run test:browser -- "$pkg"

@@ -31,6 +31,7 @@ try {
     for (const name of ['package.json', 'package-lock.json']) await copyFile(join(base, name), join(stage, name));
     execFileSync(process.execPath, [npm, 'ci', '--omit=dev', '--no-audit', '--no-fund'], options);
     await rm(join(stage, 'package-lock.json'));
+    await rm(join(stage, 'node_modules', '.package-lock.json'), { force: true });
     await rm(join(stage, 'node_modules', '.bin'), { recursive: true, force: true });
   }
   execFileSync('tar', ['-xf', archive, '--strip-components=1'], options);

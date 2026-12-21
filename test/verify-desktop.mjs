@@ -7,7 +7,7 @@ import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
-import { githubEnvironment } from '../auth.mjs';
+import { desktopEnvironment } from './desktop-environment.mjs';
 
 const windows = process.platform === 'win32';
 const build = resolve('apps', 'desktop', 'target', 'debug');
@@ -15,19 +15,10 @@ const runtime = join(build, 'runtime');
 const { startCampServer } = await import(pathToFileURL(join(runtime, 'packages', 'server', 'runtime.mjs')));
 const { serviceStatus } = await import(pathToFileURL(join(runtime, 'packages', 'bootstrap', 'service.mjs')));
 const { callCamp } = await import(pathToFileURL(join(runtime, 'packages', 'control-client', 'index.mjs')));
-const env = githubEnvironment();
-for (const key of Object.keys(env)) {
-  if (/^(path|node_options|node_path|gateway_api_key|home|userprofile|localappdata|appdata|gh_config_dir|copilot_proxy_home|webview2_.*)$/i.test(key)) delete env[key];
-}
-env.PATH = windows ? `${process.env.SystemRoot};${join(process.env.SystemRoot, 'System32')}` : '/usr/bin:/bin';
 const home = await mkdtemp(join(tmpdir(), 'camp-webview-'));
-const directory = join(home, 'state');
+const env = { ...desktopEnvironment(home), CAMP_WEBVIEW_TEST_ID: String(process.pid) };
+const directory = env.COPILOT_PROXY_HOME;
 const descriptor = join(directory, 'camp-control.json');
-Object.assign(env, {
-  HOME: home, USERPROFILE: home, LOCALAPPDATA: home, APPDATA: home,
-  CAMP_WEBVIEW_TEST_ID: String(process.pid),
-  GH_CONFIG_DIR: join(home, 'gh'), COPILOT_PROXY_HOME: directory, WEBVIEW2_USER_DATA_FOLDER: join(home, 'webview'),
-});
 
 // Place the native test driver beside the normal binary so Tauri resolves the exact same resources.
 const suffix = windows ? '.exe' : '';

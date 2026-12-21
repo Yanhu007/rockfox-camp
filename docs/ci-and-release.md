@@ -1,6 +1,6 @@
 # CI 与发布规范
 
-**现状：** [Gateway CI](../.github/workflows/ci.yml) 定义了 PR、`main` 推送和手动触发的检查。macOS 使用 Node 22.12 和 24 执行全量回归，在 Node 24 上从独立安装包运行 Chromium、WebKit；Windows 使用 Node 24 执行全量回归，Ubuntu 使用 Node 24 做构建、客户端可移植契约和模拟 Broker 测试。以对应提交的实际运行结果为准，未运行不算通过。包标记为 `private: true`，交付物是独立 `.tgz`，不执行 `npm publish`，也不自动部署到用户设备。
+**现状：** [Gateway CI](../.github/workflows/ci.yml) 定义了 PR、`main` 推送和手动触发的检查。macOS 使用 Node 22.12 和 24 执行全量回归，在 Node 24 上从独立安装包运行 Chromium、WebKit；Windows 使用 Node 24 执行全量回归，Ubuntu 使用 Node 24 做构建、客户端可移植契约和模拟 Broker 测试。桌面候选按 Windows、macOS 的 x64 与 ARM64 分别在本机架构构建。以对应提交的实际运行结果为准，未运行不算通过。根包保持 `private: true`，不执行 `npm publish`，不创建 Release，也不自动部署到用户设备。
 
 **双产品发布规划（未正式发布）：** CLI 的 npm 候选包名为 `rockfox-camp-cli`，App 安装包名必须同时包含目标平台和 CPU 架构。完整模板及示例见[产品方案的发布命名](product-plan.md#发布命名)。现有 `npm pack` 仍打包私有根包 `rockfox-camp`。
 
@@ -44,6 +44,10 @@ npm run verify:desktop
 `verify:desktop` 还通过模拟安装器在下载 50% 时暂停，核对原生菜单和窗口里的同一任务、完成通知、单次新建会话、服务停止和手动重连。通知由测试接收器记录，不向开发设备发送系统通知。实际可见性、系统权限和签名后的应用名称须在安装后另验。
 
 ## 持续集成
+
+`payload` 只生成一次 CLI 归档和构建记录，供同一工作流的其他作业下载，保留一天。`gateway` 在临时全局前缀安装该归档，浏览器检查也读取实际安装目录。`desktop` 使用 `npm run stage:desktop:from-cli` 核对并解包同一份载荷，不再重新打包 CLI。工作流只申请 `contents: read`，检出不保留 Git 凭据；不向外部 PR 提供签名、npm 或发布凭据。
+
+`npm run bundle:desktop` 使用锁定的开发依赖 Tauri CLI 从已装配的资源构建**未签名的测试候选**，输出到 `dist/`，不是可分发版本。开发机可在 `npm run build:desktop` 后执行该命令，再运行 `node test/verify-desktop-package.mjs --unpacked` 检查解包前的 Release 程序，不注册安装。`npm run verify:bundle` 仅用于一次性 GitHub 托管运行器：Windows 安装当前用户 NSIS 后卸载，macOS 挂载 DMG 并复制 `.app` 到临时目录。两者核对实际目标、内置 Node 和公共载荷，用模拟 Server 观察到已安装应用成功读取受会话保护的工作台状态。Windows 还检查 Broker 模块导出，不登录。未签名安装包不上传；签名、公证、许可和完整升级验收单独跟踪。
 
 | 时机 | 检查内容 | 通过条件 |
 |---|---|---|

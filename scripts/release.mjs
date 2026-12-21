@@ -76,14 +76,19 @@ export async function verifyCliArchive(file, revision = process.env.GITHUB_SHA) 
   return record;
 }
 
-export async function recordApp(file, installed, platform = process.platform) {
+export function desktopPaths(installed, platform = process.platform) {
   if (!['win32', 'darwin'].includes(platform)) throw new Error('Unsupported desktop platform');
   const windows = platform === 'win32';
   const runtime = windows ? join(installed, 'runtime') : join(installed, 'Contents', 'Resources', 'runtime');
   const binary = windows ? join(installed, 'rockfox-camp.exe') : join(installed, 'Contents', 'MacOS', 'rockfox-camp');
+  return { binary, runtime, node: join(runtime, windows ? 'node.exe' : 'node') };
+}
+
+export async function recordApp(file, installed, platform = process.platform) {
+  const windows = platform === 'win32';
+  const { binary, runtime, node } = desktopPaths(installed, platform);
   const target = await nativeTarget(binary);
-  if (!target.startsWith(windows ? 'windows-' : 'macos-')
-    || await nativeTarget(join(runtime, windows ? 'node.exe' : 'node')) !== target) {
+  if (!target.startsWith(windows ? 'windows-' : 'macos-') || await nativeTarget(node) !== target) {
     throw new Error('App and embedded Node targets differ');
   }
   if (windows) {
