@@ -1,0 +1,126 @@
+import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { once } from 'node:events';
+import { chmod, lstat, mkdir, rmdir, unlink } from 'node:fs/promises';
+import { createServer } from 'node:https';
+import { connect } from 'node:net';
+import { dirname, join } from 'node:path';
+import { createLoopbackCertificate } from '../../antigravity.mjs';
+import { ProxyError, writePrivate } from '../../state.mjs';
+import { CONTROL_FILE, controlPath, MAX_REQUEST } from '../control-client/index.mjs';
+import { CONTROL_VERSION, operations } from '../contracts/operations.mjs';
+
+async function prepareUnixSocket(path) {
+  const parent = dirname(path);
+  await mkdir(parent, { mode: 0o700, recursive: true });
+  const root = await lstat(parent);
+  if (!root.isDirectory() || root.uid !== process.getuid() || (root.mode & 0o077)) {
+    throw new ProxyError('CONTROL_DIRECTORY_UNSAFE', 403);
+  }
+  let existing;
+  try { existing = await lstat(path, { bigint: true }); }
+  catch (error) { if (error.code === 'ENOENT') return; throw error; }
+  if (!existing.isSocket() || existing.uid !== BigInt(process.getuid())) throw new ProxyError('CONTROL_DIRECTORY_UNSAFE', 403);
+  const probe = connect(path);
+  probe.setTimeout(2000, () => probe.destroy(new ProxyError('SERVER_ALREADY_RUNNING', 409)));
+  try {
+    await once(probe, 'connect');
+    throw new ProxyError('SERVER_ALREADY_RUNNING', 409);
+  } catch (error) {
+    if (error.code !== 'ECONNREFUSED') throw error;
+    // Only reclaim the refused socket we actually probed, never a replacement.
+    let current;
+    try { current = await lstat(path, { bigint: true }); }
+    catch (cause) { if (cause.code === 'ENOENT') return; throw cause; }
+    if (current.ino !== existing.ino || current.dev !== existing.dev || current.ctimeNs !== existing.ctimeNs) {
+      throw new ProxyError('SERVER_ALREADY_RUNNING', 409);
+    }
+    try { await unlink(path); } catch (cause) { if (cause.code !== 'ENOENT') throw cause; }
+  } finally { probe.destroy(); }
+}
+
+async function readOperation(req, token) {
+  const provided = Buffer.from(req.headers.authorization || '');
+  const expected = Buffer.from(`Bearer ${token}`);
+  if (provided.length !== expected.length || !timingSafeEqual(provided, expected)) throw new ProxyError('CONTROL_UNAUTHORIZED', 403);
+  if (req.method !== 'POST' || req.url !== '/control' || req.headers['content-type'] !== 'application/json') {
+    throw new ProxyError('CONTROL_BAD_REQUEST', 400);
+  }
+  let bytes = 0;
+  const chunks = [];
+  for await (const chunk of req) {
+    bytes += chunk.length;
+    if (bytes > MAX_REQUEST) throw new ProxyError('CONTROL_REQUEST_TOO_LARGE', 413);
+    chunks.push(chunk);
+  }
+  let request;
+  try { request = JSON.parse(Buffer.concat(chunks).toString('utf8')); }
+  catch { throw new ProxyError('CONTROL_BAD_REQUEST', 400); }
+  if (request?.version !== CONTROL_VERSION) throw new ProxyError('CONTROL_VERSION_MISMATCH', 409);
+  return request;
+}
+
+export async function acquireControl(directory) {
+  await mkdir(directory, { recursive: true, mode: 0o700 });
+  const socketPath = await controlPath(directory);
+  const file = join(directory, CONTROL_FILE);
+  if (process.platform !== 'win32') await prepareUnixSocket(socketPath);
+  const { key, cert } = await createLoopbackCertificate('CONTROL_TLS_FAILED');
+  const token = randomBytes(32).toString('base64url');
+  const instanceId = randomUUID();
+  let gateway;
+  const server = createServer({ key, cert, handshakeTimeout: 5000, requestTimeout: 10_000 }, async (req, res) => {
+    const respond = (status, result) => {
+      const json = JSON.stringify({ version: CONTROL_VERSION, ...result });
+      res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', Connection: 'close' });
+      res.end(json);
+    };
+    try {
+      const { operation, input } = await readOperation(req, token);
+      if (!gateway) throw new ProxyError('SERVER_NOT_READY', 503);
+      const data = operation === 'server.info'
+        ? { instanceId, protocol: CONTROL_VERSION, url: gateway.url, pid: process.pid,
+          operations: operations.filter(op => !op.legacy).map(op => op.id) }
+        : await gateway.invoke(operation, input);
+      respond(200, { data });
+    } catch (error) {
+      const { code, status, phase, requestId } = error instanceof ProxyError
+        ? error : new ProxyError('CONTROL_OPERATION_FAILED', 500);
+      respond(status, { error: { code, status, phase, requestId } });
+    }
+  });
+  server.maxConnections = 32;
+  try {
+    server.listen({ path: socketPath, exclusive: true });
+    await once(server, 'listening');
+    if (process.platform !== 'win32') await chmod(socketPath, 0o600);
+  } catch (error) {
+    if (server.listening) server.close();
+    if (error.code === 'EADDRINUSE') throw new ProxyError('SERVER_ALREADY_RUNNING', 409);
+    throw error;
+  }
+  return {
+    async publish(instance) {
+      // We hold the listener lock. Always create a fresh private file, never inherit an old DACL.
+      try { await unlink(file); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+      await writePrivate(file, JSON.stringify({ version: CONTROL_VERSION, token, cert }), { exclusive: true });
+      gateway = instance;
+    },
+    async close() {
+      try {
+        if (gateway) await unlink(file);
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+      } finally {
+        gateway = null;
+        const closed = once(server, 'close');
+        server.close();
+        server.closeAllConnections();
+        await closed;
+        if (process.platform !== 'win32') {
+          try { await rmdir(dirname(socketPath)); }
+          catch (error) { if (!['ENOENT', 'ENOTEMPTY'].includes(error.code)) throw error; }
+        }
+      }
+    },
+  };
+}

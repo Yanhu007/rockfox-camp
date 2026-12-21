@@ -1,12 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startCampServer } from '../packages/server/runtime.mjs';
 import { configureCodex } from '../clients.mjs';
 import { readGatewayKey } from '../state.mjs';
 import { clientKey } from '../clientIdentity.mjs';
+import { callCamp, CONTROL_FILE } from '../packages/control-client/index.mjs';
+import { runPowerShell } from '../windows.mjs';
 
 async function fixture(t) {
   const home = await mkdtemp(join(tmpdir(), 'camp-runtime-'));
@@ -58,4 +60,47 @@ test('a refresh startup failure releases providers and the listener', async t =>
   const recovered = await startCampServer({ ...f, port });
   t.after(recovered.close);
   assert.equal(recovered.url, previous.url);
+});
+
+test('one private control listener per state root even when two starters request different ports', async t => {
+  const f = await fixture(t);
+  const options = { directory: f.directory, timeout: 5000 };
+  const attempts = await Promise.allSettled([startCampServer(f), startCampServer(f)]);
+  const servers = attempts.filter(r => r.status === 'fulfilled').map(r => r.value);
+  for (const server of servers) t.after(server.close);
+  assert.equal(servers.length, 1);
+  assert.equal(attempts.find(r => r.status === 'rejected').reason.code, 'SERVER_ALREADY_RUNNING');
+  assert.equal(f.providers.starts, 1);
+  const info = await callCamp('server.info', {}, options);
+  assert.equal(info.url, servers[0].url);
+  assert.equal(info.protocol, 1);
+  assert(!JSON.stringify(info).includes(await readGatewayKey(f.directory)));
+  const catalog = await callCamp('clients.catalog', { all: true }, options);
+  assert.equal(catalog.entries.length, 6);
+  await assert.rejects(callCamp('usage.clear', {}, options), { code: 'USAGE_HISTORY_CONFIRMATION_REQUIRED' });
+  await assert.rejects(callCamp('server.unknown', {}, options), { code: 'UNKNOWN_OPERATION' });
+  const file = join(f.directory, CONTROL_FILE);
+  if (process.platform !== 'win32') assert.equal((await stat(file)).mode & 0o777, 0o600);
+  else {
+    const restricted = await runPowerShell(`
+      $allowed = @([Security.Principal.WindowsIdentity]::GetCurrent().User.Value, 'S-1-5-18')
+      $acl = Get-Acl -LiteralPath $env:CAMP_TEST_CONTROL
+      $rules = $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
+      $acl.AreAccessRulesProtected -and @($rules | Where-Object { $_.IdentityReference.Value -notin $allowed }).Count -eq 0
+    `, { vars: { CAMP_TEST_CONTROL: file } });
+    assert.equal(restricted, 'True');
+  }
+  const original = JSON.parse(await readFile(file, 'utf8'));
+  await writeFile(file, JSON.stringify({ ...original, version: 99 }));
+  await assert.rejects(callCamp('server.info', {}, options), { code: 'CONTROL_VERSION_MISMATCH' });
+  await writeFile(file, JSON.stringify({ ...original, token: await readGatewayKey(f.directory) }));
+  await assert.rejects(callCamp('server.info', {}, options), { code: 'CONTROL_UNAUTHORIZED' });
+  await servers[0].close();
+  await assert.rejects(callCamp('server.info', {}, options), { code: 'SERVER_NOT_RUNNING' });
+  await writeFile(file, JSON.stringify(original), { mode: 0o600 });
+  const next = await startCampServer(f);
+  t.after(next.close);
+  assert.notEqual((await callCamp('server.info', {}, options)).instanceId, info.instanceId);
+  await writeFile(file, JSON.stringify(original));
+  await assert.rejects(callCamp('server.info', {}, options), { code: 'CONTROL_CONNECTION_FAILED' });
 });

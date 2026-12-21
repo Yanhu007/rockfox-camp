@@ -150,6 +150,7 @@ vite.config.ts.timestamp-*
 
 # Local gateway credentials, client exports and private backups
 proxy.key
+camp-control.json
 m365-account.json
 claude-*-gateway.json
 *.backup-*

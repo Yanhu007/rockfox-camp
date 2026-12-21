@@ -37,6 +37,8 @@ flowchart LR
 
 新管理操作在[操作契约](../packages/contracts/operations.mjs)登记方法、路径、风险和允许输入。Portal 先做 HTTP 会话与来源校验，再和进程内 `gateway.invoke` 共用 `admin.mjs` 的 `execute`。旧兼容路径不导出到本机控制通道；不从外部输入拼接管理 URL、脚本或命令。
 
+[Server 本机控制通道](../packages/server/control.mjs)在初始化账户、审计与同步前独占实际状态目录对应的命名管道或 Unix 域套接字，不增加 TCP 端口。每次启动生成独立 TLS 身份和控制凭据，私有 `camp-control.json` 仅供[本机控制客户端](../packages/control-client/index.mjs)验证实例和协议，不能用 `proxy.key` 代替。Windows 创建文件时限定当前用户与 SYSTEM；Unix 使用私有目录和 `0600`。该文件不纳入备份、诊断或发布包。退出后移除；异常中断后由下一位持锁者重建。
+
 | 入口 | 模型 ID | 账户选择 |
 |---|---|---|
 | `/v1` | `github-personal/alice/model-a` | 统一目录中的完整 ID 固定供应商和账户 |

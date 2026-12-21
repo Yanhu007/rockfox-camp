@@ -53,7 +53,7 @@ const derTime = date => {
 };
 const toPem = (label, der) => `-----BEGIN ${label}-----\n${der.toString('base64').match(/.{1,64}/g).join('\n')}\n-----END ${label}-----\n`;
 
-async function certificate() {
+export async function createLoopbackCertificate(errorCode = 'ANTIGRAVITY_TLS_SETUP_FAILED') {
   try {
     const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
     const spki = publicKey.export({ type: 'spki', format: 'der' });
@@ -89,7 +89,7 @@ async function certificate() {
     new X509Certificate(cert);
     return { key, cert };
   } catch {
-    throw new ProxyError('ANTIGRAVITY_TLS_SETUP_FAILED', 500, 'Failed to generate local TLS certificate.');
+    throw new ProxyError(errorCode, 500, 'Failed to generate local TLS certificate.');
   }
 }
 
@@ -246,7 +246,7 @@ export function createAntigravityEndpoint({ directory, url, key, relayChat = fet
   }
 
   async function bind(saved) {
-    const tls = saved?.tls ?? await certificate();
+    const tls = saved?.tls ?? await createLoopbackCertificate();
     let next;
     try {
       next = listener({ key: tls.key, cert: tls.cert });
@@ -274,7 +274,7 @@ export function createAntigravityEndpoint({ directory, url, key, relayChat = fet
       await bind(await load());
     }
     if (rotate) {
-      const tls = await certificate();
+      const tls = await createLoopbackCertificate();
       const next = { ...identity, tls, grants: [] };
       await writePrivate(file, JSON.stringify(next));
       identity = next;

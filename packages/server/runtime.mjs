@@ -6,6 +6,7 @@ import { startGateway } from '../../server.mjs';
 import { fetchCompleteCatalog, syncClientModelCatalogs } from '../../clients.mjs';
 import { notifyClientRestartRequired } from '../../clientApps.mjs';
 import { createCatalogSyncCoordinator } from '../../clientSync.mjs';
+import { acquireControl } from './control.mjs';
 
 function catalogSync({ gateway, key, home, platform, env, audit, notify }) {
   const getCatalog = (provider, account) => fetchCompleteCatalog({
@@ -48,30 +49,35 @@ export async function startCampServer({
   providers: suppliedProviders, audit: suppliedAudit, notify = notifyClientRestartRequired,
   accountUsage, antigravityLauncher, clientHubOptions,
 } = {}) {
-  const state = await initialize(directory);
-  const audit = suppliedAudit ?? await createAudit(directory);
-  await provisionVSCodeKey(state);
-  const providers = suppliedProviders ?? createProviders(directory);
+  const control = await acquireControl(directory);
+  let providers;
   let gateway;
   let coordinator;
   let shutdown;
   async function stop() {
     try {
-      providers.setCatalogChangeListener(null);
+      providers?.setCatalogChangeListener(null);
       // A sync already in progress still needs the local catalog endpoint.
       await coordinator?.whenIdle();
     } finally {
-      try { await gateway?.close(); } finally { await providers.close(); }
+      try {
+        try { await gateway?.close(); } finally { await providers?.close(); }
+      } finally { await control.close(); }
     }
   }
   const close = () => shutdown ??= stop();
   try {
+    const state = await initialize(directory);
+    const audit = suppliedAudit ?? await createAudit(directory);
+    await provisionVSCodeKey(state);
+    providers = suppliedProviders ?? createProviders(directory);
     gateway = await startGateway({
       ...state, port, providers, audit, home, platform, env, accountUsage, antigravityLauncher, clientHubOptions,
     });
     coordinator = catalogSync({ gateway, key: state.key, home, platform, env, audit, notify });
     providers.setCatalogChangeListener(({ changedKeys }) => coordinator.enqueue(changedKeys));
     providers.startCatalogRefresh();
+    await control.publish(gateway);
     return { url: gateway.url, close };
   } catch (error) {
     await close();
