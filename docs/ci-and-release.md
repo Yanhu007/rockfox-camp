@@ -42,6 +42,36 @@ npm run --silent release:manifest -- --dir "$ARTIFACTS" --tag "$TAG" --revision 
 
 [生成器](../scripts/inventory.mjs)不输出原始包管理器报告、作者、机器路径和下载地址。未识别的许可声明或缺失的依赖图节点会阻止生成。此文件是供审阅的组件清单，不等价于完整的二进制成分分析；不判断许可证是否兼容，也不替代第三方声明、签名、来源证明或发布审批。
 
+### 渠道中断后的离线核对
+
+先暂停两个渠道的发布。保留原制品、构建记录和标签，从已获授权的 npm 与 GitHub 界面取得同一版本的**最新**只读结果，整理为工作区外的 JSON。命令不会联网、读取凭据、发布或重试。不能确认的字段不能填成“不存在”。
+
+```json
+{
+  "format": 1,
+  "tag": "v0.1.0",
+  "revision": "<完整源码提交>",
+  "candidateTag": "candidate",
+  "npm": null,
+  "github": null
+}
+```
+
+`null` 仅用于确已核实该版本或 Release 不存在的情况。`candidateTag` 填实际约定的非默认 npm 标签。已存在时用以下字段替换相应的 `null`，不要复制完整响应或任何授权信息。
+
+| 字段 | 内容 |
+|---|---|
+| `npm` | `{ "name": "rockfox-camp-cli", "version": "0.1.0", "dist": { "integrity": "sha512-…" }, "dist-tags": { "candidate": "0.1.0" } }`。用实际版本的完整性值和当前标签映射，不以版本号相同代替文件一致。 |
+| `github` | `{ "tag_name": "v0.1.0", "tagCommit": "<标签指向的提交>", "draft": true, "prerelease": false, "assets": [] }`。`tagCommit` 使用解析标签后的实际提交，不填分支名。`assets` 列出该次发布的全部 App 安装包，每项保留 `name`、`size`（字节）、`state` 和 `digest`（`sha256:…`）。不列源码包和另行审核的证明附件。 |
+
+```sh
+npm run --silent release:reconcile -- --dir "$ARTIFACTS" --tag "$TAG" --revision "$SHA" --snapshot "$SNAPSHOT"
+```
+
+[核对命令](../scripts/reconcile-release.mjs)首先重验五份本地制品。退出码 `1` 表示输入、标签、资产状态或摘要冲突，停止处理，不覆盖制品、不移动标签。退出码 `2` 表示保持暂停：`not-staged` 尚未准备；`incomplete` 只列缺失目标，重新获批后只补缺项；`awaiting-approval` 表示非默认标签与完整草稿一致，仍待审批；`hold` 表示渠道状态不一致或预发布待核对。若一侧已公开，先按撤回流程控制推荐范围，不重复上传。每次处理后重新获取快照。
+
+只有两边均可见且完整性一致时返回 `visible-on-both`（退出码 `0`）。这不是发布许可，离线快照不能证明线上现状、签名、来源或审批。CI 使用合成归档和渠道结果演练，不接触真实发布端点。
+
 ## 桌面开发版
 
 在目标系统与架构上使用独立 Node.js、npm、系统 `tar` 和 rustup。仓库[锁定 Rust 工具链](../rust-toolchain.toml)，避免 Cargo 中间目录布局变化导致 Tauri 将运行资源复制到程序目录之外。升级工具链时须从空构建目录重验 `runtime/` 及实际启动。Windows 需要 MSVC、Windows SDK 和 WebView2；macOS 需要 Xcode 命令行工具及 WKWebView。开发构建不要求安装全局 Camp CLI 或 Tauri CLI。根目录安装开发依赖后执行：

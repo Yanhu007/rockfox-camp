@@ -1,13 +1,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { fileURLToPath } from 'node:url';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import source from '../package.json' with { type: 'json' };
 import { copyWindowsDependencies } from '../packages/bootstrap/dependencies.mjs';
 import { describePayload, verifyPayload } from '../packages/bootstrap/payload.mjs';
 import { cargoComponents, npmComponents } from '../scripts/inventory.mjs';
+import { reconcileRelease } from '../scripts/reconcile-release.mjs';
 import { artifactName, assembleRelease, extractCliArchive, recordApp, recordArtifact, releaseManifest } from '../scripts/release.mjs';
 
 const revision = process.env.GITHUB_SHA ?? 'a'.repeat(40);
@@ -142,6 +145,37 @@ test('five records bind the actual files, shared payload, native architectures a
   const release = await releaseManifest(dir, tag, revision);
   assert.deepEqual(release.artifacts.map(a => a.name), records.map(a => a.name));
   assert.equal(release.payloadSha256, camp.payloadSha256);
+  await t.test('offline channel reconciliation pauses partial promotion and rejects immutable conflicts', async () => {
+    const integrity = `sha512-${createHash('sha512').update(await readFile(cli)).digest('base64')}`;
+    const npm = { name: 'rockfox-camp-cli', version, dist: { integrity }, 'dist-tags': { candidate: version } };
+    const assets = records.slice(1).map(({ name, size, sha256 }) => ({ name, size, digest: `sha256:${sha256}`, state: 'uploaded' }));
+    const github = { tag_name: tag, tagCommit: revision, draft: true, prerelease: false, assets };
+    const snapshot = { format: 1, tag, revision, candidateTag: 'candidate', npm, github };
+    const check = changes => reconcileRelease(dir, tag, revision, { ...snapshot, ...changes });
+    assert.equal((await check({ npm: null, github: null })).status, 'not-staged');
+    assert.deepEqual((await check({ npm: null })).missing, ['cli']);
+    const partial = await check({ github: { ...github, assets: assets.slice(1) } });
+    assert.equal(partial.status, 'incomplete');
+    assert.deepEqual(partial.missing, ['windows-x64']);
+    assert.equal((await check({})).status, 'awaiting-approval');
+    const visible = { ...github, draft: false };
+    assert.equal((await check({ github: visible })).status, 'hold');
+    const promoted = { ...npm, 'dist-tags': { latest: version } };
+    assert.equal((await check({ npm: promoted })).status, 'hold');
+    assert.equal((await check({ npm: promoted, github: visible })).status, 'visible-on-both');
+    await assert.rejects(check({ npm: undefined }), /observation/);
+    await assert.rejects(check({ github: { ...github, tagCommit: 'unexpected' } }), /observation/);
+    await assert.rejects(check({ npm: { ...npm, dist: { integrity: 'different' } } }), /integrity conflict/);
+    for (const altered of [[...assets, assets[0]], [{ ...assets[0], digest: 'wrong' }], [{ ...assets[0], state: 'starter' }]]) {
+      await assert.rejects(check({ github: { ...github, assets: altered } }), /asset conflict/);
+    }
+    const file = join(root, 'observed.json');
+    await writeFile(file, JSON.stringify({ ...snapshot, github: null }));
+    const result = spawnSync(process.execPath, [fileURLToPath(new URL('../scripts/reconcile-release.mjs', import.meta.url)),
+      '--dir', dir, '--tag', tag, '--revision', revision, '--snapshot', file], { encoding: 'utf8', timeout: 15_000 });
+    assert.equal(result.status, 2, result.stderr);
+    assert.deepEqual(JSON.parse(result.stdout).missing, records.slice(1).map(row => row.target));
+  });
   const assemble = rows => assembleRelease(rows, { tag, version, revision });
   assert.throws(() => assemble([...records, records[1]]), /Duplicate/);
   for (const change of [{ name: 'Rockfox-Camp-0.1.0-windows-x64-setup.exe' }, { name: 'Rockfox-Camp-0.1.0-x64.exe' },
