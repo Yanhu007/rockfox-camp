@@ -226,6 +226,72 @@ test('named management operations share Portal rules, request provenance and tar
   assert.equal(log.matched.id, result.requestId);
 });
 
+test('each current control operation has a real Portal equivalent and a CLI binding', async t => {
+  const { commands } = await import('../apps/cli/index.mjs');
+  const { operations, PORTAL_PAGES } = await import('../packages/contracts/operations.mjs');
+  const html = await readFile(new URL('../admin/index.html', import.meta.url), 'utf8');
+  const pages = [...new Set([...html.matchAll(/data-view="([^"]+)"/g)].map(match => match[1]))];
+  assert.deepEqual(pages.sort(), [...PORTAL_PAGES].sort());
+  const mapped = new Set(Object.values(commands).flatMap(spec => spec.ops || []));
+  const current = operations.filter(op => !op.legacy);
+  assert.deepEqual([...mapped].sort(), current.map(op => op.id).sort());
+  const f = await fixture(t, { detect: async () => ({ status: 'installed', running: false }) });
+  f.providers.providerLoginStatus = () => null;
+  f.providers.cancelProviderLogin = () => null;
+  const providerOnly = { provider: 'github' };
+  const account = { ...providerOnly, account: 'octocat' };
+  await assert.rejects(f.gateway.invoke('accounts.list', account), { code: 'INVALID_OPERATION_INPUT' });
+  await assert.rejects(f.gateway.invoke('clients.vscode.configure', { ...account, confirm: true }),
+    { code: 'INVALID_OPERATION_INPUT' });
+  const jobId = 'ac33ed73-9829-4a94-9f11-9a2178d02564';
+  // Exercise reads and the admission boundary of every mutating route without touching a real provider.
+  const cases = {
+    overview: [{}, v => v.gateway.url], health: [{}, v => v.status],
+    'accounts.list': [providerOnly, v => v.accounts], 'accounts.status': [providerOnly, v => v.status],
+    'accounts.cancel': [providerOnly, v => v.status],
+    'accounts.default': [account], 'accounts.assign': [account], 'accounts.login': [account], 'accounts.remove': [account],
+    'models.list': [account, v => v.data.map(m => m.id)],
+    'models.test': [{ provider: 'github', model: 'gpt-admin-test', wire: 'responses' }],
+    'logs.list': [{ limit: 1 }, v => v.data.map(r => r.id)],
+    'usage.summary': [{ range: '1h' }, v => v.totalRequests], 'usage.history': [{ days: 7 }, v => v.totals],
+    'usage.settings': [{}], 'usage.clear': [{}],
+    quota: [account, v => v.remaining], 'billing.scopes': [account, v => v.organizations],
+    'billing.show': [{ ...account, githubAccount: account.account }, v => v.aiCredits],
+    'clients.catalog': [{}, v => v.entries.map(m => m.id)], 'clients.insights': [{}, v => v.results],
+    'clients.inspect': [{ client: 'codex' }, v => v.installation.status],
+    'clients.preview': [{ ...account, client: 'codex' }, v => [v.provider, v.account, v.action, v.choices]],
+    'clients.connect': [{ client: 'codex', planId: 'expired' }], 'clients.run': [{ client: 'codex' }],
+    'clients.restart': [{ client: 'codex' }], 'clients.remove': [{ client: 'codex' }],
+    'clients.verify': [{ client: 'vscode' }], 'clients.vscode.models': [account, v => v.models],
+    'clients.vscode.configure': [{ planId: 'expired' }],
+    'clients.install.preview': [{ client: 'codex' }], 'clients.install': [{ client: 'codex' }],
+    'clients.backups': [{ client: 'codex' }, v => v.backups],
+    'clients.restore.preview': [{ client: 'codex', backupId: 'invalid' }], 'clients.restore': [{ client: 'codex' }],
+    'jobs.list': [{}, v => v.data], 'jobs.show': [{ jobId }], 'jobs.cancel': [{ jobId }],
+  };
+  assert.deepEqual(Object.keys(cases).sort(), [...mapped].sort());
+  for (const { id, method, path, risk, availability } of current) {
+    assert(['read', 'preview', 'write', 'remove', 'authorize', 'inference', 'launch', 'restart', 'install', 'cancel'].includes(risk), id);
+    assert(['client', 'provider', 'all'].includes(availability), id);
+    if (method === 'GET') assert.equal(risk, 'read', id);
+    const [input, project] = cases[id];
+    const target = path.replace(':client', input.client).replace(':jobId', input.jobId);
+    const query = method === 'GET' || method === 'DELETE' ? `?${new URLSearchParams(input)}` : '';
+    const response = await f.admin(target + query, { method, headers: { Origin: f.gateway.url, 'Content-Type': 'application/json' },
+      body: method === 'POST' ? JSON.stringify(input) : undefined });
+    const fromPortal = await response.json();
+    if (project) {
+      assert(response.ok, `${id}: ${fromPortal.error?.code}`);
+      assert.notEqual(project(fromPortal), undefined, id);
+      assert.deepEqual(project(await f.gateway.invoke(id, input)), project(fromPortal), id);
+    } else {
+      assert(response.status >= 400 && response.status < 500, `${id}: ${response.status}`);
+      await assert.rejects(f.gateway.invoke(id, input), { code: fromPortal.error.code, status: response.status }, id);
+    }
+  }
+  assert.equal(f.calls.length, 0);
+});
+
 test('admin model discovery, smoke test, metrics and logs use the existing gateway path', async t => {
   const f = await fixture(t);
   const catalog = await (await f.admin('/admin/api/models?provider=github')).json();

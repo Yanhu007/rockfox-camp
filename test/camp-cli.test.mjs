@@ -187,53 +187,53 @@ test('CLI previews, applies and reuses Codex without implicit restarts or duplic
   assert.deepEqual(launches, ['session', 'session']);
 });
 
+test('CLI reports usage coverage, keeps quota unknown, separates billing identity and guards history changes', async t => {
+  const { cli } = await fixture(t, { accountUsage: {
+    quota: async account => ({ account, remaining: null }),
+    billingScopes: async account => ({ user: { login: account }, organizations: ['demo-org'] }),
+    billing: async query => ({ ...query, aiCredits: { status: 'forbidden' } }),
+  } });
+  const target = ['--provider', 'github', '--account', 'demo'];
+  assert.equal((await cli(['usage', 'summary', ...target, '--range', '1h'])).totalTokens, null);
+  assert.equal((await cli(['usage', 'history'])).zeroFilled, false);
+  assert.equal((await cli(['usage', 'settings', '--retention-days', '14'], 4)).code, 'CONFIRMATION_REQUIRED');
+  await cli(['usage', 'settings', '--retention-days', '14', '--enabled', 'false', '--confirm']);
+  assert.equal((await cli(['usage', 'clear'], 4)).code, 'CONFIRMATION_REQUIRED');
+  assert.equal((await cli(['usage', 'clear', '--confirm'])).retentionDays, 14);
+  assert.equal((await cli(['usage', 'settings'])).enabled, false);
+  assert.equal((await cli(['quota', ...target])).remaining, null);
+  assert.equal((await cli(['billing', 'scopes', ...target])).user.login, 'demo');
+  const bill = await cli(['billing', 'show', ...target, '--organization', 'demo-org', '--month', '7']);
+  assert.equal(bill.githubAccount, 'demo');
+  assert.equal(bill.scope, 'organization');
+  assert.equal(bill.account, 'demo-org');
+  assert.equal(bill.month, 7);
+  assert.equal(bill.aiCredits.status, 'forbidden');
+});
+
+test('CLI diagnostics filter by source and account, resolve rotated IDs and omit non-diagnostic data', async t => {
+  const { cli, directory } = await fixture(t);
+  const row = { timestamp: new Date().toISOString(), provider: 'github-personal', providerAccount: 'demo',
+    requestSource: 'client', model: 'private-model', action: 'responses', outcome: 'failure', status: 429, id: 'first',
+    body: 'fixture-private', usage: { totalTokens: 2, extra: 'fixture-private' } };
+  await writeFile(join(directory, 'gateway.log.1'), JSON.stringify(row));
+  await writeFile(join(directory, 'gateway.log'), JSON.stringify({ ...row, id: 'second', requestSource: 'admin' }));
+  const filtered = await cli(['logs', 'list', '--source', 'client', '--provider', row.provider, '--account', 'demo', '--outcome', 'issues']);
+  assert.deepEqual(filtered.data.map(r => r.id), ['first']);
+  const exact = await cli(['logs', 'show', 'first']);
+  assert.equal(exact.id, 'first');
+  assert.deepEqual(exact.usage, { totalTokens: 2 });
+  assert(!JSON.stringify(exact).includes('fixture-private'));
+  const summary = await cli(['logs', 'summary', '--search', 'private-model']);
+  assert.equal(summary.data.length, 2);
+  assert(!/private|demo/.test(JSON.stringify(summary)));
+  assert.equal((await cli(['logs', 'show', 'missing'], 1)).code, 'ROTATED_OR_MISSING');
+});
+
 test('CLI refuses a stale VS Code plan and preserves the native key reference', async t => {
   const { cli, home } = await fixture(t, {
     providers: { githubAccount: async account => account, models: async () => [{ id: 'demo', supported_endpoints: ['/responses'] }] },
     clientHubOptions: { detect: async () => ({ status: 'installed', running: false }) },
-  });
-
-  test('CLI reports usage coverage, keeps quota unknown, separates billing identity and guards history changes', async t => {
-    const { cli } = await fixture(t, { accountUsage: {
-      quota: async account => ({ account, remaining: null }),
-      billingScopes: async account => ({ user: { login: account }, organizations: ['demo-org'] }),
-      billing: async query => ({ ...query, aiCredits: { status: 'forbidden' } }),
-    } });
-    const target = ['--provider', 'github', '--account', 'demo'];
-    assert.equal((await cli(['usage', 'summary', ...target, '--range', '1h'])).totalTokens, null);
-    assert.equal((await cli(['usage', 'history'])).zeroFilled, false);
-    assert.equal((await cli(['usage', 'settings', '--retention-days', '14'], 4)).code, 'CONFIRMATION_REQUIRED');
-    await cli(['usage', 'settings', '--retention-days', '14', '--enabled', 'false', '--confirm']);
-    assert.equal((await cli(['usage', 'clear'], 4)).code, 'CONFIRMATION_REQUIRED');
-    assert.equal((await cli(['usage', 'clear', '--confirm'])).retentionDays, 14);
-    assert.equal((await cli(['usage', 'settings'])).enabled, false);
-    assert.equal((await cli(['quota', ...target])).remaining, null);
-    assert.equal((await cli(['billing', 'scopes', ...target])).user.login, 'demo');
-    const bill = await cli(['billing', 'show', ...target, '--organization', 'demo-org', '--month', '7']);
-    assert.equal(bill.githubAccount, 'demo');
-    assert.equal(bill.scope, 'organization');
-    assert.equal(bill.account, 'demo-org');
-    assert.equal(bill.month, 7);
-    assert.equal(bill.aiCredits.status, 'forbidden');
-  });
-
-  test('CLI diagnostics filter by source and account, resolve rotated IDs and omit non-diagnostic data', async t => {
-    const { cli, directory } = await fixture(t);
-    const row = { timestamp: new Date().toISOString(), provider: 'github-personal', providerAccount: 'demo',
-      requestSource: 'client', model: 'private-model', action: 'responses', outcome: 'failure', status: 429, id: 'first',
-      body: 'fixture-private', usage: { totalTokens: 2, extra: 'fixture-private' } };
-    await writeFile(join(directory, 'gateway.log.1'), JSON.stringify(row));
-    await writeFile(join(directory, 'gateway.log'), JSON.stringify({ ...row, id: 'second', requestSource: 'admin' }));
-    const filtered = await cli(['logs', 'list', '--source', 'client', '--provider', row.provider, '--account', 'demo', '--outcome', 'issues']);
-    assert.deepEqual(filtered.data.map(r => r.id), ['first']);
-    const exact = await cli(['logs', 'show', 'first']);
-    assert.equal(exact.id, 'first');
-    assert.deepEqual(exact.usage, { totalTokens: 2 });
-    assert(!JSON.stringify(exact).includes('fixture-private'));
-    const summary = await cli(['logs', 'summary', '--search', 'private-model']);
-    assert.equal(summary.data.length, 2);
-    assert(!/private|demo/.test(JSON.stringify(summary)));
-    assert.equal((await cli(['logs', 'show', 'missing'], 1)).code, 'ROTATED_OR_MISSING');
   });
   const cmd = ['clients', 'connect', 'vscode', '--provider', 'github', '--account', 'demo'];
   assert.equal((await cli([...cmd, '--confirm'], 6)).code, 'VSCODE_GROUP_NOT_FOUND');

@@ -93,3 +93,9 @@ rockfox-camp logs summary --search 429 --json
 `rockfox-camp help` 查看命令，`rockfox-camp portal --help` 查看单项用法。默认通过私有状态目录发现服务，指定 `--port` 时要求已有实例端口匹配。`COPILOT_PROXY_HOME` 仅改变状态目录，不隔离客户端配置。
 
 `--json` 输出单个 `{version, ok, data}` 或 `{version, ok, error, next?}`，进度写入标准错误。`--json`、`--no-input` 或无终端时均不交互；缺少确认直接失败，检查影响后按需加 `--confirm`。退出码：`0` 成功、`1` 操作失败、`2` 参数不合法、`3` 需要授权、`4` 需要确认、`5` 服务不可用、`6` 状态冲突、`130` 用户取消。
+
+## 与管理页的对应关系
+
+每个 CLI 处理函数只能调用声明的 `ops`。新增管理路由必须登记操作、输入、风险、客户端或供应商能力来源，并补充 Portal 与本机控制路径的对照用例。旧 HTTP 兼容路由不直接导出；VS Code 原生密钥仍由用户填写，模型写入使用 `clients connect vscode` 的限时计划。
+
+图表对应同口径的 JSON 时间序列；复制地址、配置或日志对应 `clients api`、`clients vscode-models` 和 `logs summary` 的文本或 JSON。折叠、焦点、滚动、悬停及纯布局切换不改变业务状态，不设置专门命令。窗口与托盘行为在桌面端另行验收。

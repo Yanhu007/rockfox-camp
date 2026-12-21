@@ -34,7 +34,7 @@ const routes = [
   ['clients.remove', 'DELETE', 'clients/members/:client', 'remove', 'client confirm'],
   ['clients.verify', 'POST', 'clients/members', 'write', 'client supplier confirm'],
   ['clients.vscode.models', 'GET', 'clients/vscode/models', 'read', 'provider account refresh'],
-  ['clients.vscode.configure', 'POST', 'clients/vscode/configure', 'write', 'provider account confirm'],
+  ['clients.vscode.configure', 'POST', 'clients/vscode/configure', 'write', 'planId confirm'],
   ['clients.install.preview', 'POST', 'clients/install/preview', 'preview', 'client'],
   ['clients.install', 'POST', 'clients/install', 'install', 'client revision confirm'],
   ['clients.backups', 'GET', 'clients/backups', 'read', 'client'],
@@ -57,6 +57,8 @@ const routes = [
 
 export const operations = routes.map(([id, method, path, risk, fields]) => ({
   id, method, path: `/admin/api/${path}`, risk, fields: fields?.split(' ') ?? [], legacy: id.startsWith('legacy.'),
+  availability: /^(clients|jobs|legacy\.(configure|antigravity))\./.test(id) ? 'client'
+    : /^(accounts|models|billing|legacy\.github)\.|^quota$/.test(id) ? 'provider' : 'all',
 }));
 const byRoute = new Map(operations.map(op => [`${op.method} ${op.path}`, op]));
 const byId = new Map(operations.filter(op => !op.legacy).map(op => [op.id, op]));
@@ -81,6 +83,7 @@ export function controlOperation(id, input) {
   if (!operation) throw new ProxyError('UNKNOWN_OPERATION', 404);
   if (!input || typeof input !== 'object' || Array.isArray(input)
     || Object.keys(input).some(key => !operation.fields.includes(key))
+    || (operation.fields.includes('planId') && (typeof input.planId !== 'string' || !input.planId))
     || (operation.fields.includes('jobId') && !/^[\da-f-]{36}$/.test(input.jobId))) {
     throw new ProxyError('INVALID_OPERATION_INPUT', 400);
   }

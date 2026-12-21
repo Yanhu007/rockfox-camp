@@ -1949,7 +1949,7 @@ export function createAdminConsole({
       const { summary } = await vscodePlan(runtime, body, force);
       return summary;
     }
-    if (id === 'clients.vscode.configure') return applyVSCode(runtime, body);
+    if (id === 'clients.vscode.configure' && !Object.hasOwn(body, 'planId')) return applyVSCode(runtime, body);
     if (id === 'clients.verify') {
       const { client, confirm, supplier } = body;
       if (confirm !== true) throwAdmin('CONFIGURATION_CONFIRMATION_REQUIRED', 409);
@@ -1968,8 +1968,9 @@ export function createAdminConsole({
         client => antigravity.launchSaved(runtime, client, body.target), target => verifyDesktop(runtime, target)));
     }
     if (id === 'clients.preview') return plans.remember((await connectionPlan(runtime, body)).summary);
-    if (id === 'clients.connect') {
-      const target = Object.hasOwn(body, 'planId') ? plans.consume(body) : body;
+    if (id === 'clients.connect' || id === 'clients.vscode.configure') {
+      const submitted = id === 'clients.vscode.configure' ? { ...body, client: 'vscode' } : body;
+      const target = Object.hasOwn(submitted, 'planId') ? plans.consume(submitted) : submitted;
       if (target.client === 'vscode' && body.planId) {
         if (target.action === 'install') return { job: await hub.start(target) };
         return applyVSCode(runtime, target);
@@ -2121,7 +2122,7 @@ export function createAdminConsole({
         if (operation.id === 'clients.remove') input.confirm = requestUrl.searchParams.get('confirm') === 'true';
         const value = await execute(operation, { ...input, ...params }, runtime);
         const accepted = ['accounts.login', 'legacy.github.login', 'clients.install'].includes(operation.id)
-          || (operation.id === 'clients.connect' && value.job);
+          || (['clients.connect', 'clients.vscode.configure'].includes(operation.id) && value.job);
         reply(res, accepted ? 202 : 200, value);
       } catch (error) {
         if (res.headersSent) {

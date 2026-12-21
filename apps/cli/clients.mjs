@@ -98,7 +98,9 @@ async function connect(context) {
     await confirm(`${planLabel(plan)}\n确认执行以上计划？`);
     planId = plan.planId;
   }
-  const result = await call('clients.connect', { client, planId, restart, replace, confirm: true });
+  const result = client === 'vscode'
+    ? await call('clients.vscode.configure', { planId, confirm: true })
+    : await call('clients.connect', { client, planId, restart, replace, confirm: true });
   return follow(context, result);
 }
 
@@ -131,7 +133,7 @@ async function restartClient({ call, confirm, positionals: [client] }) {
 
 const connectSpec = {
   ...clientArg, flags: `${scope} model plan apply confirm allow-replace allow-restart no-launch wait`,
-  ops: ['clients.preview', 'clients.connect', 'jobs.show'], run: connect, format: resultLabel,
+  ops: ['clients.preview', 'clients.connect', 'clients.vscode.configure', 'jobs.show'], run: connect, format: resultLabel,
 };
 export const clientCommands = {
   'clients catalog': {
