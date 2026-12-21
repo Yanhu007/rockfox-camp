@@ -96,7 +96,10 @@ test('Windows PowerShell worker reuses a private process and clears request vari
         '[Console]::Out.WriteLine("unrelated output"); $env:CAMP_TEST_TEXT', { vars: { CAMP_TEST_TEXT: text } },
       ))), messages);
       await assert.rejects(runPowerShell('Start-Sleep -Seconds 5', { timeout: 200 }), /command timed out/);
+      await assert.rejects(runPowerShell(`[IO.File]::WriteAllText($env:CAMP_TEST_STAGE, 'unexpected')`,
+        { vars, timeout: 1 }), /worker startup timed out/);
       assert.equal(await runPowerShell(`Test-Path -LiteralPath $env:CAMP_TEST_STAGE`, { vars }), 'True');
+      assert.equal(await readFile(stage, 'utf8'), 'checked');
     } catch (error) {
       const phase = await readFile(stage, 'utf8').catch(cause => {
         if (cause.code !== 'ENOENT') throw cause;

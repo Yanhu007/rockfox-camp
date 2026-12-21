@@ -96,5 +96,6 @@
 - [x] **M4.5a.1** [归档读取回归](../test/release.test.mjs)覆盖清单读取和 App 实际解包。Windows 系统 tar 与 Git Bash 的 GNU tar 均从本地文件句柄读取，避免将盘符解析为主机。
 - [x] **M4.5b** [跨产品版本切换](../test/verify-desktop-package.mjs)在 Windows x64 隔离目录通过：`7b154cd` CLI 启动，`b4ffe4e` 未注册的 Release App 复用并切换共享服务，WebView2 前后均进入工作台，旧 CLI 回退。移除两份来源后新 CLI 仍能访问同一回退实例。四个安装目标接入 CI，签名安装器覆盖升级另验。
 - [x] **M4.5b.1** [Windows 运行前检查](../test/auth-state-clients.test.mjs)在 x64 上验证常驻 PowerShell 管道的 Unicode 回传、进程复用、失败后环境清理及私有文件 ACL。两个 Windows 架构都在构建前执行，不将 x64 结果视为 ARM64 已通过。
-- [ ] **M4.5b.2** 排查 Windows ARM64 旧 CLI 在首次准备托管目录时的 PowerShell 超时，使用原生安装包重验共享服务升级，不能跳过目录权限核对。
+- [x] **M4.5b.2a** [Windows ARM64 对照](https://github.com/Yanhu007/rockfox-camp/actions/runs/50876809137/job/157037964966)确认独立 STA 命令和私有 ACL 通过，但原 `7b154cd` 归档无法自行建立服务。固定首个通过该前置检查的 `bfd8e2c` 为共同基线。[另一次冷启动](https://github.com/Yanhu007/rockfox-camp/actions/runs/50878386359/job/157043494512)超出旧的共用时限，改为单独核算默认冷启动和执行时间，显式命令时限仍覆盖两段。
+- [ ] **M4.5b.2** 使用可独立启动的历史版本，在 Windows ARM64 托管机实装 App，重验升级、兼容回退与卸载后的服务存活。
 - [ ] **M4.5** 全新安装、双端混装、升级、兼容回退、卸载和用户数据保留演练。稳定发布须另行审批，本清单不授权直接发布。

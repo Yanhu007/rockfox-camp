@@ -4,6 +4,8 @@ import { win32 } from 'node:path';
 
 const WORKER_MAX_AGE_MS = 24 * 60 * 60_000;
 const WORKER_MAX_CALLS = 500;
+const WORKER_STARTUP_MS = 30_000;
+const COMMAND_TIMEOUT_MS = 15_000;
 const WORKER_READY = '__ROCKFOX_READY__';
 const WORKER_LOOP = `
 $ErrorActionPreference = 'Stop'
@@ -155,15 +157,20 @@ function runOnWorker(script, vars, timeout) {
     const inst = ensureWorker();
     setWorkerRef(true);
     const id = randomUUID().replaceAll('-', '');
-    const timer = setTimeout(() => {
-      if (inst.pending?.id === id) {
+    const deadline = ms => {
+      const timer = setTimeout(() => {
+        if (inst.pending?.id !== id) return;
         const phase = inst.ready ? inst.pending.phase : 'worker startup';
         inst.pending = null;
         destroyWorker(inst);
-        reject(new Error(`PowerShell ${phase} timed out after ${timeout}ms`));
-      }
-    }, timeout);
-    timer.unref?.();
+        reject(new Error(`PowerShell ${phase} timed out after ${ms}ms`));
+      }, ms);
+      timer.unref();
+      return timer;
+    };
+    // Cold runspace initialization can outlast a command on ARM64. An explicit caller limit still covers both.
+    const cold = !inst.ready && timeout === undefined;
+    const timer = deadline(cold ? WORKER_STARTUP_MS : timeout ?? COMMAND_TIMEOUT_MS);
     inst.calls++;
     // Base64 fields keep values out of script text and require no PowerShell cmdlet to decode the pipe.
     const encode = value => Buffer.from(value, 'utf8').toString('base64');
@@ -172,7 +179,13 @@ function runOnWorker(script, vars, timeout) {
       if (value !== undefined) fields.push(encode(key), encode(String(value ?? '')));
     }
     // Do not send the first request until the worker owns both redirected streams.
-    const send = () => inst.child.stdin.write(`${fields.join(':')}\r\n`);
+    const send = () => {
+      if (cold) {
+        clearTimeout(timer);
+        inst.pending.timer = deadline(COMMAND_TIMEOUT_MS);
+      }
+      inst.child.stdin.write(`${fields.join(':')}\r\n`);
+    };
     inst.pending = { id, resolve, reject, timer, send, phase: 'worker input' };
     if (inst.ready) send();
   })).finally(() => {
@@ -187,7 +200,7 @@ function runOnWorker(script, vars, timeout) {
   return task;
 }
 
-export function runPowerShell(script, { vars, input, timeout = 15000 } = {}) {
+export function runPowerShell(script, { vars, input, timeout } = {}) {
   if (input === undefined && process.platform === 'win32') {
     return runOnWorker(script, vars, timeout);
   }
@@ -195,7 +208,7 @@ export function runPowerShell(script, { vars, input, timeout = 15000 } = {}) {
     let inputError;
     const child = execFile(powershellCommand(), ['-NoProfile', '-NonInteractive', '-Command',
       `$ErrorActionPreference = 'Stop'; [Console]::OutputEncoding = [Text.Encoding]::UTF8; ${script}`],
-    { timeout, windowsHide: true, env: cleanEnv(vars) }, (error, stdout) => {
+    { timeout: timeout ?? COMMAND_TIMEOUT_MS, windowsHide: true, env: cleanEnv(vars) }, (error, stdout) => {
       if (error || inputError) reject(error || inputError);
       else resolve(stdout.trim());
     });
