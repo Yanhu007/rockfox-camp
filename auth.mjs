@@ -114,9 +114,12 @@ function validCredential(reply, account) {
   return credential;
 }
 
-export async function loginMicrosoft(directory, signal, run = brokerRequest, platform = process.platform) {
+export async function loginMicrosoft(directory, signal, run = brokerRequest, platform = process.platform, requestedAccount) {
   assertM365Supported(platform);
-  const credential = validCredential(await run('interactive', undefined, signal));
+  const expected = requestedAccount ? await readAccount(directory, requestedAccount) : null;
+  const credential = validCredential(await run('interactive', undefined, signal), expected);
+  signal?.throwIfAborted();
+  if (expected) return expected;
   return addM365Account(directory, {
     nativeAccountId: credential.account.nativeAccountId,
     homeAccountId: credential.account.homeAccountId,

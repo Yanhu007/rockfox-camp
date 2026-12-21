@@ -236,6 +236,11 @@ test('M365 keeps multiple broker bindings with account-isolated token acquisitio
   assert.equal(state.accounts.length, 2);
   assert.equal(state.defaultAccount, first.id);
   assert.equal(state.accounts[0].nativeAccountId, 'native-a');
+  await assert.rejects(loginMicrosoft(path, undefined, async () => credential('other', 'other'), 'win32', first.id),
+    { code: 'M365_CREDENTIAL_REJECTED' });
+  const renewed = await loginMicrosoft(path, undefined, async () => credential('home-a', 'native-a'), 'win32', first.id);
+  assert.equal(renewed.id, first.id);
+  assert.deepEqual(await readM365Accounts(path), state);
   await setM365DefaultAccount(path, second.id);
   assert.equal((await readM365Accounts(path)).defaultAccount, second.id);
 

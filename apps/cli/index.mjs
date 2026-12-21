@@ -9,6 +9,7 @@ import { callCamp } from '../../packages/control-client/index.mjs';
 import { restartService, serviceStatus, startService, stopService } from '../../packages/bootstrap/service.mjs';
 import { ERROR_LABELS } from '../../admin/modules/format.js';
 import { overviewCommands } from './overview.mjs';
+import { accountCommands } from './accounts.mjs';
 
 const labels = {
   SERVER_NOT_RUNNING: '本机服务未运行。请先运行 rockfox-camp start。',
@@ -72,9 +73,10 @@ export const commands = {
   restart: { help: '沿用当前端口重启服务', flags: 'confirm', run: changeService },
   portal: { help: `在浏览器打开工作台，页面：${PORTAL_PAGES.join(', ')}`, flags: 'page print-url', run: portal },
   ...overviewCommands,
+  ...accountCommands,
 };
 
-const booleanFlags = new Set(['json', 'no-input', 'help', 'print-url', 'confirm']);
+const booleanFlags = new Set(['json', 'no-input', 'help', 'print-url', 'confirm', 'refresh']);
 const globalFlags = ['port', 'json', 'no-input', 'help'];
 
 export function managementHelp(group = '') {
@@ -153,12 +155,21 @@ export async function runManagement(args) {
       if (!interactive) throw Object.assign(new ProxyError('CONFIRMATION_REQUIRED', 409), { next: `${message} --${flag}` });
       if (!/^(?:y|yes|是)$/i.test(await ask(`${message} [y/N] `))) throw new ProxyError('OPERATION_CANCELLED', 409);
     };
+    const choose = async (label, load, flag) => {
+      if (!interactive) throw Object.assign(new ProxyError('INVALID_ARGUMENT', 400), { next: `${label}：${flag}` });
+      const choices = await load();
+      if (!choices.length) throw Object.assign(new ProxyError('NO_AVAILABLE_TARGET', 409), { next: label });
+      const list = choices.map((choice, index) => `${index + 1}. ${choice}`).join('\n');
+      const index = Number(await ask(`${label}\n${list}\n请输入编号：`)) - 1;
+      if (!Number.isInteger(index) || !choices[index]) throw new ProxyError('INVALID_ARGUMENT', 400);
+      return choices[index];
+    };
     const call = async (id, input) => {
       if (!spec.ops?.includes(id)) throw new ProxyError('UNREGISTERED_CLI_OPERATION', 500);
       if (options.port !== undefined) await serviceStatus(options);
       return callCamp(id, input, options);
     };
-    const data = await spec.run({ ...context, call, interactive, ask, confirm, progress: text => stderr.write(`${text}\n`) });
+    const data = await spec.run({ ...context, call, interactive, ask, choose, confirm, progress: text => stderr.write(`${text}\n`) });
     const output = json ? JSON.stringify({ version: CONTROL_VERSION, ok: true, data }) : (spec.format ?? human)(data);
     stdout.write(`${output}\n`);
     return 0;

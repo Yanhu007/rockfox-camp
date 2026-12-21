@@ -20,6 +20,20 @@ rockfox-camp portal --page clients
 
 `overview` 列出当前工作台、供应商、客户端数量、健康建议和近期请求；`health` 仅返回健康分析。`system info` 显示当前运行时、平台能力、限制和路径，`service status` 查看服务与登录启动状态。离线时无法从服务核实的登录启动状态标记为未知。`status` 仅查询轻量摘要，不刷新账户或客户端。
 
+## 供应商与账户
+
+```sh
+rockfox-camp providers list
+rockfox-camp accounts list --refresh
+rockfox-camp accounts login --provider github-personal
+rockfox-camp accounts reauth --provider github-personal --account octocat
+rockfox-camp accounts status --provider github-personal
+rockfox-camp accounts cancel --provider github-personal
+rockfox-camp accounts default --provider github-personal --account octocat
+```
+
+`accounts assign` 为待分类账户指定供应商，`accounts remove` 移除指定账户，两者都使用 `--provider` 和 `--account`。删除 GitHub 账户会让本机 `gh` 退出该账户。非交互操作需要 `--confirm`，登录只返回当前进度，用 `accounts status` 跟踪。一次性验证码仅显示在交互终端，不写入 JSON 或日志。Windows M365 更新认证时须在系统授权框选择原绑定，其他身份不会作为该账户保存。
+
 ## 命令约定
 
 `rockfox-camp help` 查看命令，`rockfox-camp portal --help` 查看单项用法。默认通过私有状态目录发现服务，指定 `--port` 时要求已有实例端口匹配。`COPILOT_PROXY_HOME` 仅改变状态目录，不隔离客户端配置。

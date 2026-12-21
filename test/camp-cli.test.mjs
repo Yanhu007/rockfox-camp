@@ -80,3 +80,36 @@ test('overview and system commands distinguish local readiness, platform support
   assert.deepEqual(system.providers.filter(p => p.supported).map(p => p.id), ['github']);
   assert.equal((await cli(['service', 'status'])).loginStartup, system.loginStartup);
 });
+
+test('CLI pins account operations, does not emit device codes in JSON and requires removal consent', async t => {
+  const provider = 'github-personal';
+  const changes = [];
+  let flow;
+  const { cli } = await fixture(t, { providers: {
+    providerDefinitions: () => [{ id: provider, kind: 'github', name: 'GitHub Personal' }],
+    providerAccountList: async () => ({ providerId: provider, accounts: [{ login: 'demo' }] }),
+    startProviderLogin: async (providerId, _signal, options) => {
+      changes.push(['login', providerId, options?.account]);
+      flow = { id: 'demo-login', providerId, status: 'waiting', code: 'fixture-code', verificationUrl: 'https://example.invalid' };
+      return flow;
+    },
+    providerLoginStatus: () => flow,
+    cancelProviderLogin: () => ({ ...flow, status: 'cancelled' }),
+    setProviderDefaultAccount: async (id, account) => { changes.push(['default', id, account]); return account; },
+    assignProviderAccount: async (id, account) => { changes.push(['assign', id, account]); return account; },
+    removeProviderAccount: async (id, account) => { changes.push(['remove', id, account]); return account; },
+  } });
+  const flags = ['--provider', provider];
+  const target = [...flags, '--account', 'demo'];
+  assert.equal((await cli(['providers', 'list']))[0].id, provider);
+  assert.equal((await cli(['accounts', 'list', ...flags])).accounts[0].login, 'demo');
+  assert.equal((await cli(['accounts', 'remove', ...target], 4)).code, 'CONFIRMATION_REQUIRED');
+  assert.deepEqual(changes, []);
+  const login = await cli(['accounts', 'reauth', ...target, '--confirm']);
+  assert.equal(login.status, 'waiting');
+  assert(!JSON.stringify(login).includes('fixture-code'));
+  assert.deepEqual(await cli(['accounts', 'status', ...flags]), login);
+  assert.equal((await cli(['accounts', 'cancel', ...flags, '--confirm'])).status, 'cancelled');
+  for (const op of ['default', 'assign', 'remove']) await cli(['accounts', op, ...target, '--confirm']);
+  assert.deepEqual(changes, ['login', 'default', 'assign', 'remove'].map(op => [op, provider, 'demo']));
+});

@@ -215,17 +215,20 @@ export function createProviders(directory, options = {}) {
     startedAt: m365LoginFlow.startedAt,
     completedAt: m365LoginFlow.completedAt || null,
     addedAccounts: m365LoginFlow.addedAccounts || [],
+    updatedAccount: m365LoginFlow.updatedAccount || null,
     error: m365LoginFlow.error || null,
   } : null;
 
-  const startM365Login = () => {
+  const startM365Login = requestedAccount => {
     assertM365Supported(platform);
     if (m365LoginFlow && ['starting', 'waiting'].includes(m365LoginFlow.status)) {
+      if (requestedAccount !== m365LoginFlow.target) throw new ProxyError('M365_LOGIN_IN_PROGRESS', 409);
       return publicM365Flow();
     }
     const controller = new AbortController();
     const flow = m365LoginFlow = {
       id: randomUUID(),
+      target: requestedAccount,
       status: 'waiting',
       startedAt: new Date().toISOString(),
       completedAt: null,
@@ -234,10 +237,11 @@ export function createProviders(directory, options = {}) {
       controller,
     };
     const runLogin = options.loginMicrosoft || loginMicrosoft;
-    Promise.resolve(runLogin(directory, controller.signal, options.m365Run, platform))
+    Promise.resolve(runLogin(directory, controller.signal, options.m365Run, platform, requestedAccount))
       .then(account => {
         if (m365LoginFlow !== flow || flow.status === 'cancelled') return;
-        flow.addedAccounts = [account.id];
+        if (requestedAccount) flow.updatedAccount = account.id;
+        else flow.addedAccounts = [account.id];
         flow.status = 'complete';
         flow.completedAt = new Date().toISOString();
       }, error => {
@@ -330,7 +334,7 @@ export function createProviders(directory, options = {}) {
       return tokenFor(resolved.provider, signal, resolved.account);
     },
     async startProviderLogin(provider, signal, options = {}) {
-      if (provider === 'm365') return startM365Login();
+      if (provider === 'm365') return startM365Login(options?.account);
       if (injectedTokens || legacyGithub) throw new ProxyError('GITHUB_ACCOUNT_MANAGER_UNAVAILABLE', 503);
       return githubAccounts.startLogin(provider, signal, options);
     },
