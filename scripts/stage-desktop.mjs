@@ -1,11 +1,10 @@
 import { execFileSync } from 'node:child_process';
-import { chmod, copyFile, cp, mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, cp, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
 import { githubEnvironment } from '../auth.mjs';
 import { CLIENT_REGISTRY } from '../clientRegistry.mjs';
 import { PROVIDER_DEFINITIONS } from '../providerRegistry.mjs';
-import { verifyPayload } from '../packages/bootstrap/payload.mjs';
+import { moveRuntime, verifyPayload } from '../packages/bootstrap/payload.mjs';
 import { artifactName, verifyCliArchive } from './release.mjs';
 import source from '../package.json' with { type: 'json' };
 
@@ -49,14 +48,7 @@ try {
   await mkdir(join(stage, 'apps', 'desktop'), { recursive: true });
   await copyFile(join(desktop, 'monitor.mjs'), join(stage, 'apps', 'desktop', 'monitor.mjs'));
   await rm(runtime, { recursive: true, force: true, maxRetries: 5 });
-  // Windows can briefly retain handles to native dependencies after their install scripts exit.
-  for (let attempt = 0; ; attempt++) {
-    try { await rename(stage, runtime); break; }
-    catch (error) {
-      if (!windows || !['EPERM', 'EBUSY'].includes(error.code) || attempt === 5) throw error;
-      await delay(150 * (attempt + 1));
-    }
-  }
+  await moveRuntime(stage, runtime);
   const version = execFileSync(join(runtime, node), ['cli.mjs', '--version'],
     { ...options, cwd: runtime, stdio: 'pipe', encoding: 'utf8' }).trim();
   if (version !== source.version) throw new Error('Incompatible embedded Node.js runtime');

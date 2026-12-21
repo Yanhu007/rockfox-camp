@@ -3,7 +3,7 @@ import { parseArgs } from 'node:util';
 import { initialize, readGatewayKey, stateDirectory, createAudit, ProxyError } from './state.mjs';
 import { assertM365Supported, loginMicrosoft } from './auth.mjs';
 import { createProviders } from './providers.mjs';
-import { startCampServer } from './packages/server/runtime.mjs';
+import { serveCamp } from './packages/server/runtime.mjs';
 import { clientKey } from './clientIdentity.mjs';
 import {
   antigravitySelection,
@@ -88,17 +88,7 @@ GitHub authentication: existing gh keychain login; injected tokens are ignored.`
       expectedSnapshot: process.env.ROCKFOX_AGY_SNAPSHOT },
       values.client, separator < 0 ? [] : process.argv.slice(separator + 1));
   }
-  if (command === 'serve') {
-    const server = await startCampServer({ port });
-    console.log(`Copilot gateway listening on ${server.url}`);
-    console.log(`Admin console: ${server.url}/admin`);
-    const stop = () => server.close().catch(() => {
-      process.stderr.write('SHUTDOWN_FAILED\n');
-      process.exitCode = 1;
-    });
-    for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, stop);
-    return;
-  }
+  if (command === 'serve') return serveCamp({ port });
   const state = await initialize();
   const audit = await createAudit(state.directory);
   const base = provider === 'unified'

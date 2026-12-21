@@ -9,12 +9,15 @@ export const CONTROL_FILE = 'camp-control.json';
 export const MAX_REQUEST = 64 * 1024;
 const MAX_REPLY = 32 * 1024 * 1024;
 
-export async function controlPath(directory) {
+export async function stateId(directory) {
   const root = await realpath(directory);
-  const windows = process.platform === 'win32';
-  const id = createHash('sha256').update(windows ? root.toLowerCase() : root).digest('hex').slice(0, 32);
+  return createHash('sha256').update(process.platform === 'win32' ? root.toLowerCase() : root).digest('hex').slice(0, 32);
+}
+
+export async function controlPath(directory) {
+  const id = await stateId(directory);
   // Keep Unix socket names below the macOS limit, even for a long home path.
-  return windows ? `\\\\.\\pipe\\rockfox-camp-${id}` : `/tmp/rockfox-camp-${process.getuid()}-${id}/control.sock`;
+  return process.platform === 'win32' ? `\\\\.\\pipe\\rockfox-camp-${id}` : `/tmp/rockfox-camp-${process.getuid()}-${id}/control.sock`;
 }
 
 async function descriptor(directory) {

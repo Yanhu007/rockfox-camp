@@ -2,8 +2,9 @@ import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { once } from 'node:events';
 import { chmod, lstat, mkdir, rmdir, unlink } from 'node:fs/promises';
 import { createServer } from 'node:https';
-import { connect } from 'node:net';
+import { connect, createServer as createLock } from 'node:net';
 import { dirname, join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { createLoopbackCertificate } from '../../antigravity.mjs';
 import { ProxyError, writePrivate } from '../../state.mjs';
 import { CONTROL_FILE, controlPath, MAX_REQUEST } from '../control-client/index.mjs';
@@ -39,6 +40,47 @@ async function prepareUnixSocket(path) {
   } finally { probe.destroy(); }
 }
 
+async function listenExclusive(server, path) {
+  if (process.platform !== 'win32') await prepareUnixSocket(path);
+  try {
+    server.listen({ path, exclusive: true });
+    await once(server, 'listening');
+    if (process.platform !== 'win32') await chmod(path, 0o600);
+  } catch (error) {
+    if (server.listening) server.close();
+    if (error.code === 'EADDRINUSE') throw new ProxyError('SERVER_ALREADY_RUNNING', 409);
+    throw error;
+  }
+}
+
+async function removeEmptyParent(path) {
+  if (process.platform === 'win32') return;
+  try { await rmdir(dirname(path)); }
+  catch (error) { if (!['ENOENT', 'ENOTEMPTY'].includes(error.code)) throw error; }
+}
+
+export async function withStartupLock(directory, run) {
+  await mkdir(directory, { recursive: true, mode: 0o700 });
+  const path = `${await controlPath(directory)}-start`;
+  const lock = createLock(socket => socket.destroy());
+  const deadline = Date.now() + 45_000;
+  for (;;) {
+    try { await listenExclusive(lock, path); break; }
+    catch (error) {
+      if (!['SERVER_ALREADY_RUNNING', 'ENOENT'].includes(error.code)) throw error;
+      if (Date.now() >= deadline) throw new ProxyError('SERVER_START_TIMEOUT', 504);
+      await delay(150);
+    }
+  }
+  try { return await run(); }
+  finally {
+    const closed = once(lock, 'close');
+    lock.close();
+    await closed;
+    await removeEmptyParent(path);
+  }
+}
+
 async function readOperation(req, token) {
   const provided = Buffer.from(req.headers.authorization || '');
   const expected = Buffer.from(`Bearer ${token}`);
@@ -64,7 +106,6 @@ export async function acquireControl(directory) {
   await mkdir(directory, { recursive: true, mode: 0o700 });
   const socketPath = await controlPath(directory);
   const file = join(directory, CONTROL_FILE);
-  if (process.platform !== 'win32') await prepareUnixSocket(socketPath);
   const { key, cert } = await createLoopbackCertificate('CONTROL_TLS_FAILED');
   const token = randomBytes(32).toString('base64url');
   const instanceId = randomUUID();
@@ -104,15 +145,7 @@ export async function acquireControl(directory) {
     }
   });
   server.maxConnections = 32;
-  try {
-    server.listen({ path: socketPath, exclusive: true });
-    await once(server, 'listening');
-    if (process.platform !== 'win32') await chmod(socketPath, 0o600);
-  } catch (error) {
-    if (server.listening) server.close();
-    if (error.code === 'EADDRINUSE') throw new ProxyError('SERVER_ALREADY_RUNNING', 409);
-    throw error;
-  }
+  await listenExclusive(server, socketPath);
   return {
     async publish(instance) {
       // We hold the listener lock. Always create a fresh private file, never inherit an old DACL.
@@ -131,10 +164,7 @@ export async function acquireControl(directory) {
         server.close();
         server.closeAllConnections();
         await closed;
-        if (process.platform !== 'win32') {
-          try { await rmdir(dirname(socketPath)); }
-          catch (error) { if (!['ENOENT', 'ENOTEMPTY'].includes(error.code)) throw error; }
-        }
+        await removeEmptyParent(socketPath);
       }
     },
   };

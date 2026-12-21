@@ -1,12 +1,15 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createConnection } from 'node:net';
-import { resolve } from 'node:path';
+import { realpath, unlink } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { githubEnvironment } from '../../auth.mjs';
 import { ProxyError, stateDirectory } from '../../state.mjs';
 import { callCamp } from '../control-client/index.mjs';
+import { withStartupLock } from '../server/control.mjs';
+import { activeRuntime, linkRuntime, packaged, runtimeRoot, stageRuntime } from './managed.mjs';
 
 const entry = fileURLToPath(new URL('../../cli.mjs', import.meta.url));
 
@@ -34,28 +37,59 @@ async function portInUse(port) {
   } finally { socket.destroy(); }
 }
 
-async function launch({ directory, port }) {
+async function launch({ directory, port, runtime }) {
   const env = githubEnvironment();
-  delete env.GATEWAY_API_KEY;
+  for (const key of Object.keys(env)) {
+    if (/^(GATEWAY_API_KEY|NODE_OPTIONS|NODE_PATH|NODE_TLS_REJECT_UNAUTHORIZED|COPILOT_PROXY_HOME)$/i.test(key)) delete env[key];
+  }
   env.COPILOT_PROXY_HOME = resolve(directory);
-  const child = spawn(process.execPath, [entry, 'serve', '--port', String(port)], {
-    detached: true, windowsHide: true, stdio: 'ignore', env,
+  const child = spawn(runtime?.node ?? process.execPath, runtime ? [runtime.launcher] : [entry, 'serve', '--port', String(port)], {
+    detached: true, windowsHide: true, stdio: 'ignore', env, cwd: runtime?.slot,
   });
   await once(child, 'spawn');
   child.unref();
   return child;
 }
 
-export async function startService({ directory = stateDirectory(), port, launchServer = launch } = {}) {
+export async function startService({ directory = stateDirectory(), port, launchServer = launch, home, env } = {}) {
   const current = await serviceStatus({ directory, port });
   if (current.status === 'running') return { ...current, reused: true };
   if (current.status === 'stopping') throw new ProxyError('SERVER_BUSY', 409);
-  const target = port ?? 18189;
+  return withStartupLock(directory, async () => {
+    const latest = await serviceStatus({ directory, port });
+    if (latest.status === 'running') return { ...latest, reused: true };
+    if (latest.status !== 'stopped') throw new ProxyError('SERVER_BUSY', 409);
+    const root = packaged ? await runtimeRoot(directory, { home, env }) : null;
+    const active = root && await activeRuntime(root, directory);
+    if (active && port && port !== active.port) throw new ProxyError('SERVER_PORT_MISMATCH', 409);
+    const target = port ?? active?.port ?? 18189;
+    return startAtPort({ directory, root, active, target, launchServer });
+  });
+}
+
+async function startAtPort({ directory, root, active, target, launchServer }) {
   if (!Number.isInteger(target) || target < 1 || target > 65535) throw new ProxyError('INVALID_PORT', 400);
   // A legacy instance may occupy the port but have no authenticated control channel.
   // Never send it a key or attempt to stop it.
   const occupied = await portInUse(target);
-  const child = occupied ? null : await launchServer({ directory, port: target });
+  const runtime = root && !occupied ? active ?? await stageRuntime(root, directory, target) : null;
+  const first = runtime && !active;
+  if (first) await linkRuntime(root, runtime.slot);
+  try {
+    const child = occupied ? null : await launchServer({ directory, port: target, runtime });
+    const result = await waitForService(directory, target, child, occupied);
+    if (!result.reused && runtime && (result.payloadSha256 !== runtime.payloadSha256
+      || result.revision !== runtime.revision || result.stateFormat !== runtime.stateFormat)) {
+      throw new ProxyError('RUNTIME_IDENTITY_INVALID', 409);
+    }
+    return result;
+  } catch (error) {
+    if (first && await realpath(join(root, 'current')) === await realpath(runtime.slot)) await unlink(join(root, 'current'));
+    throw error;
+  }
+}
+
+async function waitForService(directory, target, child, occupied) {
   const started = Date.now();
   const deadline = started + (occupied ? 2500 : 20_000);
   do {
@@ -84,6 +118,16 @@ export async function stopService({ directory = stateDirectory(), port, instance
 export async function restartService(options) {
   const current = await serviceStatus(options);
   if (current.status !== 'running') throw new ProxyError('SERVER_NOT_RUNNING', 409);
-  await stopService(options);
-  return startService({ ...options, port: Number(new URL(current.url).port) });
+  const target = Number(new URL(current.url).port);
+  const directory = options.directory ?? stateDirectory();
+  return withStartupLock(directory, async () => {
+    const root = packaged ? await runtimeRoot(directory, options) : null;
+    const active = root && await activeRuntime(root, directory);
+    if (active && active.port !== target) throw new ProxyError('SERVER_PORT_MISMATCH', 409);
+    if (active && (current.payloadSha256 !== active.payloadSha256 || current.revision !== active.revision)) {
+      throw new ProxyError('RUNTIME_IDENTITY_INVALID', 409);
+    }
+    await stopService(options);
+    return startAtPort({ directory, root, active, target, launchServer: options.launchServer ?? launch });
+  });
 }

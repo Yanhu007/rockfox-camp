@@ -8,6 +8,9 @@ const notices = {
   SERVER_PORT_IN_USE: ['服务端口已被占用', '请先确认并正常停止占用端口的旧服务，再启动 Camp。不会替换其他程序或更换端口。'],
   CONTROL_VERSION_MISMATCH: ['服务版本不兼容', '请将桌面应用和本机服务更新到兼容版本，然后重新检测。'],
   RUNTIME_UNAVAILABLE: ['运行文件缺失或不可用', '请重新安装 Rockfox Camp 桌面应用，然后重新检测。无需单独安装 Node.js。'],
+  RUNTIME_DAMAGED: ['服务运行文件已变化', '请保留用户数据，使用可信安装包修复服务后重新检测。'],
+  RUNTIME_INCOMPATIBLE: ['已安装服务版本不兼容', '请核对已安装版本并安全升级，不要删除已有配置。'],
+  RUNTIME_DIRECTORY_UNSAFE: ['无法安全访问服务目录', '请检查当前用户的安装目录权限后重试。'],
   SERVER_START_FAILED: ['本机服务未能启动', '请检查当前用户的数据目录和访问权限，然后重试。'],
   PORTAL_UNAVAILABLE: ['工作台未能打开', '请重新检测本机服务。'],
 };

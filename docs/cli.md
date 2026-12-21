@@ -14,6 +14,7 @@ rockfox-camp portal --page clients
 - `setup` 优先连接已运行的 Camp。新用户确认后初始化并在后台启动。`start` 显式启动或复用，`serve` 保留为前台运行。启动后会按原规则同步受管模型目录。
 - `status` 和 `doctor` 可在离线时运行，不创建状态或拉起服务。`--version` 查看 CLI 版本。若旧服务占用端口但不支持控制通道，先核实启动方式，按[部署手册](deployment.md)处理；不会自动强停旧进程。
 - `stop`、`restart` 需要确认。授权、请求、同步或安装进行中时拒绝停止，不会关闭外部客户端。重启沿用状态目录和当前端口。
+- 安装版首次后台启动会在[独立运行目录](deployment.md#独立候选包的运行目录)保存已验证版本，之后复用它及原端口。升级入口包不会自动切换运行版本。`status --json` 中的 `version`、`revision`、`payloadSha256` 对应实际运行的服务。
 - `portal` 在系统浏览器中打开 Admin Portal；`--print-url` 仅输出地址。`--page` 可选 `overview`、`connections`、`models`、`clients`、`usage`、`diagnostics`、`settings`。服务已停时须显式启动。
 
 ## 总览和系统信息

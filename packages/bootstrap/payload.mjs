@@ -1,10 +1,22 @@
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { lstat, readFile } from 'node:fs/promises';
+import { lstat, readFile, rename } from 'node:fs/promises';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { CONTROL_VERSION, STATE_FORMAT } from '../contracts/operations.mjs';
 
 export const CLI_PACKAGE = 'rockfox-camp-cli';
+
+export async function moveRuntime(from, to) {
+  // Windows can briefly retain open handles to freshly copied native dependencies.
+  for (let attempt = 0; ; attempt++) {
+    try { await rename(from, to); return; }
+    catch (error) {
+      if (process.platform !== 'win32' || !['EPERM', 'EBUSY'].includes(error.code) || attempt === 5) throw error;
+      await delay(150 * (attempt + 1));
+    }
+  }
+}
 
 export function isPayloadFile(path) {
   return typeof path === 'string' && path !== 'build.mjs'

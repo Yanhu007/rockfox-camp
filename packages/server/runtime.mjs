@@ -44,6 +44,17 @@ function catalogSync({ gateway, key, home, platform, env, audit, notify }) {
   });
 }
 
+export async function serveCamp(options) {
+  const server = await startCampServer(options);
+  console.log(`Copilot gateway listening on ${server.url}`);
+  console.log(`Admin console: ${server.url}/admin`);
+  const stop = () => server.close().catch(() => {
+    process.stderr.write('SHUTDOWN_FAILED\n');
+    process.exitCode = 1;
+  });
+  for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, stop);
+}
+
 export async function startCampServer({
   home = homedir(), platform = process.platform, env = process.env,
   directory = stateDirectory(platform, env, home), port = 18189,
