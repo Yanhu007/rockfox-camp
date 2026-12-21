@@ -12,6 +12,7 @@ import { overviewCommands } from './overview.mjs';
 import { accountCommands } from './accounts.mjs';
 import { modelCommands } from './models.mjs';
 import { clientCommands } from './clients.mjs';
+import { usageCommands } from './usage.mjs';
 
 const labels = {
   SERVER_NOT_RUNNING: '本机服务未运行。请先运行 rockfox-camp start。',
@@ -78,6 +79,7 @@ export const commands = {
   ...accountCommands,
   ...modelCommands,
   ...clientCommands,
+  ...usageCommands,
 };
 
 const booleanFlags = new Set(['json', 'no-input', 'help', 'print-url', 'confirm', 'refresh',

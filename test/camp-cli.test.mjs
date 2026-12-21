@@ -192,6 +192,30 @@ test('CLI refuses a stale VS Code plan and preserves the native key reference', 
     providers: { githubAccount: async account => account, models: async () => [{ id: 'demo', supported_endpoints: ['/responses'] }] },
     clientHubOptions: { detect: async () => ({ status: 'installed', running: false }) },
   });
+
+  test('CLI reports usage coverage, keeps quota unknown, separates billing identity and guards history changes', async t => {
+    const { cli } = await fixture(t, { accountUsage: {
+      quota: async account => ({ account, remaining: null }),
+      billingScopes: async account => ({ user: { login: account }, organizations: ['demo-org'] }),
+      billing: async query => ({ ...query, aiCredits: { status: 'forbidden' } }),
+    } });
+    const target = ['--provider', 'github', '--account', 'demo'];
+    assert.equal((await cli(['usage', 'summary', ...target, '--range', '1h'])).totalTokens, null);
+    assert.equal((await cli(['usage', 'history'])).zeroFilled, false);
+    assert.equal((await cli(['usage', 'settings', '--retention-days', '14'], 4)).code, 'CONFIRMATION_REQUIRED');
+    await cli(['usage', 'settings', '--retention-days', '14', '--enabled', 'false', '--confirm']);
+    assert.equal((await cli(['usage', 'clear'], 4)).code, 'CONFIRMATION_REQUIRED');
+    assert.equal((await cli(['usage', 'clear', '--confirm'])).retentionDays, 14);
+    assert.equal((await cli(['usage', 'settings'])).enabled, false);
+    assert.equal((await cli(['quota', ...target])).remaining, null);
+    assert.equal((await cli(['billing', 'scopes', ...target])).user.login, 'demo');
+    const bill = await cli(['billing', 'show', ...target, '--organization', 'demo-org', '--month', '7']);
+    assert.equal(bill.githubAccount, 'demo');
+    assert.equal(bill.scope, 'organization');
+    assert.equal(bill.account, 'demo-org');
+    assert.equal(bill.month, 7);
+    assert.equal(bill.aiCredits.status, 'forbidden');
+  });
   const cmd = ['clients', 'connect', 'vscode', '--provider', 'github', '--account', 'demo'];
   assert.equal((await cli([...cmd, '--confirm'], 6)).code, 'VSCODE_GROUP_NOT_FOUND');
   const folder = join(home, 'Library', 'Application Support', 'Code', 'User');

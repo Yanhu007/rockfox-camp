@@ -65,6 +65,19 @@ rockfox-camp clients run codex-cli --action session
 
 `clients run CLIENT` 按状态打开、启动或创建会话，不会重启。`clients restart CLIENT` 需另行确认。`clients backups CLIENT` 列出备份，`clients restore CLIENT BACKUP_ID --plan` 预览，去掉 `--plan` 才能确认恢复。Codex CLI 与桌面版共用配置和备份。`clients remove CLIENT` 仅从列表移除，不卸载软件或删除配置。
 
+## 用量、趋势与官方账单
+
+```sh
+rockfox-camp usage summary --range 24h
+rockfox-camp usage history --days 30
+rockfox-camp usage settings --retention-days 90 --enabled true
+rockfox-camp quota --provider github-personal --account octocat
+rockfox-camp billing scopes --provider github-personal --account octocat
+rockfox-camp billing show --provider github-personal --account octocat --organization example-org
+```
+
+`usage summary` 按本机可读审计窗口统计，支持 `--range 1h|24h|7d|30d`、`--provider`、`--account`、`--model`（模型趋势）。`usage settings` 不带修改参数时查看设置，`--max-bytes` 控制容量。`usage clear` 只清空长期汇总，保留策略及审计日志。修改、清空均需确认。`quota` 和 `billing` 使用指定 GitHub 账户；`--refresh` 强制刷新，`billing show` 可指定 `--year`、`--month`，未指定组织时查询个人账单。
+
 ## 命令约定
 
 `rockfox-camp help` 查看命令，`rockfox-camp portal --help` 查看单项用法。默认通过私有状态目录发现服务，指定 `--port` 时要求已有实例端口匹配。`COPILOT_PROXY_HOME` 仅改变状态目录，不隔离客户端配置。
