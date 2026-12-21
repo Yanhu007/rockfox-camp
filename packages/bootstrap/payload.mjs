@@ -20,7 +20,7 @@ export async function moveRuntime(from, to) {
 
 export function isPayloadFile(path) {
   return typeof path === 'string' && path !== 'build.mjs'
-    && (['LICENSE', 'README.md', 'docs/cli.md'].includes(path)
+    && (['LICENSE', 'README.md', 'docs/cli.md', 'start-gateway-hidden.vbs', 'start-gateway.ps1'].includes(path)
       || /^(?:(?:packages\/[\w-]+|apps\/cli)\/)?[\w-]+\.mjs$/.test(path)
       || /^admin\/(?:modules\/)?[\w-]+\.(?:js|html|css|svg)$/.test(path));
 }

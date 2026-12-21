@@ -146,6 +146,23 @@ Antigravity 的「详情」显示各自的配置路径和目标。「仅保存�
 
 异常断电后若发现 `switch-back` 残留，先核实没有运行中的实例，并检查 `current` 和 `switch-back` 指向的本机版本、端口和状态目录。不要覆盖未知目标；仅在原版本核验无误后恢复原目录链接。用户数据不会随版本切换自动倒回；仅在确认损坏且状态格式兼容时，从私有备份恢复必要文件并保留原权限。
 
+### 迁移已有登录启动项
+
+安装版先运行 `rockfox-camp service startup --json`。它检查原状态目录对应的启动项，不加载或替换任务，不输出任务 XML、个人路径或账户资料。`kind` 为 `none`（未登记）、`managed`（指向固定入口）、`legacy`（可识别的旧版）或 `unverified`（不能安全接管）。Windows 核对任务所有者、普通权限、交互式登录触发器和唯一启动动作；macOS 核对用户 plist、标签、参数及状态目录。遇到未知动作、非本用户或目录不符时不要删除或覆盖。
+
+只在 `legacy` 时迁移。先保存工作并确认没有活跃请求或安装任务。前台用 `Ctrl+C` 正常退出；Windows 的旧监控任务按[专项手册](windows-m365-best-practices.md)核对，macOS 先按下文卸载已加载的旧 LaunchAgent。保留原任务定义、plist 和状态文件。仍有监听者或旧任务在运行时，迁移命令不会强制结束进程或发送密钥。
+
+```sh
+rockfox-camp service migrate --plan --json
+rockfox-camp service migrate --apply PLAN_ID --no-input --json
+```
+
+核对端口、版本、登录启动开关和影响后，替换 `PLAN_ID`。交互模式可直接运行 `service migrate` 查看摘要并确认。它备份私有状态及原启动定义，复用原端口和身份，验证候选服务后才更新登录入口。Windows 保留原触发器与开关；macOS 保留原 PATH，使用固定启动器并仅在异常退出时拉起。迁移成功启动一次当前服务，不意味着下次登录一定自启。失败时恢复可确认的原登记并保持原服务停止；若检测到并发修改或无法确认恢复，按 `RUNTIME_RECOVERY_REQUIRED` 提示核对 `service-backups/<备份 ID>/login-startup`，不覆盖未知设置。它是私有的原任务 XML 或 plist，不要上传。
+
+仅修改**下次登录**行为用 `rockfox-camp service startup --set on` 或 `--set off`。首次启用前先 `setup`；非交互操作需要 `--confirm`。不会在当前会话自动停止或重新启动服务。macOS 此处报告用户 LaunchAgent 文件的登记状态，不代表当前已加载，也不覆盖系统禁用策略。现有 `install-service` 和下文的手动方法适用于旧式部署，请勿重复登记。
+
+### 旧式部署
+
 先用 `Ctrl+C` 停止前台实例，避免端口冲突。配置持久启动后重新完成验收，不能只看任务状态。
 
 **macOS**：从永久安装的 CLI 生成配置。`install-service` 只备份并写入 plist，不自动加载。已有服务需先卸载旧实例再加载。

@@ -11,6 +11,9 @@ const notices = {
   RUNTIME_DAMAGED: ['服务运行文件已变化', '请保留用户数据，使用可信安装包修复服务后重新检测。'],
   RUNTIME_INCOMPATIBLE: ['已安装服务版本不兼容', '请核对已安装版本并安全升级，不要删除已有配置。'],
   RUNTIME_DIRECTORY_UNSAFE: ['无法安全访问服务目录', '请检查当前用户的安装目录权限后重试。'],
+  LEGACY_MIGRATION_REQUIRED: ['检测到旧版登录启动项', '请按部署手册正常停止旧服务，再用 rockfox-camp service migrate --plan 查看迁移影响。不会自动覆盖现有启动项。'],
+  STARTUP_UNVERIFIED: ['无法核对登录启动项', '请先检查当前用户的登录启动设置。未修改系统任务或更换端口。'],
+  STARTUP_INSPECTION_FAILED: ['无法检查登录启动设置', '请检查当前用户的任务计划程序或 LaunchAgent 权限，然后重新检测。'],
   SERVER_START_FAILED: ['本机服务未能启动', '请检查当前用户的数据目录和访问权限，然后重试。'],
   PORTAL_UNAVAILABLE: ['工作台未能打开', '请重新检测本机服务。'],
 };

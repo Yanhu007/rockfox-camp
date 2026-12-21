@@ -600,27 +600,33 @@ const xml = value => String(value).replace(/[<>&"']/g, character => ({
   '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;',
 })[character]);
 
-export async function installService({ directory, port, home = homedir() }) {
-  if (process.platform !== 'darwin') throw new ProxyError('SERVICE_REQUIRES_MACOS', 400);
-  const location = join(home, 'Library', 'LaunchAgents');
-  await mkdir(location, { recursive: true });
-  const path = join(location, 'com.kosmos.copilot-llm-proxy.plist');
-  const saved = await backup(path);
-  const args = [process.execPath, fileURLToPath(new URL('./cli.mjs', import.meta.url)), 'serve', '--port', String(port)];
-  const content = `<?xml version="1.0" encoding="UTF-8"?>
+export const SERVICE_LABEL = 'com.kosmos.copilot-llm-proxy';
+
+export function launchAgentContent(directory, args, searchPath) {
+  return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-<key>Label</key><string>com.kosmos.copilot-llm-proxy</string>
+<key>Label</key><string>${SERVICE_LABEL}</string>
 <key>ProgramArguments</key><array>${args.map(arg => `<string>${xml(arg)}</string>`).join('')}</array>
 <key>EnvironmentVariables</key><dict>
 <key>COPILOT_PROXY_HOME</key><string>${xml(directory)}</string>
-<key>PATH</key><string>${xml(process.env.PATH || '/usr/bin:/bin')}</string>
+<key>PATH</key><string>${xml(searchPath || '/usr/bin:/bin')}</string>
 </dict>
 <key>RunAtLoad</key><true/><key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
 <key>StandardOutPath</key><string>${xml(join(directory, 'service.stdout.log'))}</string>
 <key>StandardErrorPath</key><string>${xml(join(directory, 'service.stderr.log'))}</string>
 </dict></plist>
 `;
+}
+
+export async function installService({ directory, port, home = homedir() }) {
+  if (process.platform !== 'darwin') throw new ProxyError('SERVICE_REQUIRES_MACOS', 400);
+  const location = join(home, 'Library', 'LaunchAgents');
+  await mkdir(location, { recursive: true });
+  const path = join(location, `${SERVICE_LABEL}.plist`);
+  const saved = await backup(path);
+  const args = [process.execPath, fileURLToPath(new URL('./cli.mjs', import.meta.url)), 'serve', '--port', String(port)];
+  const content = launchAgentContent(directory, args, process.env.PATH);
   for (const name of ['service.stdout.log', 'service.stderr.log']) {
     await writeFile(join(directory, name), '', { flag: 'a', mode: 0o600 });
     await chmod(join(directory, name), 0o600);

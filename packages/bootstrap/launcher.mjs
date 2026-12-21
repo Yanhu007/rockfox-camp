@@ -1,6 +1,7 @@
 import { realpath } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { inspectRuntime } from './managed.mjs';
+import { serviceStatus } from './service.mjs';
 import { serveCamp } from '../server/runtime.mjs';
 
 try {
@@ -14,7 +15,8 @@ try {
     if (!validate && process.argv.length !== 2) throw new Error('Unexpected launcher arguments');
     for (const key of ['GH_TOKEN', 'GITHUB_TOKEN', 'GATEWAY_API_KEY']) delete process.env[key];
     process.env.COPILOT_PROXY_HOME = runtime.directory;
-    await serveCamp({ directory: runtime.directory, port: runtime.port, validate });
+    const options = { directory: runtime.directory, port: runtime.port };
+    if (validate || (await serviceStatus(options)).status === 'stopped') await serveCamp({ ...options, validate });
   }
 } catch (error) {
   process.stderr.write(`${error.code || 'MANAGED_SERVER_START_FAILED'}\n`);

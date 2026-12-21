@@ -10,6 +10,7 @@ import { ProxyError, stateDirectory } from '../../state.mjs';
 import { callCamp } from '../control-client/index.mjs';
 import { withStartupLock } from '../server/control.mjs';
 import { activeRuntime, linkRuntime, packaged, runtimeRoot, stageRuntime } from './managed.mjs';
+import { startupAdapter } from './startup.mjs';
 
 const entry = fileURLToPath(new URL('../../cli.mjs', import.meta.url));
 
@@ -25,7 +26,7 @@ export async function serviceStatus(options = {}) {
   }
 }
 
-async function portInUse(port) {
+export async function portInUse(port) {
   const socket = createConnection({ host: '127.0.0.1', port });
   socket.setTimeout(2000, () => socket.destroy(new ProxyError('SERVER_PORT_UNKNOWN', 503)));
   try {
@@ -62,6 +63,12 @@ export async function startService({ directory = stateDirectory(), port, launchS
     if (latest.status !== 'stopped') throw new ProxyError('SERVER_BUSY', 409);
     const root = packaged ? await runtimeRoot(directory, { home, env }) : null;
     const active = root && await activeRuntime(root, directory);
+    if (root && !active && launchServer === launch && ['win32', 'darwin'].includes(process.platform)) {
+      const record = await startupAdapter(root, { directory, home, env }).read();
+      if (record.kind === 'legacy') throw new ProxyError('LEGACY_MIGRATION_REQUIRED', 409);
+      if (record.kind === 'managed') throw new ProxyError('RUNTIME_DAMAGED', 409);
+      if (record.kind === 'unverified') throw new ProxyError('STARTUP_UNVERIFIED', 409);
+    }
     if (active && port && port !== active.port) throw new ProxyError('SERVER_PORT_MISMATCH', 409);
     const target = port ?? active?.port ?? 18189;
     return startAtPort({ directory, root, active, target, launchServer });

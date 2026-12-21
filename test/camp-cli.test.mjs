@@ -47,6 +47,8 @@ test('offline commands and declined setup do not initialize state, open a browse
   assert.equal((await cli(['status'])).status, 'stopped');
   assert.equal((await cli(['doctor'])).server.status, 'stopped');
   assert.equal((await cli(['setup'], 4)).code, 'CONFIRMATION_REQUIRED');
+  assert.equal((await cli(['service', 'startup', '--set', 'on'], 4)).code, 'CONFIRMATION_REQUIRED');
+  assert.equal((await cli(['service', 'startup', '--set', 'maybe'], 2)).code, 'INVALID_ARGUMENT');
   assert.equal((await cli(['portal', '--print-url'], 5)).code, 'SERVER_NOT_RUNNING');
   assert.equal((await cli(['portal', '--page', 'https://example.invalid'], 2)).code, 'INVALID_ARGUMENT');
   assert.equal((await cli(['start', '--port', '65536'], 2)).code, 'INVALID_PORT');

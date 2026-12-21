@@ -23,6 +23,10 @@ rockfox-camp portal --page clients
 
 服务需正在运行且没有未结束的工作。切换时会短暂停止服务，备份私有状态，核验健康、工作台和目录同步范围；可能访问已授权账户的模型目录，不做推理。`validating` 表示正在校验，不是已经恢复使用。失败时区分 `RUNTIME_ROLLED_BACK`（已启动原版本）和 `RUNTIME_RECOVERY_REQUIRED`（未能确认恢复，请检查状态）。旧登录启动项的迁移不由 `update` 隐式执行。
 
+### 登录启动
+
+`service startup` 核对当前用户的登记。`service startup --set on|off` 经确认只改变下次登录时是否启动服务，不改变系统菜单或当前服务。发现旧版任务时，先按[迁移步骤](deployment.md#迁移已有登录启动项)正常停止旧服务，运行 `service migrate --plan` 查看影响，再用 `service migrate --apply PLAN_ID` 执行。原任务或状态目录发生变化后必须重新预览。
+
 ## 总览和系统信息
 
 `overview` 列出当前工作台、供应商、客户端数量、健康建议和近期请求；`health` 仅返回健康分析。`system info` 显示当前运行时、平台能力、限制和路径，`service status` 查看服务与登录启动状态。离线时无法从服务核实的登录启动状态标记为未知。`status` 仅查询轻量摘要，不刷新账户或客户端。
