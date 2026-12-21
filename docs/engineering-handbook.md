@@ -25,13 +25,15 @@ flowchart LR
     Admin --> Usage["usage.mjs / usageHistory.mjs<br/>时间窗与按日汇总"]
     Admin --> Health["healthAnalysis.mjs<br/>账户状态与近期终态"]
     Admin -->|"配置、备份与恢复"| Config["clients.mjs<br/>客户端文件"]
-    Catalog -->|"变更通知"| CLI["cli.mjs"]
-    CLI --> Sync["clientSync.mjs<br/>协调队列与纯决策"]
+    Catalog -->|"变更通知"| Runtime["packages/server/runtime.mjs"]
+    Runtime --> Sync["clientSync.mjs<br/>协调队列与纯决策"]
     Sync -->|"回调执行"| Config
     Config -->|"同步时读取分页目录"| Gateway
 ```
 
 ### 请求与身份边界
+
+`serve` 通过 [startCampServer](../packages/server/runtime.mjs) 初始化私有状态、审计、供应商、网关和目录同步。其他入口复用该生命周期，不另建刷新循环。嵌入式测试同时注入临时 `home`、`directory`、`env`、模拟供应商与通知；仅测试 HTTP 协议时仍可直接使用 `startGateway`。
 
 | 入口 | 模型 ID | 账户选择 |
 |---|---|---|

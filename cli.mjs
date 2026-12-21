@@ -3,8 +3,8 @@ import { parseArgs } from 'node:util';
 import { initialize, readGatewayKey, stateDirectory, createAudit, ProxyError } from './state.mjs';
 import { assertM365Supported, loginMicrosoft } from './auth.mjs';
 import { createProviders } from './providers.mjs';
-import { startGateway } from './server.mjs';
-import { clientKey, provisionVSCodeKey } from './clientIdentity.mjs';
+import { startCampServer } from './packages/server/runtime.mjs';
+import { clientKey } from './clientIdentity.mjs';
 import {
   antigravitySelection,
   configureCodex,
@@ -12,10 +12,8 @@ import {
   exportClaude,
   fetchCompleteCatalog,
   installService,
-  syncClientModelCatalogs,
 } from './clients.mjs';
-import { notifyClientRestartRequired, restartClientApp } from './clientApps.mjs';
-import { createCatalogSyncCoordinator } from './clientSync.mjs';
+import { restartClientApp } from './clientApps.mjs';
 import { smokeRequestSpec, supportsClaudeMessages, supportsCodexResponses, validateSmokePayload } from './capabilities.mjs';
 import { PROVIDER_IDS, providerDefinition } from './providerRegistry.mjs';
 import { antigravityControl, launchAntigravity } from './antigravity.mjs';
@@ -82,6 +80,17 @@ GitHub authentication: existing gh keychain login; injected tokens are ignored.`
       expectedSnapshot: process.env.ROCKFOX_AGY_SNAPSHOT },
       values.client, separator < 0 ? [] : process.argv.slice(separator + 1));
   }
+  if (command === 'serve') {
+    const server = await startCampServer({ port });
+    console.log(`Copilot gateway listening on ${server.url}`);
+    console.log(`Admin console: ${server.url}/admin`);
+    const stop = () => server.close().catch(() => {
+      process.stderr.write('SHUTDOWN_FAILED\n');
+      process.exitCode = 1;
+    });
+    for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, stop);
+    return;
+  }
   const state = await initialize();
   const audit = await createAudit(state.directory);
   const base = provider === 'unified'
@@ -107,76 +116,7 @@ GitHub authentication: existing gh keychain login; injected tokens are ignored.`
     return response.json();
   };
   if (command === 'init') console.log(`Initialized private state: ${state.directory}`);
-  else if (command === 'serve') {
-    await provisionVSCodeKey(state);
-    const providers = createProviders(state.directory);
-    const gateway = await startGateway({
-      key: state.key, providers, audit, port, directory: state.directory,
-    });
-    const fetchLocalCatalog = (targetProvider, targetAccount) => fetchCompleteCatalog({
-      url: gateway.url,
-      key: state.key,
-      provider: targetProvider,
-      account: targetAccount || null,
-      source: 'admin',
-      timeoutMs: 30_000,
-    });
-    const coordinator = createCatalogSyncCoordinator({
-      runSync: effectiveKeys => syncClientModelCatalogs({
-        url: gateway.url,
-        changedKeys: effectiveKeys,
-        beforeCodexSync: gateway.beforeCodexSync,
-        getCatalog: fetchLocalCatalog,
-      }),
-      onUpdated: async result => {
-        await audit({
-          action: 'client-sync',
-          outcome: 'success',
-          phase: 'complete',
-          status: 200,
-          requestSource: 'admin',
-          clients: result.updatedClients,
-          restartRequired: result.restartRequired,
-        });
-        const restartTargets = result.results
-          .filter(item => item.updated && item.restartRequired)
-          .map(item => item.client);
-        if (restartTargets.length) {
-          void notifyClientRestartRequired(restartTargets).catch(() => {});
-        }
-      },
-      onSkipped: async skipped => {
-        for (const item of skipped) {
-          for (const detail of item.skippedTargets || [item]) {
-            await audit({ action: 'client-sync', outcome: 'skipped', phase: 'catalog',
-              code: detail.reason, status: 200, requestSource: 'admin', clients: [item.client], target: detail.target });
-          }
-        }
-      },
-      onFailed: async failures => {
-        for (const item of failures) {
-          await audit({ action: 'client-sync', outcome: 'failure', phase: 'sync',
-            code: item.reason, status: 500, requestSource: 'admin', clients: [item.client] });
-        }
-      },
-    });
-    providers.setCatalogChangeListener(({ changedKeys }) => {
-      coordinator.enqueue(changedKeys);
-    });
-    providers.startCatalogRefresh?.();
-    console.log(`Copilot gateway listening on ${gateway.url}`);
-    console.log(`Admin console: ${gateway.url}/admin`);
-    let stopping = false;
-    const stop = async () => {
-      if (stopping) return;
-      stopping = true;
-      providers.close();
-      await gateway.close();
-    };
-    for (const signal of ['SIGINT', 'SIGTERM']) {
-      process.once(signal, () => { stop().catch(() => { process.stderr.write('SHUTDOWN_FAILED\n'); process.exitCode = 1; }); });
-    }
-  } else if (command === 'login-m365') {
+  else if (command === 'login-m365') {
     const started = Date.now();
     try {
       await loginMicrosoft(state.directory, AbortSignal.timeout(120_000));

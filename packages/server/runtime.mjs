@@ -1,0 +1,80 @@
+import { homedir } from 'node:os';
+import { createAudit, initialize, stateDirectory } from '../../state.mjs';
+import { provisionVSCodeKey } from '../../clientIdentity.mjs';
+import { createProviders } from '../../providers.mjs';
+import { startGateway } from '../../server.mjs';
+import { fetchCompleteCatalog, syncClientModelCatalogs } from '../../clients.mjs';
+import { notifyClientRestartRequired } from '../../clientApps.mjs';
+import { createCatalogSyncCoordinator } from '../../clientSync.mjs';
+
+function catalogSync({ gateway, key, home, platform, env, audit, notify }) {
+  const getCatalog = (provider, account) => fetchCompleteCatalog({
+    url: gateway.url, key, provider, account: account || null, source: 'admin', timeoutMs: 30_000,
+  });
+  return createCatalogSyncCoordinator({
+    runSync: changedKeys => syncClientModelCatalogs({
+      url: gateway.url, home, platform, env, changedKeys, getCatalog, beforeCodexSync: gateway.beforeCodexSync,
+    }),
+    onUpdated: async result => {
+      await audit({
+        action: 'client-sync', outcome: 'success', phase: 'complete', status: 200, requestSource: 'admin',
+        clients: result.updatedClients, restartRequired: result.restartRequired,
+      });
+      const targets = result.results.filter(item => item.updated && item.restartRequired).map(item => item.client);
+      if (targets.length) {
+        void notify(targets, { platform }).catch(() => process.stderr.write('CLIENT_NOTIFICATION_FAILED\n'));
+      }
+    },
+    onSkipped: async skipped => {
+      for (const item of skipped) {
+        for (const detail of item.skippedTargets || [item]) {
+          await audit({ action: 'client-sync', outcome: 'skipped', phase: 'catalog',
+            code: detail.reason, status: 200, requestSource: 'admin', clients: [item.client], target: detail.target });
+        }
+      }
+    },
+    onFailed: async failures => {
+      for (const item of failures) {
+        await audit({ action: 'client-sync', outcome: 'failure', phase: 'sync',
+          code: item.reason, status: 500, requestSource: 'admin', clients: [item.client] });
+      }
+    },
+  });
+}
+
+export async function startCampServer({
+  home = homedir(), platform = process.platform, env = process.env,
+  directory = stateDirectory(platform, env, home), port = 18189,
+  providers: suppliedProviders, audit: suppliedAudit, notify = notifyClientRestartRequired,
+  accountUsage, antigravityLauncher, clientHubOptions,
+} = {}) {
+  const state = await initialize(directory);
+  const audit = suppliedAudit ?? await createAudit(directory);
+  await provisionVSCodeKey(state);
+  const providers = suppliedProviders ?? createProviders(directory);
+  let gateway;
+  let coordinator;
+  let shutdown;
+  async function stop() {
+    try {
+      providers.setCatalogChangeListener(null);
+      // A sync already in progress still needs the local catalog endpoint.
+      await coordinator?.whenIdle();
+    } finally {
+      try { await gateway?.close(); } finally { await providers.close(); }
+    }
+  }
+  const close = () => shutdown ??= stop();
+  try {
+    gateway = await startGateway({
+      ...state, port, providers, audit, home, platform, env, accountUsage, antigravityLauncher, clientHubOptions,
+    });
+    coordinator = catalogSync({ gateway, key: state.key, home, platform, env, audit, notify });
+    providers.setCatalogChangeListener(({ changedKeys }) => coordinator.enqueue(changedKeys));
+    providers.startCatalogRefresh();
+    return { url: gateway.url, close };
+  } catch (error) {
+    await close();
+    throw error;
+  }
+}

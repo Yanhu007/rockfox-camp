@@ -1,11 +1,16 @@
 import { readdir, access } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
+import { join } from 'node:path';
 
 const root = new URL('./', import.meta.url);
 for (const name of await readdir(root)) {
   if (name.endsWith('.mjs')) {
     execFileSync(process.execPath, ['--check', fileURLToPath(new URL(name, root))]);
+  }
+  const packages = fileURLToPath(new URL('./packages/', root));
+  for (const name of await readdir(packages, { recursive: true })) {
+    if (name.endsWith('.mjs')) execFileSync(process.execPath, ['--check', join(packages, name)]);
   }
 }
 await access(new URL('./broker-worker.mjs', root));
