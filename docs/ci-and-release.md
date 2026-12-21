@@ -31,6 +31,17 @@ npm run --silent release:manifest -- --dir "$ARTIFACTS" --tag "$TAG" --revision 
 
 [记录工具](../scripts/release.mjs)核对安装包类型，从安装后的应用及其 Node 可执行文件读取目标架构，不把 NSIS 引导器的架构当成应用架构。在空的 `ARTIFACTS` 目录汇集一个 CLI、四个 [App 制品](product-plan.md#发布命名)和各自同名 `.camp.json`，再执行第二条命令。标准输出为 JSON；清单写到该目录之外。缺失、额外文件、重名、标签或版本不符、混用源码或公共载荷、制品被替换均阻止汇总。摘要和构建记录不能证明签名、来源或安装成功；这些命令不发布、不改标签。
 
+### 候选依赖清单
+
+`npm run verify:cli` 的默认单包验收和托管机 `npm run verify:bundle` 会在临时安装目录移除前生成 `dist/inventories/*.dependencies.json`。只读 CI 在对应作业成功后保留清单一天。按制品名、平台、源码提交、公共载荷与制品 SHA-256 对照，不把清单放入五制品汇总目录。双包演练不为旧基线出具本次清单，`--unpacked` 也不生成实装记录。
+
+| 范围 | 记录依据 |
+|---|---|
+| CLI | 从实际全局安装目录执行离线 `npm sbom --omit=dev --sbom-format=cyclonedx`，只保留生产组件名称、版本及许可声明。记录验证平台与外部 Node 版本；npm 后续安装解析到的传递版本可能不同。 |
+| App | 在目标系统读取安装后内置 Node 的版本和摘要。Windows 另核对实际 npm 生产组件和四个原生库的摘要；macOS 不附带 `node_modules`。按目标三元组用 `cargo metadata --locked --offline` 追踪桌面根包的普通依赖边，不含仅用于构建或开发的依赖。 |
+
+[生成器](../scripts/inventory.mjs)不输出原始包管理器报告、作者、机器路径和下载地址。未识别的许可声明或缺失的依赖图节点会阻止生成。此文件是供审阅的组件清单，不等价于完整的二进制成分分析；不判断许可证是否兼容，也不替代第三方声明、签名、来源证明或发布审批。
+
 ## 桌面开发版
 
 在目标系统与架构上使用独立 Node.js、npm、系统 `tar` 和 rustup。仓库[锁定 Rust 工具链](../rust-toolchain.toml)，避免 Cargo 中间目录布局变化导致 Tauri 将运行资源复制到程序目录之外。升级工具链时须从空构建目录重验 `runtime/` 及实际启动。Windows 需要 MSVC、Windows SDK 和 WebView2；macOS 需要 Xcode 命令行工具及 WKWebView。开发构建不要求安装全局 Camp CLI 或 Tauri CLI。根目录安装开发依赖后执行：

@@ -10,6 +10,7 @@ import { parseArgs, promisify } from 'node:util';
 import { githubEnvironment } from '../auth.mjs';
 import { verifyPayload } from '../packages/bootstrap/payload.mjs';
 import { artifactName, desktopPaths, nativeTarget, recordApp, verifyCliArchive, verifyNativeModules } from '../scripts/release.mjs';
+import { writeInventory } from '../scripts/inventory.mjs';
 import { desktopEnvironment, desktopHome } from './desktop-environment.mjs';
 import { cliInstallation, upgradeBaseline } from './cli-install.mjs';
 import source from '../package.json' with { type: 'json' };
@@ -56,6 +57,7 @@ async function installCandidate(home, install) {
   const record = await recordApp(file, install);
   assert.equal(record.target, target);
   assert.equal(record.payloadSha256, receipt.payloadSha256);
+  return record;
 }
 
 async function appCommand(home, install, ...args) {
@@ -111,7 +113,7 @@ async function verifyWindow(home, install, { reuse = false, existing } = {}) {
       assert.equal(await Promise.race([loaded.promise, exit]), 200);
     } finally { clearTimeout(timer); }
     assert.equal((await serviceStatus({ directory })).instanceId, info.instanceId);
-    return Number(new URL(server.url).port);
+    return { port: Number(new URL(server.url).port), nodeVersion: diagnosis.node };
   } finally {
     responses.unsubscribe(observe);
     if (child?.pid && child.exitCode === null && !child.signalCode) {
@@ -184,8 +186,9 @@ for (const first of mixed ? ['cli', 'app'] : ['app']) {
   try {
     if (mixed) await mkdir(prefix);
     if (mixed && first === 'cli') cli.install(archive);
-    await installCandidate(home, install);
-    const port = await verifyWindow(home, install);
+    const record = await installCandidate(home, install);
+    const { port, nodeVersion } = await verifyWindow(home, install);
+    if (record && (!mixed || first === 'cli')) await writeInventory(record, install, nodeVersion);
     const key = await readFile(join(directory, 'proxy.key'));
     if (mixed) {
       if (first === 'app') cli.install(archive);

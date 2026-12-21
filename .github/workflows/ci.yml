@@ -109,6 +109,12 @@ jobs:
         run: npm run verify:bundle -- --upgrade-from dist/upgrade-from/rockfox-camp-cli-*.tgz
         env:
           CAMP_TEST_HOST: ${{ runner.environment }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: app-inventory-${{ runner.os }}-${{ matrix.arch }}
+          path: dist/inventories/*.dependencies.json
+          if-no-files-found: error
+          retention-days: 1
 
   gateway:
     needs: payload
@@ -169,3 +175,10 @@ jobs:
           pkg="$out/verify/node_modules/rockfox-camp-cli"
           (cd "$pkg" && node cli.mjs help)
           npm run test:browser -- "$pkg"
+      - if: runner.os == 'macOS' || runner.os == 'Windows'
+        uses: actions/upload-artifact@v7
+        with:
+          name: cli-inventory-${{ runner.os }}-${{ matrix.node }}
+          path: dist/inventories/*.dependencies.json
+          if-no-files-found: error
+          retention-days: 1

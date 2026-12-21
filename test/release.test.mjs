@@ -7,11 +7,39 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import source from '../package.json' with { type: 'json' };
 import { copyWindowsDependencies } from '../packages/bootstrap/dependencies.mjs';
 import { describePayload, verifyPayload } from '../packages/bootstrap/payload.mjs';
+import { cargoComponents, npmComponents } from '../scripts/inventory.mjs';
 import { artifactName, assembleRelease, extractCliArchive, recordApp, recordArtifact, releaseManifest } from '../scripts/release.mjs';
 
 const revision = process.env.GITHUB_SHA ?? 'a'.repeat(40);
 const { version } = source;
 const tag = `v${version}`;
+
+test('inventory retains declared licenses and only the target normal Cargo graph, not machine metadata', () => {
+  const module = { name: '@scope/addon', version: '1.2.3', licenses: [{ expression: '(MIT OR Apache-2.0)' }],
+    properties: [{ name: 'location', value: 'private-path' }], externalReferences: [{ url: 'https://private.invalid' }] };
+  const npm = npmComponents({ bomFormat: 'CycloneDX', components: [module] });
+  assert.deepEqual(npm, [{ name: '@scope/addon', version: '1.2.3', licenses: ['(MIT OR Apache-2.0)'] }]);
+  assert.throws(() => npmComponents({ bomFormat: 'CycloneDX', components: [{ ...module, licenses: [] }] }), /license/);
+  assert.throws(() => npmComponents({ bomFormat: 'CycloneDX', components: [
+    { ...module, licenses: [{ expression: '/private/directory/LICENSE' }] },
+  ] }), /license/);
+  const edge = (pkg, kind = null) => ({ pkg, dep_kinds: [{ kind }] });
+  const metadata = {
+    packages: ['rockfox-camp', 'shell', 'shared', 'compiler', 'test-tool'].map(name => ({
+      id: `private-path/${name}`, name, version: '1.0.0', license: 'MIT', authors: ['private-author'],
+    })),
+    resolve: { root: 'private-path/rockfox-camp', nodes: [
+      { id: 'private-path/rockfox-camp', deps: [edge('private-path/shell'), edge('private-path/compiler', 'build')] },
+      { id: 'private-path/shell', deps: [edge('private-path/shared'), edge('private-path/test-tool', 'dev')] },
+      { id: 'private-path/shared', deps: [] },
+    ] },
+  };
+  const cargo = cargoComponents(metadata);
+  assert.deepEqual(cargo.map(pkg => pkg.name), ['shared', 'shell']);
+  assert(!JSON.stringify(cargo).includes('private-'));
+  metadata.resolve.nodes.pop();
+  assert.throws(() => cargoComponents(metadata), /Incomplete/);
+});
 
 test('release names retain the prerelease, product, platform and architecture', () => {
   assert.equal(artifactName('1.2.3-rc.2', 'windows-arm64'), 'Rockfox-Camp-1.2.3-rc.2-windows-arm64.exe');

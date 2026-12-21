@@ -8,6 +8,7 @@ import { cliInstallation, upgradeBaseline } from './cli-install.mjs';
 import { desktopEnvironment } from './desktop-environment.mjs';
 import { verifyPayload } from '../packages/bootstrap/payload.mjs';
 import { verifyCliArchive, verifyNativeModules } from '../scripts/release.mjs';
+import { writeInventory } from '../scripts/inventory.mjs';
 import source from '../package.json' with { type: 'json' };
 
 const name = 'rockfox-camp-cli';
@@ -225,6 +226,7 @@ try {
   await assertPreserved(join(directory, 'service-backups', back.backupId));
   await assertPreserved();
   const beforeRestart = starts;
+  if (receipt && !upgrade) await writeInventory(receipt, root, process.version);
   uninstall();
   await assert.rejects(access(root), { code: 'ENOENT' });
   assert.match(await (await fetch(`${instance.url}/admin`)).text(), /Rockfox Camp/);
