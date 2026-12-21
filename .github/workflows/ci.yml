@@ -71,6 +71,7 @@ jobs:
       - run: cargo test --locked --manifest-path apps/desktop/Cargo.toml
       - run: npm run verify:desktop
       - run: npm run bundle:desktop
+      - run: node node_modules/playwright/cli.js install --only-shell chromium
       - run: npm run verify:bundle
         env:
           CAMP_TEST_HOST: ${{ runner.environment }}

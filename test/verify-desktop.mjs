@@ -1,28 +1,36 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { access, copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { access, copyFile, cp, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
+import { parseArgs } from 'node:util';
+import { cliInstallation } from './cli-install.mjs';
 import { desktopEnvironment } from './desktop-environment.mjs';
 
 const windows = process.platform === 'win32';
 const build = resolve('apps', 'desktop', 'target', 'debug');
-const runtime = join(build, 'runtime');
-const { startCampServer } = await import(pathToFileURL(join(runtime, 'packages', 'server', 'runtime.mjs')));
-const { serviceStatus } = await import(pathToFileURL(join(runtime, 'packages', 'bootstrap', 'service.mjs')));
-const { callCamp } = await import(pathToFileURL(join(runtime, 'packages', 'control-client', 'index.mjs')));
+const { values } = parseArgs({ options: {
+  'cli-prefix': { type: 'string' }, 'app-runtime': { type: 'string' }, first: { type: 'string' },
+} });
+const mixed = Boolean(values.first);
+if (Object.keys(values).length && (!['cli', 'app'].includes(values.first) || !values['cli-prefix'] || !values['app-runtime'])) {
+  throw new Error('Specify both installed candidates and their installation order');
+}
 const home = await mkdtemp(join(tmpdir(), 'camp-webview-'));
 const env = { ...desktopEnvironment(home), CAMP_WEBVIEW_TEST_ID: String(process.pid) };
 const directory = env.COPILOT_PROXY_HOME;
 const descriptor = join(directory, 'camp-control.json');
 
-// Place the native test driver beside the normal binary so Tauri resolves the exact same resources.
+const cli = mixed && cliInstallation(values['cli-prefix'], directory);
+const runtime = values['app-runtime'] ?? join(build, 'runtime');
+const owner = values.first === 'cli' ? cli.root : runtime;
 const suffix = windows ? '.exe' : '';
-const exe = join(build, `verify-webview-${process.pid}${suffix}`);
+const driver = mixed ? join(home, 'driver') : build;
+const exe = join(driver, `verify-webview-${process.pid}${suffix}`);
 const gate = Promise.withResolvers();
 let installed = false;
 let downloads = 0;
@@ -47,10 +55,22 @@ const fixture = {
     openSession: async () => { sessions++; },
   },
 };
-const call = (op, input) => callCamp(op, input, { directory });
 let app;
 let server;
+let browser;
 try {
+  const { startCampServer } = await import(pathToFileURL(join(owner, 'packages', 'server', 'runtime.mjs')));
+  const { serviceStatus } = await import(pathToFileURL(join(runtime, 'packages', 'bootstrap', 'service.mjs')));
+  const { callCamp } = await import(pathToFileURL(join(runtime, 'packages', 'control-client', 'index.mjs')));
+  const call = (op, input) => callCamp(op, input, { directory });
+  if (mixed) {
+    // The test-only driver must not modify the installed application or use the checkout's runtime.
+    await mkdir(driver);
+    await cp(runtime, windows ? join(driver, 'runtime') : join(home, 'Resources', 'runtime'), { recursive: true });
+    const { chromium } = await import('playwright');
+    browser = await chromium.launch();
+  }
+  const page = await browser?.newPage();
   await copyFile(join(build, 'examples', `webview${suffix}`), exe);
   app = spawn(exe, [], { cwd: home, env, stdio: ['pipe', 'pipe', 'inherit'], timeout: 150_000 });
   const exit = once(app, 'exit');
@@ -79,6 +99,18 @@ try {
       assert.equal((await serviceStatus({ directory })).instanceId, info.instanceId);
       const second = spawn(exe, [], { cwd: home, env, stdio: 'ignore', timeout: 15_000 });
       assert.deepEqual(await once(second, 'exit'), [0, null]);
+    } else if (step === 'disconnect') {
+      await server.close();
+    } else if (step === 'stopped') {
+      assert.equal((await serviceStatus({ directory })).status, 'stopped');
+      server = await startCampServer(fixture);
+      info = await serviceStatus({ directory });
+    } else if (step === 'install' && mixed) {
+      assert.equal((await cli.command('status')).instanceId, info.instanceId);
+      const args = ['clients', 'connect', 'codex-cli'];
+      const plan = await cli.command(...args, '--provider', 'github', '--account', 'fixture', '--no-launch', '--plan');
+      const { job } = await cli.command(...args, '--apply', plan.planId);
+      jobId = job.id;
     } else if (step === 'install') {
       const client = 'codex-cli';
       const plan = await call('clients.preview', { client, provider: 'github', account: 'fixture', launch: false });
@@ -87,20 +119,24 @@ try {
     } else if (step.startsWith('job:')) {
       assert.equal(step, `job:${jobId}`);
       assert.equal((await call('jobs.show', { jobId })).progress.percent, 50);
+      if (mixed) {
+        const { url } = await cli.command('portal', '--page', 'clients', '--print-url');
+        await page.goto(`${url}?job=${jobId}`);
+        await page.locator('#drawerBody [role="progressbar"][aria-valuenow="50"]').waitFor();
+      }
       gate.resolve();
     } else if (step === 'session') {
+      if (mixed) {
+        await page.getByRole('heading', { name: '客户端配置完成' }).waitFor();
+        const result = await page.evaluate(async id => (await fetch(`/admin/api/clients/jobs/${id}`)).json(), jobId);
+        assert.equal(result.id, jobId);
+        assert.equal(result.outcome, 'saved');
+      }
       for (const deadline = Date.now() + 10_000; sessions === 0 && Date.now() < deadline;) await delay(50);
       assert.equal(sessions, 1);
       assert.equal(downloads, 1);
       assert.equal((await serviceStatus({ directory })).instanceId, info.instanceId);
       assert.equal((await call('jobs.show', { jobId })).outcome, 'saved');
-      await server.close();
-    } else if (step === 'stopped') {
-      assert.equal((await serviceStatus({ directory })).status, 'stopped');
-      server = await startCampServer(fixture);
-      info = await serviceStatus({ directory });
-    } else if (step === 'reconnected') {
-      assert.equal((await serviceStatus({ directory })).instanceId, info.instanceId);
     } else {
       assert.equal(step, `${server.url}/admin#clients`);
     }
@@ -108,10 +144,17 @@ try {
   }
   assert.deepEqual(await exit, [0, null]);
   assert.deepEqual(stages, ['offline', 'incompatible', 'ready', 'hidden', `${originalUrl}/admin#clients`,
-    'install', `job:${jobId}`, 'session', 'stopped', 'reconnected']);
+    'disconnect', 'stopped', 'install', `job:${jobId}`, 'session']);
   assert.deepEqual(notices, ['notice:客户端任务已完成，请查看配置和启动结果。']);
   assert.equal((await serviceStatus({ directory })).instanceId, info.instanceId);
   assert.equal((await call('jobs.show', { jobId })).outcome, 'saved');
+  if (mixed) {
+    const final = await cli.command('jobs', 'watch', jobId);
+    assert.equal(final.id, jobId);
+    assert.equal(final.outcome, 'saved');
+    assert.equal((await cli.command('status')).instanceId, info.instanceId);
+    console.log(`${values.first} first: installed CLI, native App and browser followed one job, including after App exit.`);
+  }
   console.log('Native shell: offline recovery, Portal, tray, single instance, job tracking, session launch and independent exit passed.');
 } finally {
   gate.resolve();
@@ -120,6 +163,7 @@ try {
     app.kill();
     await exit;
   }
+  await browser?.close();
   await server?.close();
   await rm(exe, { force: true });
   await rm(home, { recursive: true, force: true, maxRetries: 8, retryDelay: 200 });

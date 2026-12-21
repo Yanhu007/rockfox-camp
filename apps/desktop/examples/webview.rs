@@ -115,6 +115,12 @@ fn check(window: &WebviewWindow) -> Result<()> {
         window,
         "document.querySelector('h1')?.textContent.trim() === '用量与配额'",
     )?;
+    checkpoint("disconnect")?;
+    wait_for(window, offline)?;
+    checkpoint("stopped")?;
+    window.eval("document.querySelector('#retry').click()")?;
+    wait_for(window, "location.pathname === '/admin' && document.querySelector('h1')?.textContent.trim() === '总览'")?;
+    wait_menu(window, "camp.add", "添加客户端")?;
     checkpoint("install")?;
     let job = wait_menu(window, "job:", "50%")?;
     rockfox_camp::handle_menu(app, &job);
@@ -130,12 +136,7 @@ fn check(window: &WebviewWindow) -> Result<()> {
     wait_menu(window, &job, "已完成")?;
     let session = wait_menu(window, "client:session:codex-cli", "新建会话")?;
     rockfox_camp::handle_menu(app, &session);
-    checkpoint("session")?;
-    wait_for(window, offline)?;
-    checkpoint("stopped")?;
-    window.eval("document.querySelector('#retry').click()")?;
-    wait_for(window, "location.pathname === '/admin' && document.querySelector('h1')?.textContent.trim() === '总览'")?;
-    checkpoint("reconnected")
+    checkpoint("session")
 }
 
 fn main() -> Result<()> {

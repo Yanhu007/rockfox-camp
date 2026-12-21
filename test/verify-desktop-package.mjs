@@ -2,55 +2,64 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { channel } from 'node:diagnostics_channel';
 import { once } from 'node:events';
-import { access, mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { access, copyFile, cp, mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
+import { parseArgs } from 'node:util';
 import { githubEnvironment } from '../auth.mjs';
 import { verifyPayload } from '../packages/bootstrap/payload.mjs';
 import { artifactName, desktopPaths, nativeTarget, recordApp, verifyCliArchive } from '../scripts/release.mjs';
 import { desktopEnvironment } from './desktop-environment.mjs';
+import { cliInstallation } from './cli-install.mjs';
 import source from '../package.json' with { type: 'json' };
 
 const windows = process.platform === 'win32';
-const unpacked = process.argv[2] === '--unpacked';
+const { values: { unpacked, mixed } } = parseArgs({ options: {
+  unpacked: { type: 'boolean' }, mixed: { type: 'boolean' },
+} });
 if (!unpacked && (process.env.GITHUB_ACTIONS !== 'true' || process.env.CAMP_TEST_HOST !== 'github-hosted')) {
   throw new Error('Installer tests require an ephemeral hosted runner. Use --unpacked for a local release build.');
 }
-if (process.argv.length !== (unpacked ? 3 : 2)) throw new Error('Unexpected arguments');
 const target = `${windows ? 'windows' : 'macos'}-${process.arch}`;
 const file = resolve('dist', artifactName(source.version, target));
-const receipt = await verifyCliArchive(resolve('dist', artifactName(source.version, 'cli')));
-const home = await mkdtemp(join(tmpdir(), 'camp-installer-'));
-const env = desktopEnvironment(home);
-const directory = env.COPILOT_PROXY_HOME;
-const install = unpacked
-  ? resolve('apps', 'desktop', 'target', 'release', ...(windows ? [] : ['bundle', 'macos', 'Rockfox Camp.app']))
-  : join(home, windows ? 'app' : 'Rockfox Camp.app');
-const { binary, runtime, node } = desktopPaths(install);
+const archive = resolve('dist', artifactName(source.version, 'cli'));
+const receipt = await verifyCliArchive(archive);
+const release = resolve('apps', 'desktop', 'target', 'release', ...(windows ? [] : ['bundle', 'macos', 'Rockfox Camp.app']));
 
-function run(command, args) {
+function run(home, command, args) {
   execFileSync(command, args, { cwd: home, env: githubEnvironment(), stdio: 'inherit',
     windowsVerbatimArguments: windows, timeout: 180_000 });
 }
 
-async function installCandidate() {
+async function installCandidate(home, install) {
+  if (unpacked) {
+    if (windows) {
+      await mkdir(install);
+      await copyFile(desktopPaths(release).binary, desktopPaths(install).binary);
+      await cp(desktopPaths(release).runtime, desktopPaths(install).runtime, { recursive: true });
+    } else await cp(release, install, { recursive: true });
+    return;
+  }
   if (windows) {
-    run(file, ['/S', '/NS', `/D=${install}`]);
+    run(home, file, ['/S', '/NS', `/D=${install}`]);
   } else {
     const mount = join(home, 'mount');
     await mkdir(mount);
-    run('/usr/bin/hdiutil', ['attach', '-nobrowse', '-readonly', '-mountpoint', mount, file]);
-    try { run('/usr/bin/ditto', [join(mount, 'Rockfox Camp.app'), install]); }
-    finally { run('/usr/bin/hdiutil', ['detach', mount]); }
+    run(home, '/usr/bin/hdiutil', ['attach', '-nobrowse', '-readonly', '-mountpoint', mount, file]);
+    try { run(home, '/usr/bin/ditto', [join(mount, 'Rockfox Camp.app'), install]); }
+    finally { run(home, '/usr/bin/hdiutil', ['detach', mount]); }
   }
   const record = await recordApp(file, install);
   assert.equal(record.target, target);
   assert.equal(record.payloadSha256, receipt.payloadSha256);
 }
 
-async function verifyWindow() {
+async function verifyWindow(home, install) {
+  const env = desktopEnvironment(home);
+  const directory = env.COPILOT_PROXY_HOME;
+  const { binary, runtime, node } = desktopPaths(install);
   assert.equal(await nativeTarget(binary), target);
   assert.equal(await nativeTarget(node), target);
   const metadata = await verifyPayload(runtime, source.version, receipt.revision);
@@ -97,16 +106,41 @@ async function verifyWindow() {
   }
 }
 
-try {
-  if (!unpacked) await installCandidate();
-  await verifyWindow();
-  if (!unpacked && windows) {
-    await delay(1000);
-    run(join(install, 'uninstall.exe'), ['/S', `_?=${install}`]);
-    await assert.rejects(access(binary), { code: 'ENOENT' });
+for (const first of mixed ? ['cli', 'app'] : ['app']) {
+  const home = await mkdtemp(join(tmpdir(), 'camp-installer-'));
+  const install = join(home, windows ? 'app' : 'Rockfox Camp.app');
+  const directory = join(home, 'state');
+  const prefix = join(home, 'cli');
+  const cli = cliInstallation(prefix, directory);
+  try {
+    if (mixed) await mkdir(prefix);
+    if (mixed && first === 'cli') cli.install(archive);
+    await installCandidate(home, install);
+    await verifyWindow(home, install);
+    if (mixed) {
+      if (first === 'app') cli.install(archive);
+      execFileSync(process.execPath, [resolve('test', 'verify-desktop.mjs'),
+        '--app-runtime', desktopPaths(install).runtime, '--cli-prefix', prefix, '--first', first],
+      { env: githubEnvironment(), stdio: 'inherit', timeout: 210_000 });
+      if (first === 'app') {
+        cli.uninstall();
+        await access(desktopPaths(install).binary);
+      }
+    }
+    if (!unpacked && windows) {
+      await delay(1000);
+      run(home, join(install, 'uninstall.exe'), ['/S', `_?=${install}`]);
+    } else {
+      await rm(install, { recursive: true, force: true, maxRetries: 5 });
+    }
+    await assert.rejects(access(desktopPaths(install).binary), { code: 'ENOENT' });
     await access(join(directory, 'proxy.key'));
+    if (mixed && first === 'cli') {
+      assert.equal((await cli.command('status')).status, 'stopped');
+      cli.uninstall();
+    }
+    console.log(`${target}: ${unpacked ? 'unpacked release' : 'installed candidate'} verified against the common payload.`);
+  } finally {
+    await rm(home, { recursive: true, force: true, maxRetries: 8, retryDelay: 200 });
   }
-  console.log(`${target}: ${unpacked ? 'unpacked release' : 'installed candidate'} verified against the common payload.`);
-} finally {
-  await rm(home, { recursive: true, force: true, maxRetries: 8, retryDelay: 200 });
 }
