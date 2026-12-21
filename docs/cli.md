@@ -29,7 +29,7 @@ rockfox-camp portal --page clients
 
 ### 诊断与修复
 
-`doctor --json` 的 `dependencies` 标明能否找到 GitHub CLI，以及 Windows 的 Microsoft 365 授权组件能否加载。文件存在不代表账户已授权。缺少 GitHub CLI 时，可在「供应商连接」点击官方安装页，安装后选择「重新检测」。若当前服务来自旧终端或自定义 PATH，需从正确的环境重新启动服务。
+`doctor --json` 的 `dependencies` 标明能否找到 GitHub CLI，以及 Windows 的 Microsoft 365 授权组件能否加载。`m365Broker` 仅在原生插件报告可用时为 `true`；组件缺失或本机无法加载时为 `false`，非 Windows 为 `null`。检查不会枚举账户或申请令牌，不能作为已授权的证明。缺少 GitHub CLI 时，可在「供应商连接」点击官方安装页，安装后选择「重新检测」。若当前服务来自旧终端或自定义 PATH，需从正确的环境重新启动服务。
 
 若独立服务副本损坏，先安全停止服务，再从可信安装版运行 `service repair --plan`。核对目标版本后用 `service repair --apply PLAN_ID` 重建副本。修复会复核内置 Node 和启动器，保留原文件、数据、端口和停止状态；确认后再运行 `start`。目录绑定或状态格式无法确认时不要手动删除目录。如果损坏的是 App 本身的文件，先重新安装 App。
 

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { access, cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, cp, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -39,6 +39,14 @@ try {
   if (receipt) assert.equal(payload.payloadSha256, receipt.payloadSha256);
   for (const bin of Object.keys(source.bin)) assert.equal(await run(bin, '--version'), initialVersion);
   assert.equal(JSON.parse(await run('rockfox-camp', 'status', '--json')).data.status, 'stopped');
+  if (process.platform === 'win32' && !upgrade) {
+    const binary = join(root, 'node_modules', '@azure', 'msal-node-runtime', 'dist', 'windows',
+      process.arch === 'ia32' ? 'x86' : process.arch, 'msal-node-runtime.node');
+    await rename(binary, `${binary}.fixture`);
+    try { assert.equal((await command('doctor')).dependencies.m365Broker, false); }
+    finally { await rename(`${binary}.fixture`, binary); }
+    assert.equal((await command('doctor')).dependencies.m365Broker, true);
+  }
   await assert.rejects(access(directory), { code: 'ENOENT' });
   const { startCampServer } = await import(pathToFileURL(join(root, 'packages', 'server', 'runtime.mjs')).href);
   instance = await startCampServer({ home, directory, env: {}, port: 0,

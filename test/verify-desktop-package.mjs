@@ -84,10 +84,9 @@ async function verifyWindow(home, install, { reuse = false, existing } = {}) {
   assert.equal(metadata.payloadSha256, receipt.payloadSha256);
   const version = execFileSync(node, ['cli.mjs', '--version'], { cwd: runtime, env, encoding: 'utf8' });
   assert.equal(version.trim(), source.version);
-  if (windows) {
-    execFileSync(node, ['-e', "require('node:assert').equal(typeof require('@azure/msal-node-extensions').NativeBrokerPlugin, 'function')"],
-      { cwd: runtime, env, stdio: 'inherit' });
-  }
+  const diagnosis = await appCommand(home, install, 'doctor');
+  assert.equal(diagnosis.arch, process.arch);
+  assert.equal(diagnosis.dependencies.m365Broker, windows ? true : null);
   if (!reuse && !existing) await assert.rejects(access(directory), { code: 'ENOENT' });
   const { serviceStatus } = await import(pathToFileURL(join(runtime, 'packages', 'bootstrap', 'service.mjs')));
   const server = existing ?? await isolatedServer(runtime, home, directory);

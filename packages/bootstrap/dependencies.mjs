@@ -38,7 +38,9 @@ export function brokerInstalled() {
   if (process.platform !== 'win32') return null;
   try {
     const require = createRequire(import.meta.url);
-    return typeof require('@azure/msal-node-extensions').NativeBrokerPlugin === 'function';
+    const { NativeBrokerPlugin } = require('@azure/msal-node-extensions');
+    // The JS export also exists when MSAL substitutes a stub for an unloadable native binary.
+    return typeof NativeBrokerPlugin === 'function' && new NativeBrokerPlugin().isBrokerAvailable === true;
   } catch (error) {
     if (!['MODULE_NOT_FOUND', 'ERR_DLOPEN_FAILED'].includes(error.code)) throw error;
     return false;

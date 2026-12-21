@@ -70,7 +70,8 @@ async function refresh(message = '') {
     ? '已找到 GitHub CLI。' : '使用 GitHub 账户需要 GitHub CLI。安装后点「重新检测」。';
   element('getCli').hidden = !info || info.dependencies.githubCli;
   element('broker').textContent = !info ? '' : info.platform !== 'win32' ? 'Microsoft 365 Copilot 仅在 Windows 上提供实验性支持。'
-    : info.dependencies.m365Broker ? 'Microsoft 365 授权组件可加载，登录需另行确认。' : 'Microsoft 365 授权组件缺失，请重新安装桌面应用。';
+    : info.dependencies.m365Broker ? 'Microsoft 365 授权组件已加载，登录需另行确认。'
+      : '无法加载 Microsoft 365 授权组件。请核对系统架构，再用对应的 Windows 安装包修复。';
   lock(false);
 }
 
