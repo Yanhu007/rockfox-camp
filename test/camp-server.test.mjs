@@ -9,6 +9,9 @@ import { readGatewayKey } from '../state.mjs';
 import { clientKey } from '../clientIdentity.mjs';
 import { callCamp, CONTROL_FILE } from '../packages/control-client/index.mjs';
 import { runPowerShell } from '../windows.mjs';
+import { createServer } from 'node:net';
+import { once } from 'node:events';
+import { restartService, serviceStatus, startService, stopService } from '../packages/bootstrap/service.mjs';
 
 async function fixture(t) {
   const home = await mkdtemp(join(tmpdir(), 'camp-runtime-'));
@@ -103,4 +106,50 @@ test('one private control listener per state root even when two starters request
   assert.notEqual((await callCamp('server.info', {}, options)).instanceId, info.instanceId);
   await writeFile(file, JSON.stringify(original));
   await assert.rejects(callCamp('server.info', {}, options), { code: 'CONTROL_CONNECTION_FAILED' });
+});
+
+test('service lifecycle never starts on status, reuses an instance and rejects busy or stale stops', async t => {
+  const f = await fixture(t);
+  const options = {
+    directory: f.directory,
+    async launchServer({ port }) {
+      const instance = await startCampServer({ ...f, port });
+      t.after(instance.close);
+      return { pid: process.pid };
+    },
+  };
+  assert.deepEqual(await serviceStatus(options), { status: 'stopped' });
+  await assert.rejects(stat(f.directory), { code: 'ENOENT' });
+  const first = await startCampServer(f);
+  t.after(first.close);
+  const info = await startService(options);
+  assert(info.reused);
+  assert.equal(info.url, first.url);
+  assert.equal(f.providers.starts, 1);
+  const request = { ...options, instanceId: info.instanceId, confirm: true };
+  await assert.rejects(stopService({ ...request, confirm: false }), { code: 'SERVER_STOP_CONFIRMATION_REQUIRED' });
+  f.providers.providerLoginStatus = () => ({ status: 'waiting' });
+  await assert.rejects(stopService(request), { code: 'SERVER_BUSY' });
+  f.providers.providerLoginStatus = () => null;
+  const key = await readGatewayKey(f.directory);
+  const restarted = await restartService(request);
+  assert.equal(restarted.url, info.url);
+  assert.notEqual(restarted.instanceId, info.instanceId);
+  assert.equal(await readGatewayKey(f.directory), key);
+  await assert.rejects(stopService(request), { code: 'SERVER_INSTANCE_CHANGED' });
+  assert.deepEqual(await stopService({ ...request, instanceId: restarted.instanceId }), { status: 'stopped' });
+  assert.equal(f.providers.stops, 2);
+});
+
+test('an unknown listener receives no credentials and is not replaced or adopted', async t => {
+  const f = await fixture(t);
+  let bytes = 0;
+  const server = createServer(socket => socket.on('data', chunk => { bytes += chunk.length; }));
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  await assert.rejects(startService({ directory: f.directory, port: server.address().port,
+    launchServer: () => assert.fail('must not launch a competing service') }), { code: 'SERVER_PORT_IN_USE' });
+  assert.equal(bytes, 0);
+  assert(server.listening);
 });

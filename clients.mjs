@@ -616,7 +616,7 @@ export async function installService({ directory, port, home = homedir() }) {
 <key>COPILOT_PROXY_HOME</key><string>${xml(directory)}</string>
 <key>PATH</key><string>${xml(process.env.PATH || '/usr/bin:/bin')}</string>
 </dict>
-<key>RunAtLoad</key><true/><key>KeepAlive</key><true/>
+<key>RunAtLoad</key><true/><key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
 <key>StandardOutPath</key><string>${xml(join(directory, 'service.stdout.log'))}</string>
 <key>StandardErrorPath</key><string>${xml(join(directory, 'service.stderr.log'))}</string>
 </dict></plist>

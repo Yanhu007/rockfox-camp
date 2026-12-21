@@ -31,7 +31,7 @@
 - [x] **M1.1** `serve` 复用 [startCampServer](../packages/server/runtime.mjs)。[隔离回归](../test/camp-server.test.mjs)验证私有状态、目录刷新、同步排空、审计、幂等关闭和启动失败清理；根包包含新入口。
 - [x] **M1.2** [操作契约](../packages/contracts/operations.mjs)登记管理动作、输入和风险。Portal 和 `gateway.invoke` 共用执行与平台校验；[管理测试](../test/admin.test.mjs)覆盖旧路由隔离、未登记调用、同一目录、测试确认及诊断归属。传输层见 M1.3。
 - [x] **M1.3** [控制通道](../packages/server/control.mjs)按实际状态目录互斥，限定私有凭据及每次启动的 TLS 身份。[隔离测试](../test/camp-server.test.mjs)覆盖并发、权限、过期描述文件、旧实例身份、版本冲突和启动失败释放；Windows 实测命名管道与 ACL，双平台实机验收另列。
-- [ ] **M1.4** 服务启动、停止、重启及轻量状态；不隐式唤醒已停服务，保护活跃请求、安装和外部客户端。
+- [x] **M1.4** [服务生命周期](../packages/bootstrap/service.mjs)提供轻量状态、启动复用、绑定实例的停止与同端口重启。[回归](../test/camp-server.test.mjs)覆盖离线只读、忙时拒绝、过期确认和未知监听者。旧常驻任务迁移属 M1.6。
 - [ ] **M1.5** 跨入口共享接入任务和进度；防重复提交、过期计划和共用文件并发写入；隔离测试从一个入口创建、另一个入口跟踪。
 - [ ] **M1.6** 版本化运行目录、固定启动器、旧任务与 LaunchAgent 识别、迁移确认、安全切换和失败回退；保留端口、身份、密钥和配置。
 

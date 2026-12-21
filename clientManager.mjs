@@ -239,7 +239,7 @@ export function createClientManager({
   }
   return {
     initialize, members, membership, clearLaunchError, restartRequired,
-    currentJob: () => attachProgress(data.job),
+    currentJob: () => attachProgress(data?.job),
     catalog({ q = '', kind = '', cursor = '0', all = 'false' }) {
       if (!/^\d{1,8}$/.test(cursor) || q.length > 128) throw new ProxyError('INVALID_CLIENT_QUERY', 400);
       const query = q.trim().toLowerCase();

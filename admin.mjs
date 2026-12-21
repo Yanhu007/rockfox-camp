@@ -2000,6 +2000,13 @@ export function createAdminConsole({
   };
 
   return {
+    activity() {
+      const job = hub.currentJob();
+      const installing = Boolean(job && !['completed', 'cancelled', 'failed'].includes(job.phase));
+      const authorizing = definitions.some(provider =>
+        ['starting', 'waiting'].includes(providers.providerLoginStatus?.(provider.id)?.status));
+      return { installing, authorizing, job, changingClients: connecting.size };
+    },
     invoke(id, input, runtime) {
       const operation = controlOperation(id, input);
       const args = operation.method === 'GET' ? Object.fromEntries(new URLSearchParams(

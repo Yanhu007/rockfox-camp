@@ -198,6 +198,9 @@ export function createCatalogSyncCoordinator({ runSync, onUpdated, onSkipped, on
     whenIdle() {
       return idlePromise;
     },
+    isBusy() {
+      return running || pendingChangedKeys.size > 0;
+    },
     hasSkippedTargets() {
       return hadSkippedTargets;
     },

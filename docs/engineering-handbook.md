@@ -39,6 +39,8 @@ flowchart LR
 
 [Server 本机控制通道](../packages/server/control.mjs)在初始化账户、审计与同步前独占实际状态目录对应的命名管道或 Unix 域套接字，不增加 TCP 端口。每次启动生成独立 TLS 身份和控制凭据，私有 `camp-control.json` 仅供[本机控制客户端](../packages/control-client/index.mjs)验证实例和协议，不能用 `proxy.key` 代替。Windows 创建文件时限定当前用户与 SYSTEM；Unix 使用私有目录和 `0600`。该文件不纳入备份、诊断或发布包。退出后移除；异常中断后由下一位持锁者重建。
 
+[服务生命周期](../packages/bootstrap/service.mjs)通过 `server.info` 读取当前实例和活动摘要，不触发账户刷新或客户端探测。停止和重启确认绑定 `instanceId`。有未结束请求、授权、同步或安装时返回 `SERVER_BUSY`，由调用者稍后重试；不强杀或切换端口。新生成的 macOS LaunchAgent 仅在异常退出时重启，已有的常驻启动项须单独核对。
+
 | 入口 | 模型 ID | 账户选择 |
 |---|---|---|
 | `/v1` | `github-personal/alice/model-a` | 统一目录中的完整 ID 固定供应商和账户 |

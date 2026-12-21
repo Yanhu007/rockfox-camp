@@ -1,5 +1,5 @@
 import { homedir } from 'node:os';
-import { createAudit, initialize, stateDirectory } from '../../state.mjs';
+import { createAudit, initialize, ProxyError, stateDirectory } from '../../state.mjs';
 import { provisionVSCodeKey } from '../../clientIdentity.mjs';
 import { createProviders } from '../../providers.mjs';
 import { startGateway } from '../../server.mjs';
@@ -77,7 +77,15 @@ export async function startCampServer({
     coordinator = catalogSync({ gateway, key: state.key, home, platform, env, audit, notify });
     providers.setCatalogChangeListener(({ changedKeys }) => coordinator.enqueue(changedKeys));
     providers.startCatalogRefresh();
-    await control.publish(gateway);
+    await control.publish({
+      ...gateway,
+      activity: () => ({ ...gateway.activity(), syncing: coordinator.isBusy() }),
+      beginStop() {
+        if (coordinator.isBusy()) throw new ProxyError('SERVER_BUSY', 409);
+        gateway.beginStop();
+        return close;
+      },
+    });
     return { url: gateway.url, close };
   } catch (error) {
     await close();

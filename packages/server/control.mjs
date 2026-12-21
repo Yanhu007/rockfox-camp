@@ -8,6 +8,7 @@ import { createLoopbackCertificate } from '../../antigravity.mjs';
 import { ProxyError, writePrivate } from '../../state.mjs';
 import { CONTROL_FILE, controlPath, MAX_REQUEST } from '../control-client/index.mjs';
 import { CONTROL_VERSION, operations } from '../contracts/operations.mjs';
+import manifest from '../../package.json' with { type: 'json' };
 
 async function prepareUnixSocket(path) {
   const parent = dirname(path);
@@ -77,10 +78,23 @@ export async function acquireControl(directory) {
     try {
       const { operation, input } = await readOperation(req, token);
       if (!gateway) throw new ProxyError('SERVER_NOT_READY', 503);
-      const data = operation === 'server.info'
-        ? { instanceId, protocol: CONTROL_VERSION, url: gateway.url, pid: process.pid,
-          operations: operations.filter(op => !op.legacy).map(op => op.id) }
-        : await gateway.invoke(operation, input);
+      let data;
+      if (operation === 'server.info') {
+        data = { instanceId, protocol: CONTROL_VERSION, version: manifest.version, url: gateway.url, pid: process.pid,
+          ...gateway.activity(), operations: operations.filter(op => !op.legacy).map(op => op.id) };
+      } else if (operation === 'server.stop') {
+        if (input?.confirm !== true) throw new ProxyError('SERVER_STOP_CONFIRMATION_REQUIRED', 409);
+        if (input.instanceId !== instanceId) throw new ProxyError('SERVER_INSTANCE_CHANGED', 409);
+        const close = gateway.beginStop();
+        const finish = () => close().catch(() => {
+          process.stderr.write('SHUTDOWN_FAILED\n');
+          process.exitCode = 1;
+        });
+        res.once('close', finish);
+        data = { outcome: 'stopping' };
+      } else {
+        data = await gateway.invoke(operation, input);
+      }
       respond(200, { data });
     } catch (error) {
       const { code, status, phase, requestId } = error instanceof ProxyError

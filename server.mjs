@@ -808,6 +808,14 @@ export async function startGateway({
   }
   return {
     url,
+    activity() {
+      return { active, pending: pending.size, closing, ...admin.activity() };
+    },
+    beginStop() {
+      const { installing, authorizing, changingClients } = admin.activity();
+      if (active || pending.size || installing || authorizing || changingClients) throw new ProxyError('SERVER_BUSY', 409);
+      closing = true;
+    },
     async invoke(id, input = {}) {
       if (closing) throw new ProxyError('GATEWAY_ADMISSION_STOPPED', 503);
       const operation = admin.invoke(id, input, { authority, active, closing, url });
