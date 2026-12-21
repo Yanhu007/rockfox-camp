@@ -91,7 +91,9 @@ jobs:
       - run: npm run stage:desktop:from-cli
       - run: cargo build --locked --manifest-path apps/desktop/Cargo.toml
       - run: cargo test --locked --manifest-path apps/desktop/Cargo.toml
-      - run: npm run verify:desktop
+      - name: Verify native shell and measure warm menu and window response
+        shell: bash
+        run: npm run verify:desktop -- --timings
       - run: npm run bundle:desktop
       - run: node node_modules/playwright/cli.js install --only-shell chromium
       - uses: actions/download-artifact@v8

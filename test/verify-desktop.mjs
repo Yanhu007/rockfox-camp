@@ -12,8 +12,8 @@ import { desktopEnvironment, desktopHome } from './desktop-environment.mjs';
 
 const windows = process.platform === 'win32';
 const build = resolve('apps', 'desktop', 'target', 'debug');
-const { values } = parseArgs({ options: {
-  'cli-prefix': { type: 'string' }, 'app-runtime': { type: 'string' }, first: { type: 'string' },
+const { values: { timings: measure, ...values } } = parseArgs({ options: {
+  'cli-prefix': { type: 'string' }, 'app-runtime': { type: 'string' }, first: { type: 'string' }, timings: { type: 'boolean' },
 } });
 const mixed = Boolean(values.first);
 if (Object.keys(values).length && (!['cli', 'app'].includes(values.first) || !values['cli-prefix'] || !values['app-runtime'])) {
@@ -110,15 +110,19 @@ try {
   }
   const page = await browser?.newPage();
   await copyFile(join(build, 'examples', `webview${suffix}`), exe);
-  app = spawn(exe, mixed ? [] : ['--menu-only'], { cwd: home, env, stdio: ['pipe', 'pipe', 'inherit'], timeout: 150_000 });
+  const args = mixed ? [] : ['--menu-only'];
+  if (measure) args.push('--timings');
+  app = spawn(exe, args, { cwd: home, env, stdio: ['pipe', 'pipe', 'inherit'], timeout: measure ? 200_000 : 150_000 });
   const exit = once(app, 'exit');
   const stages = [];
   const notices = [];
+  const timings = [];
   let info;
   let jobId;
   let originalUrl;
   for await (const line of createInterface({ input: app.stdout })) {
     if (line.startsWith('notice:')) notices.push(line);
+    if (line.startsWith('timing:')) timings.push(JSON.parse(line.slice(7)));
     if (!line.startsWith('camp:')) continue;
     const step = line.slice(5);
     stages.push(step);
@@ -184,6 +188,16 @@ try {
   assert.deepEqual(stages, ['offline', 'incompatible', 'ready', 'hidden', `${originalUrl}/admin#clients`,
     'disconnect', 'stopped', 'install', `job:${jobId}`, 'session']);
   assert.deepEqual(notices, ['notice:客户端任务已完成，请查看配置和启动结果。']);
+  if (measure) {
+    assert.equal(timings.length, 20);
+    for (const [name, target] of [['menu', 100], ['restore', 500]]) {
+      const samples = timings.map(row => row[name]).sort((a, b) => a - b);
+      assert(samples.every(ms => Number.isFinite(ms) && ms > 0));
+      const p95 = samples[Math.ceil(samples.length * 0.95) - 1];
+      console.log(`${process.platform}-${process.arch} warm ${name} n=${samples.length} P95=${p95.toFixed(1)}ms ` +
+        `(${p95 <= target ? 'within' : 'above'} ${target}ms target)`);
+    }
+  }
   assert.equal((await serviceStatus({ directory })).instanceId, info.instanceId);
   assert.equal((await call('jobs.show', { jobId })).outcome, 'saved');
   if (mixed) {

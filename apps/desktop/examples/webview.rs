@@ -9,6 +9,10 @@ use tauri::{menu::Menu, Manager, WebviewWindow, Wry};
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 fn wait_for(window: &WebviewWindow, condition: &str) -> Result<()> {
+    wait_until(window, condition, Duration::from_millis(100))
+}
+
+fn wait_until(window: &WebviewWindow, condition: &str, interval: Duration) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
         let (tx, rx) = mpsc::channel();
@@ -31,7 +35,7 @@ fn wait_for(window: &WebviewWindow, condition: &str) -> Result<()> {
             );
             return Err(format!("WebView did not reach: {condition}").into());
         }
-        thread::sleep(Duration::from_millis(100));
+        thread::sleep(interval);
     }
 }
 
@@ -78,6 +82,63 @@ fn wait_menu(window: &WebviewWindow, prefix: &str, label: &str) -> Result<String
     Err(format!("Missing menu item: {prefix} {label}").into())
 }
 
+fn measure_warm_window(window: &WebviewWindow) -> Result<()> {
+    let pages = [
+        (
+            wait_menu(window, "camp.diagnostics", "请求诊断")?,
+            "diagnostics",
+        ),
+        (wait_menu(window, "camp.settings", "系统信息")?, "settings"),
+    ];
+    let open = wait_menu(window, "camp.open", "打开 Rockfox Camp")?;
+    // Keep the observer in this document: a reload must not count as a warm restore.
+    wait_for(
+        window,
+        r#"(() => {
+        let requested, painted;
+        window.campFrameReady = (view, sample) => {
+            const button = document.querySelector('#refreshButton');
+            if (document.hidden || !button || button.disabled || !document.querySelector('#gatewayOffline').hidden
+                || document.querySelector('#pageContent')?.dataset.view !== view
+                || document.querySelector('.nav-item[aria-current=page]')?.dataset.view !== view
+                || !document.querySelector('#pageContent h1')?.getClientRects().length
+                || document.querySelector('#pageContent .loading-shell')) return false;
+            const rect = button.getBoundingClientRect();
+            if (!button.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2))) return false;
+            if (requested !== sample) {
+                requested = sample;
+                requestAnimationFrame(() => requestAnimationFrame(() => { painted = sample; }));
+            }
+            return painted === sample;
+        };
+        return true;
+    })()"#,
+    )?;
+    let measure = |action: &str, view: &str, index: usize| -> Result<f64> {
+        let ready = format!("window.campFrameReady?.('{view}', {index}) === true");
+        let start = Instant::now();
+        rockfox_camp::handle_menu(window.app_handle(), action);
+        wait_until(window, &ready, Duration::from_millis(4))?;
+        if !window.is_visible()? || window.is_minimized()? {
+            return Err("The ready WebView is not visible".into());
+        }
+        Ok(start.elapsed().as_secs_f64() * 1000.0)
+    };
+    for i in 0..22 {
+        let (action, view) = &pages[i % pages.len()];
+        let menu = measure(action, view, 2 * i)?;
+        thread::sleep(Duration::from_millis(500));
+        window.close()?;
+        wait_visible(window, false)?;
+        thread::sleep(Duration::from_millis(350));
+        let restore = measure(&open, view, 2 * i + 1)?;
+        if i >= 2 {
+            println!("timing:{{\"menu\":{menu},\"restore\":{restore}}}");
+        }
+    }
+    Ok(())
+}
+
 fn check(window: &WebviewWindow) -> Result<()> {
     if std::env::args_os().any(|arg| arg == "--menu-only") {
         wait_visible(window, false)?;
@@ -115,6 +176,9 @@ fn check(window: &WebviewWindow) -> Result<()> {
         return Err("A second window was created".into());
     }
     checkpoint(window.url()?.as_str())?;
+    if std::env::args_os().any(|arg| arg == "--timings") {
+        measure_warm_window(window)?;
+    }
     let app = window.app_handle();
     rockfox_camp::handle_menu(app, &wait_menu(window, "camp.add", "添加客户端")?);
     wait_for(window, "!!document.querySelector('#clientSearch')")?;
