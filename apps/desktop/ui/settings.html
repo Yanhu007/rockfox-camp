@@ -14,9 +14,9 @@
     <p id="message" role="status" aria-live="polite">正在检查本机设置…</p>
     <section>
       <h2>登录时</h2>
-      <label><input type="checkbox" id="service" disabled> 启动本机服务</label>
+      <label><input type="checkbox" id="service" aria-describedby="serviceHint" disabled> 启动本机服务</label>
       <p id="serviceHint"></p>
-      <label><input type="checkbox" id="menu" disabled> 显示系统菜单</label>
+      <label><input type="checkbox" id="menu" aria-describedby="menuHint" disabled> 显示系统菜单</label>
       <p id="menuHint"></p>
     </section>
     <section>
@@ -29,11 +29,11 @@
         <button id="repair" hidden>修复服务副本</button>
         <button id="stop" hidden>停止服务</button>
       </div>
-      <div id="plan" hidden>
+      <div id="plan" role="group" aria-label="确认服务操作" hidden>
         <p id="impact"></p>
         <div class="actions">
-          <button id="cancel">取消</button>
-          <button id="apply" class="primary">确认执行</button>
+          <button id="cancel" aria-describedby="impact">取消</button>
+          <button id="apply" aria-describedby="impact" class="primary">确认执行</button>
         </div>
       </div>
     </section>

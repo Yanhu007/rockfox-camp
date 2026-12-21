@@ -82,12 +82,22 @@ async function checkPreferences(browser) {
     await page.locator('#service').uncheck();
     await page.locator('#menu:enabled').waitFor();
     assert(await page.locator('#menu').isChecked());
-    await page.locator('#stop').click();
-    await page.locator('#cancel').click();
+    await page.locator('#stop').focus();
+    await page.keyboard.press('Enter');
+    await page.locator('#cancel:focus').waitFor();
+    assert(await page.locator('#service').isDisabled());
+    assert(await page.locator('#refresh').isDisabled());
+    await page.keyboard.press('Tab');
+    assert(await page.locator('#apply').evaluate(button => button === document.activeElement
+      && button.ariaDescribedByElements?.some(el => el.textContent.includes('外部客户端'))));
+    await page.keyboard.press('Escape');
+    await page.locator('#stop:focus').waitFor();
+    assert(await page.locator('#plan').isHidden());
     assert.deepEqual(await page.evaluate(() => window.writes), [['menu-on', null], ['service-off', null]]);
     await page.locator('#stop').click();
     await page.locator('#apply').click();
     await page.getByText('服务实例已变化，请重新检测。').waitFor();
+    await page.locator('#stop:focus').waitFor();
     assert.deepEqual(await page.evaluate(() => window.writes.at(-1)), ['stop', 'original']);
   } finally { await page.close(); }
 }

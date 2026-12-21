@@ -127,6 +127,12 @@ async function checkCatalogComposition(page) {
     assert(await choice.evaluate(el => el === document.activeElement));
     await page.keyboard.press('ArrowUp');
     assert(await field.evaluate(el => el === document.activeElement));
+    const close = page.locator('#drawerClose');
+    await close.focus();
+    await page.keyboard.press('Shift+Tab');
+    assert(await page.locator('#drawerFooter [data-action="close-drawer"]').evaluate(el => el === document.activeElement));
+    await page.keyboard.press('Tab');
+    assert(await close.evaluate(el => el === document.activeElement));
   } finally { page.off('request', observe); }
 }
 

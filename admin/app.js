@@ -2874,9 +2874,10 @@ function bindEvents() {
       return;
     }
     if (event.key !== 'Tab') return;
-    const focusable = [...elements.drawerLayer.querySelectorAll(
+    const dialog = elements.drawerLayer.querySelector('[role="dialog"]');
+    const focusable = [...dialog.querySelectorAll(
       'button:not(:disabled), input:not(:disabled), select:not(:disabled), a[href], [tabindex]:not([tabindex="-1"])',
-    )].filter(element => element.offsetParent !== null);
+    )].filter(element => element.tabIndex >= 0 && element.offsetParent !== null);
     if (!focusable.length) return;
     const first = focusable[0];
     const last = focusable.at(-1);

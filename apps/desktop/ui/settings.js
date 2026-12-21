@@ -27,9 +27,18 @@ let pending;
 let info;
 
 function lock(busy) {
-  for (const id of [...actions, 'refresh', 'apply', 'cancel']) element(id).disabled = busy;
-  for (const id of ['menu', 'service']) element(id).disabled = busy || element(id).dataset.available !== 'yes';
+  const blocked = busy || Boolean(pending);
+  for (const id of [...actions, 'refresh']) element(id).disabled = blocked;
+  for (const id of ['menu', 'service']) element(id).disabled = blocked || element(id).dataset.available !== 'yes';
+  for (const id of ['apply', 'cancel']) element(id).disabled = busy;
   element('back').hidden = busy;
+}
+
+function restoreFocus(id) {
+  const active = document.activeElement;
+  if (!id || (active !== document.body && active?.getClientRects().length && !active.disabled)) return;
+  const trigger = element(id);
+  (trigger.hidden || trigger.disabled ? element('refresh') : trigger).focus();
 }
 
 function option(id, value, hint) {
@@ -40,7 +49,7 @@ function option(id, value, hint) {
   element(`${id}Hint`).textContent = hint;
 }
 
-async function refresh(message = '') {
+async function refresh(message = '', origin) {
   pending = null;
   element('plan').hidden = true;
   lock(true);
@@ -73,17 +82,20 @@ async function refresh(message = '') {
     : info.dependencies.m365Broker ? 'Microsoft 365 授权组件已加载，登录需另行确认。'
       : '无法加载 Microsoft 365 授权组件。请核对系统架构，再用对应的 Windows 安装包修复。';
   lock(false);
+  restoreFocus(origin);
 }
 
 async function execute(action, proof) {
   lock(true);
   element('message').textContent = '正在处理，请稍候…';
+  let message;
   try {
     await request(action, proof);
-    await refresh(action === 'repair' ? '已修复。服务仍为停止状态。' : '操作已完成。');
+    message = action === 'repair' ? '已修复。服务仍为停止状态。' : '操作已完成。';
   } catch (code) {
-    await refresh(describe(code));
+    message = describe(code);
   }
+  await refresh(message, action.split('-')[0]);
 }
 
 async function preview(action) {
@@ -108,16 +120,19 @@ async function preview(action) {
     element('message').textContent = describe(code);
   } finally {
     lock(false);
-    if (pending) {
-      for (const id of [...actions, 'menu', 'service']) element(id).disabled = true;
-      element('cancel').focus();
-    }
+    if (pending) element('cancel').focus();
+    else restoreFocus(action);
   }
 }
 
 for (const id of ['menu', 'service']) element(id).onchange = () => execute(`${id}-${element(id).checked ? 'on' : 'off'}`);
 for (const id of actions) element(id).onclick = () => preview(id);
 element('apply').onclick = () => execute(pending.action, pending.proof);
-element('cancel').onclick = () => refresh('已取消，未执行更改。');
-element('refresh').onclick = () => refresh('已重新检测。');
+element('cancel').onclick = () => refresh('已取消，未执行更改。', pending.action);
+element('refresh').onclick = () => refresh('已重新检测。', 'refresh');
+document.addEventListener('keydown', event => {
+  if (event.key !== 'Escape' || event.isComposing || !pending || element('cancel').disabled) return;
+  event.preventDefault();
+  element('cancel').click();
+});
 void refresh();
