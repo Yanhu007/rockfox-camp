@@ -3,6 +3,7 @@ import { lstat, open, readFile, readdir, writeFile } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
+import { githubEnvironment } from '../auth.mjs';
 import { checkRevision, CLI_PACKAGE, sha256, verifyPayload } from '../packages/bootstrap/payload.mjs';
 import { CONTROL_VERSION, STATE_FORMAT } from '../packages/contracts/operations.mjs';
 import source from '../package.json' with { type: 'json' };
@@ -59,6 +60,16 @@ export async function recordArtifact(file, target, payload) {
   return record;
 }
 
+export async function extractCliArchive(file, directory) {
+  // GNU tar on Git Bash treats a Windows drive prefix as a remote archive host.
+  const archive = await open(file, 'r');
+  try {
+    const args = directory ? ['-xzf', '-', '--strip-components=1'] : ['-xzOf', '-', 'package/package.json'];
+    return execFileSync('tar', args, { cwd: directory, env: githubEnvironment(),
+      encoding: 'utf8', stdio: [archive.fd, 'pipe', 'inherit'] });
+  } finally { await archive.close(); }
+}
+
 export async function verifyCliArchive(file, revision = process.env.GITHUB_SHA, version = source.version) {
   const record = JSON.parse(await readFile(file + suffix, 'utf8'));
   if (record.target !== 'cli' || record.name !== artifactName(version, 'cli') || record.name !== basename(file)
@@ -67,7 +78,7 @@ export async function verifyCliArchive(file, revision = process.env.GITHUB_SHA, 
     || (await lstat(file)).size !== record.size || await sha256(file) !== record.sha256) {
     throw new Error('CLI archive does not match its build record');
   }
-  const pkg = JSON.parse(execFileSync('tar', ['-xOf', file, 'package/package.json'], { encoding: 'utf8' }));
+  const pkg = JSON.parse(await extractCliArchive(file));
   if (pkg.name !== CLI_PACKAGE || pkg.version !== record.version || pkg.private || pkg.scripts
     || pkg.bin?.['rockfox-camp'] !== 'cli.mjs' || pkg.bin?.['copilot-llm-proxy'] !== 'cli.mjs'
     || !pkg.camp || ['revision', 'protocol', 'stateFormat', 'payloadSha256'].some(key => pkg.camp[key] !== record[key])) {

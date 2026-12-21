@@ -3,10 +3,10 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { cp, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import source from '../package.json' with { type: 'json' };
 import { describePayload, verifyPayload } from '../packages/bootstrap/payload.mjs';
-import { artifactName, assembleRelease, recordApp, recordArtifact, releaseManifest } from '../scripts/release.mjs';
+import { artifactName, assembleRelease, extractCliArchive, recordApp, recordArtifact, releaseManifest } from '../scripts/release.mjs';
 
 const revision = process.env.GITHUB_SHA ?? 'a'.repeat(40);
 const { version } = source;
@@ -54,7 +54,7 @@ test('five records bind the actual files, shared payload, native architectures a
   const camp = await describePayload(pkg, files, revision);
   await writeFile(join(pkg, 'package.json'), JSON.stringify({ name: 'rockfox-camp-cli', version, bin: source.bin, camp }));
   const cli = join(dir, artifactName(version, 'cli'));
-  execFileSync('tar', ['-czf', cli, '-C', root, 'package']);
+  await writeFile(cli, execFileSync('tar', ['-czf', '-', 'package'], { cwd: root }));
   const records = [await recordArtifact(cli, 'cli', camp)];
   await assert.rejects(releaseManifest(dir, tag, revision), /Missing release targets/);
   for (const target of ['windows-x64', 'windows-arm64', 'macos-x64', 'macos-arm64']) {
@@ -63,7 +63,8 @@ test('five records bind the actual files, shared payload, native architectures a
     const runtime = windows ? join(installed, 'runtime') : join(installed, 'Contents', 'Resources', 'runtime');
     const app = windows ? join(installed, 'rockfox-camp.exe') : join(installed, 'Contents', 'MacOS', 'rockfox-camp');
     const file = join(dir, artifactName(version, target));
-    await cp(pkg, runtime, { recursive: true });
+    await mkdir(runtime, { recursive: true });
+    await extractCliArchive(cli, runtime);
     await mkdir(dirname(app), { recursive: true });
     await writeFile(app, header(target));
     await writeFile(file, windows ? header('windows-x86') : Buffer.concat([Buffer.from('koly'), Buffer.alloc(508)]));

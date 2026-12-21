@@ -5,7 +5,7 @@ import { githubEnvironment } from '../auth.mjs';
 import { CLIENT_REGISTRY } from '../clientRegistry.mjs';
 import { PROVIDER_DEFINITIONS } from '../providerRegistry.mjs';
 import { moveRuntime, verifyPayload } from '../packages/bootstrap/payload.mjs';
-import { artifactName, verifyCliArchive } from './release.mjs';
+import { artifactName, extractCliArchive, verifyCliArchive } from './release.mjs';
 import source from '../package.json' with { type: 'json' };
 
 const npm = process.env.npm_execpath;
@@ -33,7 +33,7 @@ try {
     await rm(join(stage, 'node_modules', '.package-lock.json'), { force: true });
     await rm(join(stage, 'node_modules', '.bin'), { recursive: true, force: true });
   }
-  execFileSync('tar', ['-xf', archive, '--strip-components=1'], options);
+  await extractCliArchive(archive, stage);
   const payload = await verifyPayload(stage, source.version, record.revision);
   if (payload.payloadSha256 !== record.payloadSha256) throw new Error('Unexpected desktop payload');
   const node = windows ? 'node.exe' : 'node';
