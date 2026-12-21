@@ -34,6 +34,18 @@ rockfox-camp accounts default --provider github-personal --account octocat
 
 `accounts assign` 为待分类账户指定供应商，`accounts remove` 移除指定账户，两者都使用 `--provider` 和 `--account`。删除 GitHub 账户会让本机 `gh` 退出该账户。非交互操作需要 `--confirm`，登录只返回当前进度，用 `accounts status` 跟踪。一次性验证码仅显示在交互终端，不写入 JSON 或日志。Windows M365 更新认证时须在系统授权框选择原绑定，其他身份不会作为该账户保存。
 
+## 模型目录与测试
+
+```sh
+rockfox-camp models list --wire responses --search codex
+rockfox-camp models refresh --provider github-personal --account octocat
+rockfox-camp models compare --left github-personal/octocat --right github-emu/work_emu
+rockfox-camp models show --model github-personal/octocat/gpt-6.1-sol
+rockfox-camp models test --provider github-personal --account octocat --model gpt-6.1-sol --wire responses
+```
+
+新命令默认查询统一目录，按完整模型 ID 选择。`models list` 和 `models refresh` 复用 Portal 分页校验，支持 `--category`、`--wire` 和 `--search`。对比不改变默认账户。`models test` 仅在确认后调用上游，可能消耗额度；支持 `responses`、`messages`、`chat`、`embeddings`、`images`、`decisions`、`systemone`。只支持一个协议时自动选择，否则要求指定。原 `models` 无子命令调用和 `smoke` 保留兼容语义。
+
 ## 命令约定
 
 `rockfox-camp help` 查看命令，`rockfox-camp portal --help` 查看单项用法。默认通过私有状态目录发现服务，指定 `--port` 时要求已有实例端口匹配。`COPILOT_PROXY_HOME` 仅改变状态目录，不隔离客户端配置。

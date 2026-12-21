@@ -1,7 +1,9 @@
 import {
   WIRE_LABELS,
   classifyModelCategory,
+  compareModelCatalogs,
   endpointLabel,
+  filterModels,
   modelCategoryLabel,
   modelProtocolSummary,
   modelSupportedWires,
@@ -23,7 +25,7 @@ import {
   ERROR_LABELS,
 } from './format.js';
 
-export { preferredModel };
+export { filterModels, preferredModel };
 
 export function smokeFormParts({ provider, selectedModel, providerRows, account, accountValue, catalog, providerAccounts }) {
   const models = catalog.filter(item =>
@@ -63,23 +65,6 @@ export function smokeFormParts({ provider, selectedModel, providerRows, account,
   const footer = `<button class="button secondary" data-action="close-drawer">取消</button>
     <button class="button" data-action="submit-smoke">${icon('bolt')}运行测试</button>`;
   return { body, footer };
-}
-
-export function filterModels(models, { search, categories, wireFilter }) {
-  const query = String(search || '').trim().toLowerCase();
-  return models.filter(model => {
-    const category = model?.category || classifyModelCategory(model);
-    if (!categories.has(category)) return false;
-    const text = [
-      model.id,
-      model.display_name,
-      model.name,
-      model.groupLabel,
-      modelCategoryLabel(category),
-    ].join(' ').toLowerCase();
-    return text.includes(query) && (wireFilter === 'all'
-      || modelSupportedWires(model).includes(wireFilter));
-  });
 }
 
 export function renderCatalogRow(model, { selectedProvider, selectedAccount }) {
@@ -274,10 +259,7 @@ export function renderModelComparisonDrawer({
   const leftInst = instances.find(item => item.key === leftKey);
   const rightInst = instances.find(item => item.key === rightKey);
   const uncertain = !leftModels || !rightModels || leftInst?.uncertain || rightInst?.uncertain;
-  const byId = list => new Map((list || []).map(item => [item.catalogModelId || item.id, item]));
-  const mapA = byId(leftModels);
-  const mapB = byId(rightModels);
-  const allIds = [...new Set([...mapA.keys(), ...mapB.keys()])].sort();
+  const { mapA, mapB, allIds } = compareModelCatalogs(leftModels, rightModels);
   const fmtLimit = value => Number.isFinite(value) ? Number(value).toLocaleString('zh-CN') : '未知';
   const fmtModel = model => {
     if (!model) return uncertain ? '未知' : '未提供';

@@ -78,6 +78,25 @@ export function supportsWire(model, wire) {
   return modelSupportedWires(model).includes(wire);
 }
 
+export function filterModels(models, { search, categories, wireFilter }) {
+  const query = String(search || '').trim().toLowerCase();
+  return models.filter(model => {
+    const category = model?.category || classifyModelCategory(model);
+    if (!categories.has(category)) return false;
+    const text = [model.id, model.display_name, model.name, model.groupLabel, modelCategoryLabel(category)]
+      .join(' ').toLowerCase();
+    return text.includes(query) && (wireFilter === 'all' || supportsWire(model, wireFilter));
+  });
+}
+
+export function compareModelCatalogs(leftModels, rightModels) {
+  const byId = list => new Map((list || []).map(item => [item.catalogModelId || item.id, item]));
+  const mapA = byId(leftModels);
+  const mapB = byId(rightModels);
+  const allIds = [...new Set([...mapA.keys(), ...mapB.keys()])].sort();
+  return { mapA, mapB, allIds };
+}
+
 export function supportsCodexResponses(model) {
   return supportsWire(model, 'responses');
 }

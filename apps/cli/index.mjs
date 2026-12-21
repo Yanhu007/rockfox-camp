@@ -10,6 +10,7 @@ import { restartService, serviceStatus, startService, stopService } from '../../
 import { ERROR_LABELS } from '../../admin/modules/format.js';
 import { overviewCommands } from './overview.mjs';
 import { accountCommands } from './accounts.mjs';
+import { modelCommands } from './models.mjs';
 
 const labels = {
   SERVER_NOT_RUNNING: '本机服务未运行。请先运行 rockfox-camp start。',
@@ -74,6 +75,7 @@ export const commands = {
   portal: { help: `在浏览器打开工作台，页面：${PORTAL_PAGES.join(', ')}`, flags: 'page print-url', run: portal },
   ...overviewCommands,
   ...accountCommands,
+  ...modelCommands,
 };
 
 const booleanFlags = new Set(['json', 'no-input', 'help', 'print-url', 'confirm', 'refresh']);

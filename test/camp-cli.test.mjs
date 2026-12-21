@@ -113,3 +113,39 @@ test('CLI pins account operations, does not emit device codes in JSON and requir
   for (const op of ['default', 'assign', 'remove']) await cli(['accounts', op, ...target, '--confirm']);
   assert.deepEqual(changes, ['login', 'default', 'assign', 'remove'].map(op => [op, provider, 'demo']));
 });
+
+test('CLI discovers and compares scoped models, and sends only explicitly approved tests over all seven wires', async t => {
+  const wires = {
+    responses: ['/responses', { output: [{ content: [{ type: 'output_text', text: 'OK' }] }] }],
+    messages: ['/v1/messages', { content: [{ type: 'text', text: 'OK' }] }],
+    chat: ['/chat/completions', { choices: [{ message: { content: 'OK' } }] }],
+    embeddings: ['/embeddings', { data: [{ embedding: [1] }] }],
+    images: ['/v1/images/generations', { data: [{ b64_json: 'fixture' }] }],
+    decisions: ['/v1/decisions', { answers: [true] }],
+    systemone: ['/v1/systemone', { answers: [true] }],
+  };
+  const calls = [];
+  const { cli } = await fixture(t, { providers: {
+    githubAccount: async account => account,
+    models: async () => Object.entries(wires).map(([id, [endpoint]]) => ({ id, supported_endpoints: [endpoint] })),
+    send: async (_provider, endpoint, body) => {
+      calls.push(endpoint);
+      return Response.json(wires[body.model][1]);
+    },
+  } });
+  const scope = ['--provider', 'github', '--account', 'demo'];
+  const list = await cli(['models', 'list', ...scope, '--search', 'respon', '--wire', 'responses']);
+  assert.deepEqual(list.data.map(m => m.id), ['responses']);
+  assert.equal((await cli(['models', 'show', ...scope, '--model', 'images'])).model.id, 'images');
+  assert.equal((await cli(['models', 'compare', '--left', 'github/demo', '--right', 'github/other'])).data.length, 7);
+  assert.equal((await cli(['models', 'test', ...scope, '--model', 'chat'], 4)).code, 'CONFIRMATION_REQUIRED');
+  assert.equal((await cli(['models', 'test', ...scope, '--model', 'chat', '--wire', 'images', '--confirm'], 6)).code,
+    'MODEL_WIRE_NOT_SUPPORTED');
+  assert.equal(calls.length, 0);
+  for (const wire of Object.keys(wires)) {
+    const result = await cli(['models', 'test', ...scope, '--model', wire, '--confirm']);
+    assert.equal(result.wire, wire);
+    assert(result.requestId);
+  }
+  assert.deepEqual(calls, Object.values(wires).map(([endpoint]) => endpoint));
+});
