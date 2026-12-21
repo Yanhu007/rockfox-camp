@@ -128,7 +128,7 @@ export function pendingConnection(hub) {
     <button class="button small secondary" data-action="hub-resume" data-client="${esc(job.client)}">${isActive(job) ? '查看进度' : '继续接入'}</button></div>`;
 }
 
-export function createHubUI({ store, elements, api, post, openDrawer, closeDrawer, renderCurrent, configure,
+export function createHubUI({ store, elements, api, post, openDrawer, closeDrawer, renderCurrent, configure, isComposing,
   showToast, loadState, navigate, ensureModels, openClientDetails, openProviderLoginDrawer, refreshClientRows, clientSupplierRoutes }) {
   const path = '/admin/api/clients';
   let search;
@@ -222,10 +222,17 @@ export function createHubUI({ store, elements, api, post, openDrawer, closeDrawe
       </div><div id="clientResults" aria-live="polite"></div>`, cancel);
     const body = elements.drawerBody;
     const field = body.querySelector('#clientSearch');
-    field.oninput = () => { search.q = field.value; results(); };
+    const filter = event => {
+      if (!current(seq) || isComposing(event) || search.q === field.value) return;
+      search.q = field.value;
+      results();
+    };
+    field.addEventListener('input', filter);
+    field.addEventListener('compositionend', filter);
     body.querySelector('#clientKind').onchange = event => { search.kind = event.target.value; results(); };
     body.querySelector('#clientAllPlatforms').onchange = event => { search.all = event.target.checked; results(); };
     body.onkeydown = event => {
+      if (isComposing(event)) return;
       const buttons = [...body.querySelectorAll('.hub-option:not(:disabled)')];
       if (!buttons.length || (event.target !== field && !buttons.includes(event.target))) return;
       if (event.key === 'Enter' && event.target === field) {

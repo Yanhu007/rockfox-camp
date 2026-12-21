@@ -118,6 +118,13 @@ let drawerReturnFocus = null;
 let refreshTimer;
 let reconnectTimer;
 let renewingSession;
+let composingField = null;
+let renderDeferred = false;
+
+function isComposing(event) {
+  // WebKit can report the IME's final key as 229 outside the composition event pair.
+  return event.isComposing || event.keyCode === 229 || event.target === composingField;
+}
 
 function readView() {
   const [view] = window.location.hash.slice(1).split('?');
@@ -624,6 +631,12 @@ async function setDefaultGithubAccount(account) {
 
 function renderCurrent() {
   if (!store.snapshot) return;
+  const page = elements.page;
+  if (page.dataset.view === store.view && page.contains(composingField)) {
+    renderDeferred = true;
+    return;
+  }
+  renderDeferred = false;
   document.querySelectorAll('.nav-item[data-view]').forEach(button => {
     const active = button.dataset.view === store.view;
     button.classList.toggle('active', active);
@@ -639,7 +652,6 @@ function renderCurrent() {
     diagnostics: renderDiagnostics,
     settings: renderSettings,
   };
-  const page = elements.page;
   const active = document.activeElement;
   const preserve = page.dataset.view === store.view && page.contains(active);
   const scroll = page.scrollTop;
@@ -978,7 +990,7 @@ async function refreshAllProviders() {
 }
 
 const clientHub = createHubUI({
-  store, elements, api, post, openDrawer, closeDrawer, renderCurrent, showToast, loadState,
+  store, elements, api, post, openDrawer, closeDrawer, renderCurrent, showToast, loadState, isComposing,
   configure: id => openClientDrawer(id, true), navigate, ensureModels, openClientDetails, openProviderLoginDrawer,
   refreshClientRows, clientSupplierRoutes,
 });
@@ -2628,6 +2640,14 @@ function handleDrawerClick(event) {
 }
 
 function bindEvents() {
+  document.addEventListener('compositionstart', event => { composingField = event.target; }, true);
+  const finishComposition = event => {
+    if (event.target !== composingField) return;
+    composingField = null;
+    if (renderDeferred) requestAnimationFrame(() => { if (renderDeferred) renderCurrent(); });
+  };
+  document.addEventListener('compositionend', finishComposition, true);
+  document.addEventListener('focusout', finishComposition, true);
   document.querySelectorAll('.nav-item[data-view]').forEach(button => {
     button.addEventListener('click', () => navigate(button.dataset.view));
   });
@@ -2663,6 +2683,7 @@ function bindEvents() {
     if (menu && !menu.contains(event.target)) menu.open = false;
   });
   elements.page.addEventListener('keydown', event => {
+    if (isComposing(event)) return;
     const menu = event.target.closest('.connection-more[open]');
     if (menu && event.key === 'Escape') {
       menu.open = false;
@@ -2674,16 +2695,19 @@ function bindEvents() {
     else handleDrawerClick(event);
   });
   elements.drawerClose.addEventListener('click', closeDrawer);
-  elements.page.addEventListener('input', event => {
-    if (event.target.id === 'modelSearch') {
+  const filterPage = event => {
+    if (isComposing(event)) return;
+    if (event.target.id === 'modelSearch' && store.modelSearch !== event.target.value) {
       store.modelSearch = event.target.value;
       document.querySelector('#modelTableRegion').innerHTML = renderModelTable();
     }
-    if (event.target.id === 'diagnosticSearch') {
+    if (event.target.id === 'diagnosticSearch' && store.diagnosticSearch !== event.target.value) {
       store.diagnosticSearch = event.target.value;
       document.querySelector('#diagnosticTableRegion').innerHTML = renderDiagnosticTable();
     }
-  });
+  };
+  elements.page.addEventListener('input', filterPage);
+  elements.page.addEventListener('compositionend', filterPage);
   elements.page.addEventListener('change', event => {
     if (event.target.id === 'trendModel') {
       store.trendModel = event.target.value;
@@ -2826,6 +2850,7 @@ function bindEvents() {
     }
   });
   window.addEventListener('keydown', event => {
+    if (isComposing(event)) return;
     if (elements.drawerLayer.hidden) {
       if (event.key === 'Escape') {
         const openMenu = document.querySelector('details.connection-more[open]');

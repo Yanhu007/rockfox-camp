@@ -60,6 +60,7 @@
 - [x] **M3.2** [系统菜单](../apps/desktop/src/menu.rs)使用[个人列表摘要](cli.md#客户端和任务)，提供客户端快捷操作、任务定位、账户异常入口、页面导航、系统浏览器、通知和离线恢复。Windows [原生驱动](../test/verify-desktop.mjs)核对 50% 进度、单次会话、通知事件和重连；重启确认在双引擎验证。系统通知展示及真实授权另验。
 - [x] **M3.3** [桌面设置](deployment.md#桌面设置)分别控制服务与菜单自启，内置 Node 可独立运行，提供 GitHub CLI 安装复检和服务副本修复。Windows [双顺序演练](../test/verify-desktop-package.mjs)在隔离 PATH 中验证卸载后另一入口仍可用；[CLI 回归](../test/verify-cli-package.mjs)验证受损副本重建、原文件保留且服务保持停止。登录开关使用替代接口，不代表已更改个人系统设置。
 - [x] **M3.4a** [原生窗口自动取样](ci-and-release.md#原生窗口响应取样)：Windows x64 WebView2 本地调试驱动各 20 个热态样本，菜单命令至目标页 P95 为 43.6 ms，隐藏窗口还原 P95 为 36.3 ms。按页面可交互和动画帧计时，不是接口耗时，不含点击托盘弹出菜单或冷启动。
+- [x] **M3.4b** [组合输入回归](../test/browser.mjs)覆盖选词期间方向键、Enter 和 Esc 不误选、不退出，提交后只查一次；异步诊断响应不替换输入中的文本框。Chromium 用 CDP 驱动组合输入，WebKit 用合成事件；不替代 Windows 或 macOS 系统输入法人工验收。
 - [ ] **M3.4** Windows 与 macOS 分别实测窗口、输入法、键盘、缩放、无障碍、通知和恢复；记录热态菜单反馈与窗口恢复 P95。
 - [x] **M3.5** [两种顺序与跨端演练](ci-and-release.md#混装与跨入口任务)在 Windows x64 用隔离 npm 全局安装和 Release 程序目录部署通过。CLI 发起 Codex CLI 接入，App 观察同一任务，独立浏览器确认结果，退出 App 后 CLI 仍可查询相同实例和任务。模拟客户端仅下载和新建会话各一次；系统安装包见 M4.2、M4.3。
 

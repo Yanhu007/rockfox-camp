@@ -95,6 +95,41 @@ function buttonContrasts(buttons) {
   });
 }
 
+async function checkCatalogComposition(page) {
+  const field = page.locator('#clientSearch');
+  await page.locator('.hub-option').first().waitFor();
+  await field.focus();
+  const queries = [];
+  const observe = request => {
+    const url = new URL(request.url());
+    if (url.pathname === '/admin/api/clients/catalog') queries.push(url.searchParams.get('q'));
+  };
+  page.on('request', observe);
+  try {
+    const retained = await field.evaluate(input => {
+      input.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+      for (const key of ['ArrowDown', 'ArrowUp', 'Enter', 'Escape']) {
+        const event = new KeyboardEvent('keydown', { key, isComposing: true, bubbles: true, cancelable: true });
+        if (!input.dispatchEvent(event) || document.activeElement !== input || !input.isConnected) return false;
+      }
+      input.value = 'a';
+      input.dispatchEvent(new InputEvent('input', { bubbles: true, isComposing: true }));
+      input.value = 'agy';
+      input.dispatchEvent(new CompositionEvent('compositionend', { data: 'agy', bubbles: true }));
+      input.dispatchEvent(new InputEvent('input', { bubbles: true }));
+      return true;
+    });
+    assert(retained, 'IME keys must not move focus, select a result or close the drawer');
+    const choice = page.locator('.hub-option:only-child[data-client="antigravity-cli"]');
+    await choice.waitFor();
+    assert.deepEqual(queries, ['agy']);
+    await page.keyboard.press('ArrowDown');
+    assert(await choice.evaluate(el => el === document.activeElement));
+    await page.keyboard.press('ArrowUp');
+    assert(await field.evaluate(el => el === document.activeElement));
+  } finally { page.off('request', observe); }
+}
+
 async function check(browser, viewport) {
   const page = await browser.newPage({ viewport });
   page.setDefaultTimeout(15000);
@@ -146,6 +181,41 @@ async function check(browser, viewport) {
       assert.equal(await page.locator('link[rel="icon"]').evaluate(link => link.href), product);
       assert.notEqual(await readMark('.sidebar-foot img'), product);
     }
+    if (view === 'diagnostics') {
+      await waitForIdle();
+      const cdp = browser.browserType().name() === 'chromium' ? await page.context().newCDPSession(page) : null;
+      const release = Promise.withResolvers();
+      await page.route('**/admin/api/logs?*', async route => {
+        await release.promise;
+        await route.continue();
+      }, { times: 1 });
+      const field = page.locator('#diagnosticSearch');
+      try {
+        const requested = page.waitForRequest(request => request.url().includes('/admin/api/logs?'));
+        await page.locator('[data-action="refresh-logs"]').click();
+        await requested;
+        await field.focus();
+        await field.evaluate(input => { input.dataset.original = 'yes'; });
+        if (cdp) await cdp.send('Input.imeSetComposition', { text: 'shuru', selectionStart: 5, selectionEnd: 5 });
+        else await field.evaluate(input => {
+          input.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+          input.value = 'shuru';
+          input.dispatchEvent(new InputEvent('input', { bubbles: true, isComposing: true }));
+        });
+      } finally { release.resolve(); }
+      await waitForIdle();
+      assert(await field.evaluate(input => input.dataset.original && input === document.activeElement));
+      if (cdp) {
+        await cdp.send('Input.insertText', { text: '输入' });
+        await cdp.detach();
+      } else await field.evaluate(input => {
+        input.value = '输入';
+        input.dispatchEvent(new CompositionEvent('compositionend', { data: input.value, bubbles: true }));
+      });
+      await page.locator('#diagnosticSearch:not([data-original])').waitFor();
+      assert.equal(await field.inputValue(), '输入');
+      assert(await field.evaluate(input => input === document.activeElement));
+    }
     if (view === 'clients') {
       appRunning = false;
       launches.length = 0;
@@ -154,6 +224,7 @@ async function check(browser, viewport) {
       await page.goto(`${gateway.url}/admin#clients?add`);
       await page.locator('#clientSearch').waitFor();
       assert.equal(new URL(page.url()).hash, '#clients');
+      await checkCatalogComposition(page);
       await page.keyboard.press('Escape');
       const firstSetup = !cliInstalled;
       if (!cliInstalled) {
