@@ -525,7 +525,7 @@ function diagnosticRecord(record) {
 
 async function readAuditRecords(directory, limit) {
   if (!directory) {
-    return { records: [], totalAvailable: 0, truncated: false, malformed: 0, source: 'memory' };
+    return { records: [], ids: new Set(), totalAvailable: 0, malformed: 0, source: 'memory' };
   }
   const records = [];
   let malformed = 0;
@@ -559,11 +559,10 @@ async function readAuditRecords(directory, limit) {
     seen.add(record.id);
     return true;
   }).reverse();
-  const totalAvailable = unique.length;
   return {
     records: unique.slice(-limit),
-    totalAvailable,
-    truncated: totalAvailable > limit,
+    ids: seen,
+    totalAvailable: unique.length,
     malformed,
     source: 'audit',
   };
@@ -739,22 +738,26 @@ export function createAdminConsole({
     historyLoaded = true;
   };
 
+  const mergedAudit = async limit => {
+    const { records: disk, ids, totalAvailable, malformed, source } = await readAuditRecords(directory, limit);
+    // Exclude IDs from the entire log, not just the window, to preserve append order on timestamp ties.
+    const pending = records.filter(record => record.id && !ids.has(record.id));
+    const merged = disk.concat(pending)
+      .sort((left, right) => String(left.timestamp).localeCompare(String(right.timestamp)));
+    return { records: merged, totalAvailable: totalAvailable + pending.length, malformed, source };
+  };
+
   const usageRecords = async () => {
-    const persisted = await readAuditRecords(directory, MAX_USAGE_RECORDS);
-    const knownIds = new Set(persisted.records.map(record => record.id));
-    const merged = [
-      ...persisted.records,
-      ...records.filter(record => record.id && !knownIds.has(record.id)),
-    ].sort((left, right) => String(left.timestamp).localeCompare(String(right.timestamp)));
-    const limited = merged.slice(-MAX_USAGE_RECORDS);
+    const history = await mergedAudit(MAX_USAGE_RECORDS);
+    const limited = history.records.slice(-MAX_USAGE_RECORDS);
     return {
       records: limited,
       historyWindow: {
         limit: MAX_USAGE_RECORDS,
         loadedRecords: limited.length,
-        totalAvailable: Math.max(persisted.totalAvailable || 0, merged.length),
-        truncated: Boolean(persisted.truncated || merged.length > MAX_USAGE_RECORDS),
-        malformed: persisted.malformed,
+        totalAvailable: history.totalAvailable,
+        truncated: history.totalAvailable > MAX_USAGE_RECORDS,
+        malformed: history.malformed,
         earliestRecordAt: limited[0]?.timestamp || null,
         latestRecordAt: limited.at(-1)?.timestamp || null,
       },
@@ -1846,15 +1849,10 @@ export function createAdminConsole({
       if (!Number.isInteger(requestedLimit) || requestedLimit < 1 || requestedLimit > 500) {
         throwAdmin('INVALID_LOG_LIMIT');
       }
-      const value = await readAuditRecords(directory, requestedId ? MAX_USAGE_RECORDS : requestedLimit);
-      const knownIds = new Set(value.records.map(record => record.id));
-      const allMerged = [
-        ...value.records,
-        ...[...records].filter(record => record.id && !knownIds.has(record.id)),
-      ].sort((left, right) => String(left.timestamp).localeCompare(String(right.timestamp)));
-      const merged = allMerged.slice(-requestedLimit).map(diagnosticRecord);
+      const value = await mergedAudit(requestedId ? MAX_USAGE_RECORDS : requestedLimit);
+      const merged = value.records.slice(-requestedLimit).map(diagnosticRecord);
       if (requestedId) {
-        const matched = allMerged.findLast(record => record.id === requestedId) || null;
+        const matched = value.records.findLast(record => record.id === requestedId) || null;
         return {
           object: 'list',
           data: merged,

@@ -48,6 +48,7 @@
 - [x] **M2.7** [诊断命令](../apps/cli/diagnostics.mjs)复用 Portal 过滤规则；CLI 进程测试覆盖轮转、记录缺失、按 ID 查询和摘要脱敏，管理接口只返回允许的诊断字段。
 - [x] **M2.8** `npm run pack:cli` 生成独立 `rockfox-camp-cli` 包，私有根包不变。Windows 已用 `npm run verify:cli` 在隔离全局前缀验证两个 bin、共享 Server、Portal、六客户端目录和卸载后保留状态。尚未向 npm 发布。
 - [x] **M2.9** [管理契约测试](../test/admin.test.mjs)核对七页导航、全部非旧版操作到 CLI 的映射、风险和平台判定来源。逐项对照 Portal 与控制入口的读取结果或拒绝语义；[进程测试](../test/camp-cli.test.mjs)补充实际命令执行。纯界面等价项见[命令手册](cli.md#与管理页的对应关系)。
+- [x] **M2.9a** [诊断窗口回归](../test/admin.test.mjs)固定同毫秒跨轮转日志，核对总览载入前后的最新一条和控制通道的最新两条。日志和用量按完整已落盘 ID 集合去重，避免旧记录因窗口较小重新排到末尾。
 
 ## M3 · Rockfox Camp App
 

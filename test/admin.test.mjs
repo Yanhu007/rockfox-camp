@@ -921,6 +921,20 @@ test('rotated and current logs count the newest terminal once without collapsing
   assert.equal(logs.data.filter(record => record.id === first.id).length, 1);
 });
 
+test('a short log window preserves append order for same-millisecond requests after hydration', async t => {
+  const f = await fixture(t);
+  const timestamp = new Date().toISOString();
+  const entry = id => JSON.stringify({ id, timestamp, action: 'models', outcome: 'success' });
+  await writeFile(join(f.directory, 'gateway.log.1'), entry('first'));
+  await writeFile(join(f.directory, 'gateway.log'), `${entry('second')}\n${entry('last')}\n`);
+  const latest = async () => (await (await f.admin('/admin/api/logs?limit=1')).json()).data.map(row => row.id);
+  assert.deepEqual(await latest(), ['last']);
+  await f.gateway.invoke('overview');
+  assert.deepEqual(await latest(), ['last']);
+  const log = await f.gateway.invoke('logs.list', { limit: 2 });
+  assert.deepEqual(log.data.map(row => row.id), ['second', 'last']);
+});
+
 test('Codex restart status follows managed content, not startup rewrites or unrelated preferences', async t => {
   let startedAt = Date.now() - 60000;
   const f = await fixture(t, { detect: async () => ({ status: 'installed', running: true, startedAt }) });
