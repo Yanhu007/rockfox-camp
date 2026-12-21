@@ -2,6 +2,8 @@
 
 **现状：** [Gateway CI](../.github/workflows/ci.yml) 定义了 PR、`main` 推送和手动触发的检查。macOS 使用 Node 22.12 和 24 执行全量回归，在 Node 24 上从独立安装包运行 Chromium、WebKit；Windows 使用 Node 24 执行全量回归，Ubuntu 使用 Node 24 做构建、客户端可移植契约和模拟 Broker 测试。以对应提交的实际运行结果为准，未运行不算通过。包标记为 `private: true`，交付物是独立 `.tgz`，不执行 `npm publish`，也不自动部署到用户设备。
 
+**双产品发布规划（尚未启用）：** 未来 CLI 的 npm 包名为 `rockfox-camp-cli`，App 安装包名必须同时包含目标平台和 CPU 架构。完整模板及示例见[产品方案的发布命名](product-plan.md#发布命名)。下文的 `rockfox-camp` 仍指当前私有根包。
+
 ## 持续集成
 
 | 时机 | 检查内容 | 通过条件 |
