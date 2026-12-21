@@ -1067,12 +1067,15 @@ export function managedCodexCatalogPath(home, provider, path) {
   return resolve(path) === resolve(standard) ? standard : null;
 }
 
-async function syncCodexCatalog({ url, home, changedKeys, getCatalog, beforeCodexSync }) {
+async function syncCodexCatalog({ url, home, changedKeys, getCatalog, beforeCodexSync, dryRun }) {
   const codexDir = join(home, '.codex');
   const configPath = join(codexDir, 'config.toml');
   let text;
   try { text = await readFile(configPath, 'utf8'); }
-  catch { return { client: 'codex', updated: false, reason: 'not_configured' }; }
+  catch (error) {
+    if (dryRun && error.code !== 'ENOENT') throw error;
+    return { client: 'codex', updated: false, reason: 'not_configured' };
+  }
   const providerName = /^model_provider\s*=\s*"([^"]+)"/m.exec(text)?.[1];
   const catalogLiteral = /^model_catalog_json[ \t]*=[ \t]*("(?:[^"\\\r\n]|\\[^\r\n])*")[ \t]*(?:#[^\r\n]*)?\r?$/m.exec(text)?.[1];
   if (!providerName?.startsWith('copilot_local_') || !catalogLiteral) {
@@ -1110,6 +1113,7 @@ async function syncCodexCatalog({ url, home, changedKeys, getCatalog, beforeCode
     const { action: _action, ...rest } = decision;
     return rest;
   }
+  if (dryRun) return { client: 'codex', updated: false, wouldUpdate: true };
   await beforeCodexSync?.();
   if (await readFile(configPath, 'utf8') !== text) {
     return { client: 'codex', updated: false, skipped: true, reason: 'config_changed' };
@@ -1124,11 +1128,14 @@ async function syncCodexCatalog({ url, home, changedKeys, getCatalog, beforeCode
   };
 }
 
-async function syncVSCodeCatalog({ url, home, platform, env, changedKeys, getCatalog }) {
+async function syncVSCodeCatalog({ url, home, platform, env, changedKeys, getCatalog, dryRun }) {
   const vscodePath = vscodeModelsPath(home, platform, env);
   let raw;
   try { raw = await readFile(vscodePath, 'utf8'); }
-  catch { return { client: 'vscode', updated: false, reason: 'not_configured' }; }
+  catch (error) {
+    if (dryRun && error.code !== 'ENOENT') throw error;
+    return { client: 'vscode', updated: false, reason: 'not_configured' };
+  }
   let groups;
   try { groups = JSON.parse(raw); }
   catch { return { client: 'vscode', updated: false, reason: 'invalid_json' }; }
@@ -1160,6 +1167,7 @@ async function syncVSCodeCatalog({ url, home, platform, env, changedKeys, getCat
     const { action: _action, ...rest } = decision;
     return rest;
   }
+  if (dryRun) return { client: 'vscode', updated: false, wouldUpdate: true };
   if (await readFile(vscodePath, 'utf8') !== raw) {
     return { client: 'vscode', updated: false, skipped: true, reason: 'config_changed' };
   }
@@ -1195,14 +1203,15 @@ export async function syncClientModelCatalogs({
   home = homedir(),
   platform = process.platform,
   env = process.env,
+  dryRun = false,
   changedKeys = null,
   getCatalog,
   beforeCodexSync,
   withSyncLock = (_client, operation) => operation(),
 }) {
   const settled = await Promise.allSettled([
-    withSyncLock('codex', () => syncCodexCatalog({ url, home, changedKeys, getCatalog, beforeCodexSync })),
-    withSyncLock('vscode', () => syncVSCodeCatalog({ url, home, platform, env, changedKeys, getCatalog })),
+    withSyncLock('codex', () => syncCodexCatalog({ url, home, changedKeys, getCatalog, beforeCodexSync, dryRun })),
+    withSyncLock('vscode', () => syncVSCodeCatalog({ url, home, platform, env, changedKeys, getCatalog, dryRun })),
     inspectClaudeSync({ url, home, platform, env }),
   ]);
   const results = settled.map((result, index) => result.status === 'fulfilled' ? result.value : {

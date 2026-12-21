@@ -124,6 +124,11 @@ export async function acquireControl(directory) {
         data = { instanceId, protocol: CONTROL_VERSION, stateFormat: STATE_FORMAT, version: manifest.version,
           revision: manifest.camp?.revision ?? null, payloadSha256: manifest.camp?.payloadSha256 ?? null, url: gateway.url, pid: process.pid,
           ...gateway.activity(), operations: operations.filter(op => !op.legacy).map(op => op.id) };
+      } else if (operation === 'server.activate') {
+        if (input?.confirm !== true) throw new ProxyError('RUNTIME_CONFIRMATION_REQUIRED', 409);
+        if (input.instanceId !== instanceId) throw new ProxyError('SERVER_INSTANCE_CHANGED', 409);
+        gateway.activate();
+        data = { instanceId, outcome: 'activated' };
       } else if (operation === 'server.stop') {
         if (input?.confirm !== true) throw new ProxyError('SERVER_STOP_CONFIRMATION_REQUIRED', 409);
         if (input.instanceId !== instanceId) throw new ProxyError('SERVER_INSTANCE_CHANGED', 409);

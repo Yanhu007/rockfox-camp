@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -16,7 +16,7 @@ await access(archive);
 const receipt = process.argv[2] ? null : await verifyCliArchive(archive);
 const prefix = await mkdtemp(join(tmpdir(), 'camp-cli-install-'));
 const directory = join(prefix, 'state');
-const { root, run, install, uninstall } = cliInstallation(prefix, directory);
+const { root, run, install, uninstall, command } = cliInstallation(prefix, directory);
 
 let instance;
 try {
@@ -50,13 +50,19 @@ try {
   const store = await runtimeRoot(directory, { home, env });
   const key = await readFile(join(directory, 'proxy.key'), 'utf8');
   let starts = 0;
+  let failActivation = false;
+  let authorizing = false;
   const options = {
     home, env, directory, port,
-    async launchServer({ runtime, port }) {
+    async launchServer({ runtime, port, validate }) {
       starts++;
       const managed = await import(pathToFileURL(join(runtime.slot, 'packages', 'server', 'runtime.mjs')));
-      instance = await managed.startCampServer({ home, directory, env: {}, port,
-        providers: { setCatalogChangeListener() {}, startCatalogRefresh() {}, close() {} }, notify: async () => {} });
+      instance = await managed.startCampServer({ home, directory, env: {}, port, validate,
+        providers: {
+          setCatalogChangeListener() {}, close() {},
+          providerLoginStatus: () => authorizing ? { status: 'waiting' } : null,
+          startCatalogRefresh() { if (validate && failActivation) throw new Error('fixture activation failed'); },
+        }, notify: async () => {} });
       return { pid: process.pid };
     },
   };
@@ -69,7 +75,33 @@ try {
   assert.equal(first.payloadSha256, payload.payloadSha256);
   const current = await activeRuntime(store, directory);
   assert.equal(current.port, port);
+  assert.equal((await command('service', 'update', '--plan')).unchanged, true);
   assert.equal(await readFile(join(directory, 'proxy.key'), 'utf8'), key);
+  const candidate = join(prefix, 'candidate');
+  await cp(root, candidate, { recursive: true });
+  const nextVersion = '0.0.0-fixture';
+  await writeFile(join(candidate, 'package.json'), JSON.stringify({ ...pkg, version: nextVersion }));
+  const { planRuntimeChange, applyRuntimeChange } = await import(pathToFileURL(join(candidate, 'packages', 'bootstrap', 'transition.mjs')));
+  const plan = await planRuntimeChange(options);
+  await assert.rejects(applyRuntimeChange(options, 'stale'), { code: 'RUNTIME_PLAN_CHANGED' });
+  authorizing = true;
+  await assert.rejects(applyRuntimeChange(options, plan.planId), { code: 'SERVER_BUSY' });
+  authorizing = false;
+  assert.equal(starts, 1);
+  failActivation = true;
+  await assert.rejects(applyRuntimeChange(options, plan.planId), { code: 'RUNTIME_ROLLED_BACK' });
+  assert.equal((await activeRuntime(store, directory)).version, source.version);
+  await assert.rejects(applyRuntimeChange(options, plan.planId), { code: 'RUNTIME_PLAN_CHANGED' });
+  failActivation = false;
+  const change = await applyRuntimeChange(options, (await planRuntimeChange(options)).planId);
+  assert.equal(change.version, nextVersion);
+  assert.equal((await command('service', 'rollback', '--plan')).to.version, source.version);
+  assert.equal((await activeRuntime(store, directory)).version, nextVersion);
+  assert.equal(await readFile(join(directory, 'service-backups', change.backupId, 'proxy.key'), 'utf8'), key);
+  const back = await applyRuntimeChange(options, (await planRuntimeChange(options, true)).planId, true);
+  assert.equal(back.version, source.version);
+  assert.equal((await activeRuntime(store, directory)).slot, current.slot);
+  const beforeRestart = starts;
   uninstall();
   await assert.rejects(access(root), { code: 'ENOENT' });
   assert.match(await (await fetch(`${instance.url}/admin`)).text(), /Rockfox Camp/);
@@ -79,13 +111,13 @@ try {
   await instance.close();
   const restarted = await startService({ ...options, port: undefined });
   assert.equal(restarted.url, first.url);
-  assert.equal(starts, 2);
+  assert.equal(starts, beforeRestart + 1);
   await writeFile(join(current.slot, 'admin', 'app.js'), 'changed');
   await assert.rejects(restartService({ ...options, instanceId: restarted.instanceId, confirm: true }), { code: 'RUNTIME_DAMAGED' });
   assert.equal((await startService(options)).instanceId, restarted.instanceId);
   await instance.close();
   await assert.rejects(startService(options), { code: 'RUNTIME_DAMAGED' });
-  assert.equal(starts, 2);
+  assert.equal(starts, beforeRestart + 1);
   assert.equal(await readFile(join(directory, 'proxy.key'), 'utf8'), key);
   console.log('CLI candidate: global install, shared server, versioned runtime, launcher, uninstall and integrity checks passed.');
 } finally {

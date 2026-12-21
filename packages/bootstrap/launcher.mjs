@@ -10,10 +10,11 @@ try {
   if (process.argv.length === 3 && process.argv[2] === '--check') {
     console.log(JSON.stringify({ version: runtime.version, port: runtime.port, payloadSha256: runtime.payloadSha256 }));
   } else {
-    if (process.argv.length !== 2) throw new Error('Unexpected launcher arguments');
+    const validate = process.argv.length === 3 && process.argv[2] === '--candidate';
+    if (!validate && process.argv.length !== 2) throw new Error('Unexpected launcher arguments');
     for (const key of ['GH_TOKEN', 'GITHUB_TOKEN', 'GATEWAY_API_KEY']) delete process.env[key];
     process.env.COPILOT_PROXY_HOME = runtime.directory;
-    await serveCamp({ directory: runtime.directory, port: runtime.port });
+    await serveCamp({ directory: runtime.directory, port: runtime.port, validate });
   }
 } catch (error) {
   process.stderr.write(`${error.code || 'MANAGED_SERVER_START_FAILED'}\n`);

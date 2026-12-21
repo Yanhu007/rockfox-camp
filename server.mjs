@@ -60,7 +60,7 @@ function failure(res, status, code, id, rejection, detail) {
 export async function startGateway({
   key, providers, audit, port = 18189, maximum = 32 * 1024 * 1024,
   timeoutMs = 10 * 60_000, maximumConcurrent = 8, directory,
-  home, platform, env, accountUsage, antigravityLauncher, clientHubOptions,
+  home, platform, env, accountUsage, antigravityLauncher, clientHubOptions, validating = false,
 }) {
   const knownProviders = typeof providers.providerIds === 'function'
     ? providers.providerIds()
@@ -773,6 +773,10 @@ export async function startGateway({
     }
   };
   const server = createServer((req, res) => {
+    if (validating && (req.method !== 'GET' || (isAdminRequest(req.url) && req.url !== '/admin'))) {
+      failure(res, 503, 'SERVER_NOT_READY', randomUUID());
+      return;
+    }
     const operation = isAdminRequest(req.url)
       ? admin.handle(req, res, { authority, active, closing, url: `http://${authority}` })
       : handle(req, res);
@@ -800,14 +804,21 @@ export async function startGateway({
       }
     },
   });
+  let restoreFailure;
   try {
     await antigravity.restore();
   } catch (error) {
     // A broken optional listener must not take the other clients offline.
-    process.stderr.write(`${error instanceof ProxyError ? error.code : 'ANTIGRAVITY_RESTORE_FAILED'}\n`);
+    restoreFailure = error instanceof ProxyError ? error.code : 'ANTIGRAVITY_RESTORE_FAILED';
+    process.stderr.write(`${restoreFailure}\n`);
   }
   return {
     url,
+    finishValidation(startRefresh) {
+      if (restoreFailure || closing) throw new ProxyError(restoreFailure || 'GATEWAY_ADMISSION_STOPPED', 503);
+      startRefresh();
+      validating = false;
+    },
     activity() {
       return { active, pending: pending.size, closing, ...admin.activity() };
     },

@@ -59,7 +59,7 @@ fn portal_url(reply: &Value) -> Result<Endpoint, String> {
     match data["status"].as_str() {
         Some("running") => (),
         Some("stopped") => return Err("SERVER_NOT_RUNNING".into()),
-        Some("stopping") => return Err("SERVER_BUSY".into()),
+        Some("stopping" | "validating") => return Err("SERVER_BUSY".into()),
         _ => return Err("CONTROL_INVALID_REPLY".into()),
     }
     if data["protocol"] != 1

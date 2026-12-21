@@ -54,6 +54,6 @@ export const overviewCommands = {
       const { status, loginStartup, storage } = await systemInfo(context);
       return { status, loginStartup: loginStartup ?? 'unknown', servicePath: storage?.servicePath };
     },
-    format: s => `本机服务：${s.status === 'stopped' ? '已停止' : s.status === 'stopping' ? '正在停止' : statusLabel(s.status)} · 登录启动：${statusLabel(s.loginStartup)}`,
+    format: s => `本机服务：${({ stopped: '已停止', stopping: '正在停止', validating: '正在验证候选版本' })[s.status] ?? statusLabel(s.status)} · 登录启动：${statusLabel(s.loginStartup)}`,
   },
 };

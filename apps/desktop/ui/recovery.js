@@ -4,7 +4,7 @@ const heading = document.querySelector('h1');
 const detail = document.querySelector('#detail');
 const notices = {
   SERVER_NOT_RUNNING: ['本机服务已停止', '启动后即可使用工作台。模型目录变化时，Camp 会同步已接入的 Codex 和 VS Code 模型配置。退出桌面应用不会停止服务。'],
-  SERVER_BUSY: ['本机服务正在停止', '请稍等片刻，然后重新检测。'],
+  SERVER_BUSY: ['本机服务正在切换', '请稍等片刻，然后重新检测。'],
   SERVER_PORT_IN_USE: ['服务端口已被占用', '请先确认并正常停止占用端口的旧服务，再启动 Camp。不会替换其他程序或更换端口。'],
   CONTROL_VERSION_MISMATCH: ['服务版本不兼容', '请将桌面应用和本机服务更新到兼容版本，然后重新检测。'],
   RUNTIME_UNAVAILABLE: ['运行文件缺失或不可用', '请重新安装 Rockfox Camp 桌面应用，然后重新检测。无需单独安装 Node.js。'],

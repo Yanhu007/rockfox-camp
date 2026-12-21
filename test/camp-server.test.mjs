@@ -53,6 +53,40 @@ test('Camp Server owns private setup, one refresh loop and drains a scoped sync 
   assert.deepEqual(f.notices, [['codex']]);
 });
 
+test('candidate checks preview synchronization without writing and require instance-bound activation', async t => {
+  const f = await fixture(t);
+  const first = await startCampServer(f);
+  t.after(first.close);
+  const key = await readGatewayKey(f.directory);
+  const config = await configureCodex({
+    home: f.home, url: first.url, key: clientKey(key, 'codex'), provider: 'github', githubAccount: 'fixture',
+    model: 'old', catalog: [{ id: 'old', supported_endpoints: ['/responses'] }],
+  });
+  const before = await readFile(config.catalogPath, 'utf8');
+  const port = Number(new URL(first.url).port);
+  await first.close();
+  const options = { ...f, port, validate: true };
+  await assert.rejects(startCampServer({ ...options, providers: { ...f.providers, models: async () => [] } }),
+    { code: 'RUNTIME_SYNC_CHECK_FAILED' });
+  const candidate = await startCampServer(options);
+  t.after(candidate.close);
+  const invoke = (op, input) => callCamp(op, input, { directory: f.directory });
+  const info = await serviceStatus({ directory: f.directory });
+  assert.equal(info.status, 'validating');
+  assert.equal(f.providers.starts, 1);
+  assert.equal(await readFile(config.catalogPath, 'utf8'), before);
+  assert.equal((await fetch(`${candidate.url}/v1/responses`, { method: 'POST', headers: { 'x-api-key': key } })).status, 503);
+  await assert.rejects(invoke('usage.clear', { confirm: true }), { code: 'SERVER_NOT_READY' });
+  await assert.rejects(invoke('server.activate', { instanceId: info.instanceId }), { code: 'RUNTIME_CONFIRMATION_REQUIRED' });
+  await assert.rejects(invoke('server.activate', { instanceId: 'old', confirm: true }), { code: 'SERVER_INSTANCE_CHANGED' });
+  const approval = { instanceId: info.instanceId, confirm: true };
+  await invoke('server.activate', approval);
+  await assert.rejects(invoke('server.activate', approval), { code: 'RUNTIME_NOT_PENDING' });
+  assert.equal((await serviceStatus({ directory: f.directory })).status, 'running');
+  assert.equal(f.providers.starts, 2);
+  assert.equal(await readFile(config.catalogPath, 'utf8'), before);
+});
+
 test('a refresh startup failure releases providers and the listener', async t => {
   const f = await fixture(t);
   const previous = await startCampServer(f);

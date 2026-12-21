@@ -67,6 +67,7 @@ fn build_menu(app: &AppHandle, state: &Snapshot) -> tauri::Result<Menu<Wry>> {
         "running" => "本机服务运行中",
         "stopped" => "本机服务已停止 · 查看恢复选项",
         "stopping" => "本机服务正在停止",
+        "validating" => "本机服务正在验证新版本",
         "upgrade" => "更新服务后可使用快捷操作",
         "unavailable" => "无法连接本机服务 · 重新检测",
         "menu_error" => "无法读取快捷操作 · 查看工作台",

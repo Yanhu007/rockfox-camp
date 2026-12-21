@@ -7,6 +7,7 @@ import { openDefaultBrowser } from '../../githubAccounts.mjs';
 import { CONTROL_VERSION, PORTAL_PAGES } from '../../packages/contracts/operations.mjs';
 import { callCamp } from '../../packages/control-client/index.mjs';
 import { restartService, serviceStatus, startService, stopService } from '../../packages/bootstrap/service.mjs';
+import { applyRuntimeChange, planRuntimeChange } from '../../packages/bootstrap/transition.mjs';
 import { ERROR_LABELS } from '../../admin/modules/format.js';
 import { overviewCommands } from './overview.mjs';
 import { accountCommands } from './accounts.mjs';
@@ -28,6 +29,11 @@ const labels = {
   RUNTIME_INCOMPATIBLE: '已安装服务与当前版本不兼容，请先核对升级或回退方案。',
   RUNTIME_DAMAGED: '服务运行文件校验未通过。请保留用户数据并从可信安装包修复。',
   RUNTIME_IDENTITY_INVALID: '服务运行目录与预期配置不匹配。请核对当前用户和数据目录。',
+  RUNTIME_NO_ROLLBACK: '没有可回退的已验证版本。',
+  RUNTIME_PLAN_CHANGED: '服务或待切换的版本已变化，请重新预览。',
+  RUNTIME_ROLLED_BACK: '版本切换未完成，已重新启动原版本。',
+  RUNTIME_RECOVERY_REQUIRED: '无法确认原版本已恢复。请检查端口、服务状态及私有备份，不要重复执行切换。',
+  RUNTIME_SWITCH_INTERRUPTED: '发现未完成的版本切换。请先检查运行目录和原启动入口。',
   STANDALONE_RUNTIME_REQUIRED: '请使用独立的 Node.js 或 Rockfox Camp 桌面应用。',
   SERVER_START_TIMEOUT: '另一个入口正在准备本机服务，请稍后重新检测。',
   INVALID_ARGUMENT: '请检查命令和选项，使用 rockfox-camp help 查看用法。',
@@ -63,6 +69,29 @@ async function changeService({ name, options, confirm }) {
   return action({ ...options, instanceId: info.instanceId, confirm: true });
 }
 
+function changeLabel(plan) {
+  const label = item => `${item.version} · ${(item.revision ?? item.payloadSha256).slice(0, 12)}`;
+  return `${label(plan.from)} → ${label(plan.to)} · 端口 ${plan.port}`;
+}
+
+function formatChange(result) {
+  if (result.unchanged || result.outcome === 'unchanged') return '当前服务已经使用该版本。';
+  if (result.outcome === 'activated') return `已切换到 ${result.version} · 端口 ${result.port} · 私有备份 ${result.backupId}`;
+  return `${changeLabel(result)}\n计划 ID：${result.planId}\n将暂时停止服务、备份私有状态并校验模型目录，不发送推理。`;
+}
+
+async function changeRuntime({ name, options, values, confirm, interactive }) {
+  const rollback = name === 'service rollback';
+  if (values.apply !== undefined && (!values.apply || values.plan)) throw new ProxyError('INVALID_ARGUMENT', 400);
+  if (values.apply) return applyRuntimeChange(options, values.apply, rollback);
+  const plan = await planRuntimeChange(options, rollback);
+  if (values.plan || plan.unchanged) return plan;
+  if (!interactive) throw Object.assign(new ProxyError('CONFIRMATION_REQUIRED', 409),
+    { next: `rockfox-camp ${name} --plan，核对后使用 --apply PLAN_ID` });
+  await confirm(`${changeLabel(plan)}\n服务将暂时停止，备份私有状态并校验模型目录，不发送推理。确认切换？`);
+  return applyRuntimeChange(options, plan.planId, rollback);
+}
+
 async function doctor({ options }) {
   const base = { platform: process.platform, arch: process.arch, node: process.version, cli: manifest.version };
   try {
@@ -82,6 +111,8 @@ export const commands = {
   start: { help: '启动或连接后台服务', run: ({ options }) => startService(options) },
   stop: { help: '安全停止服务', flags: 'confirm', run: changeService },
   restart: { help: '沿用当前端口重启服务', flags: 'confirm', run: changeService },
+  'service update': { help: '切换到当前安装包的服务版本', flags: 'plan apply', run: changeRuntime, format: formatChange },
+  'service rollback': { help: '切回上一兼容版本', flags: 'plan apply', run: changeRuntime, format: formatChange },
   portal: { help: `在浏览器打开工作台，页面：${PORTAL_PAGES.join(', ')}`, flags: 'page print-url', run: portal },
   ...overviewCommands,
   ...accountCommands,
@@ -144,6 +175,7 @@ function exitCode(error) {
 function human(data) {
   if (data?.url && !data.status) return data.url;
   if (data?.status === 'stopped') return '本机服务已停止。';
+  if (data?.status === 'validating') return '本机服务正在验证候选版本，尚未开放调用。';
   if (data?.instanceId) return `${data.status === 'running' ? '本机服务运行中' : '正在停止'} · ${data.url} · PID ${data.pid} · v${data.version}`;
   return JSON.stringify(data, null, 2);
 }

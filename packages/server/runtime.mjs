@@ -55,18 +55,44 @@ export async function serveCamp(options) {
   for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, stop);
 }
 
+async function validateCandidate({ gateway, key, home, platform, env }) {
+  const { url } = gateway;
+  const signal = AbortSignal.timeout(60_000);
+  const health = await fetch(`${url}/health`, { redirect: 'error', signal,
+    headers: { 'x-api-key': key, 'X-Rockfox-Source': 'admin' } });
+  if (!health.ok || (await health.json()).status !== 'ok') throw new ProxyError('RUNTIME_HEALTH_FAILED', 503);
+  const portal = await fetch(`${url}/admin`, { redirect: 'error', signal });
+  if (!portal.ok || !(await portal.text()).includes('/admin/app.js')) throw new ProxyError('RUNTIME_PORTAL_FAILED', 503);
+  const state = await gateway.invoke('overview');
+  if (state.clientHub.error || state.clients.some(item => item.error)) throw new ProxyError('RUNTIME_CLIENTS_FAILED', 409);
+  const getCatalog = (provider, account) => fetchCompleteCatalog({ url, key, provider, account, signal });
+  if (state.providers.some(item => item.supported && item.accountCount)) {
+    const catalog = await getCatalog('unified');
+    if (!catalog.complete || !catalog.models.length) throw new ProxyError('RUNTIME_CATALOG_FAILED', 409);
+  }
+  const preview = await syncClientModelCatalogs({ url, home, platform, env, getCatalog, dryRun: true });
+  if (preview.results.some(row => row.failed || row.skipped
+    || ['invalid_json', 'invalid_catalog_path', 'provider_missing'].includes(row.reason))) {
+    throw new ProxyError('RUNTIME_SYNC_CHECK_FAILED', 409);
+  }
+  signal.throwIfAborted();
+}
+
 export async function startCampServer({
   home = homedir(), platform = process.platform, env = process.env,
   directory = stateDirectory(platform, env, home), port = 18189,
   providers: suppliedProviders, audit: suppliedAudit, notify = notifyClientRestartRequired,
-  accountUsage, antigravityLauncher, clientHubOptions,
+  accountUsage, antigravityLauncher, clientHubOptions, validate = false,
 } = {}) {
   const control = await acquireControl(directory);
   let providers;
   let gateway;
   let coordinator;
   let shutdown;
+  let activationDeadline;
+  let pendingActivation = validate;
   async function stop() {
+    clearTimeout(activationDeadline);
     try {
       providers?.setCatalogChangeListener(null);
       // A sync already in progress still needs the local catalog endpoint.
@@ -84,20 +110,39 @@ export async function startCampServer({
     await provisionVSCodeKey(state);
     providers = suppliedProviders ?? createProviders(directory);
     gateway = await startGateway({
-      ...state, port, providers, audit, home, platform, env, accountUsage, antigravityLauncher, clientHubOptions,
+      ...state, port, providers, audit, home, platform, env, accountUsage, antigravityLauncher, clientHubOptions, validating: validate,
     });
+    if (validate) await validateCandidate({ gateway, key: state.key, home, platform, env });
     coordinator = catalogSync({ gateway, key: state.key, home, platform, env, audit, notify });
-    providers.setCatalogChangeListener(({ changedKeys }) => coordinator.enqueue(changedKeys));
-    providers.startCatalogRefresh();
+    const startRefresh = () => {
+      providers.setCatalogChangeListener(({ changedKeys }) => coordinator.enqueue(changedKeys));
+      providers.startCatalogRefresh();
+    };
+    if (!validate) startRefresh();
     await control.publish({
       ...gateway,
-      activity: () => ({ ...gateway.activity(), syncing: coordinator.isBusy() }),
+      activity: () => ({ ...gateway.activity(), syncing: coordinator.isBusy(), pendingActivation }),
+      invoke(id, input) {
+        if (pendingActivation) throw new ProxyError('SERVER_NOT_READY', 503);
+        return gateway.invoke(id, input);
+      },
+      activate() {
+        if (!pendingActivation || shutdown) throw new ProxyError('RUNTIME_NOT_PENDING', 409);
+        gateway.finishValidation(startRefresh);
+        pendingActivation = false;
+        clearTimeout(activationDeadline);
+      },
       beginStop() {
         if (coordinator.isBusy()) throw new ProxyError('SERVER_BUSY', 409);
         gateway.beginStop();
         return close;
       },
     });
+    if (pendingActivation) {
+      activationDeadline = setTimeout(() => {
+        close().catch(() => { process.stderr.write('SHUTDOWN_FAILED\n'); process.exitCode = 1; });
+      }, 60_000);
+    }
     return { url: gateway.url, close };
   } catch (error) {
     await close();

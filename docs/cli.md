@@ -17,6 +17,12 @@ rockfox-camp portal --page clients
 - 安装版首次后台启动会在[独立运行目录](deployment.md#独立候选包的运行目录)保存已验证版本，之后复用它及原端口。升级入口包不会自动切换运行版本。`status --json` 中的 `version`、`revision`、`payloadSha256` 对应实际运行的服务。
 - `portal` 在系统浏览器中打开 Admin Portal；`--print-url` 仅输出地址。`--page` 可选 `overview`、`connections`、`models`、`clients`、`usage`、`diagnostics`、`settings`。服务已停时须显式启动。
 
+### 切换已托管的服务版本
+
+从新安装的 CLI 运行 `rockfox-camp service update --plan`；核对原版本、目标版本、提交和端口，再运行 `rockfox-camp service update --apply PLAN_ID`。交互终端可以省略两步参数，在提示中确认。回退用 `service rollback` 的同一套参数，只能选择上一兼容版本。该计划绑定本次实例及前后版本，不能替换路径、端口或账户。
+
+服务需正在运行且没有未结束的工作。切换时会短暂停止服务，备份私有状态，核验健康、工作台和目录同步范围；可能访问已授权账户的模型目录，不做推理。`validating` 表示正在校验，不是已经恢复使用。失败时区分 `RUNTIME_ROLLED_BACK`（已启动原版本）和 `RUNTIME_RECOVERY_REQUIRED`（未能确认恢复，请检查状态）。旧登录启动项的迁移不由 `update` 隐式执行。
+
 ## 总览和系统信息
 
 `overview` 列出当前工作台、供应商、客户端数量、健康建议和近期请求；`health` 仅返回健康分析。`system info` 显示当前运行时、平台能力、限制和路径，`service status` 查看服务与登录启动状态。离线时无法从服务核实的登录启动状态标记为未知。`status` 仅查询轻量摘要，不刷新账户或客户端。
