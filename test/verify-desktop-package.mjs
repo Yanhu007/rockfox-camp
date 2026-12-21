@@ -1,17 +1,16 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import { channel } from 'node:diagnostics_channel';
 import { once } from 'node:events';
-import { access, copyFile, cp, mkdir, mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { access, copyFile, cp, mkdir, realpath, rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
-import { parseArgs } from 'node:util';
+import { parseArgs, promisify } from 'node:util';
 import { githubEnvironment } from '../auth.mjs';
 import { verifyPayload } from '../packages/bootstrap/payload.mjs';
 import { artifactName, desktopPaths, nativeTarget, recordApp, verifyCliArchive } from '../scripts/release.mjs';
-import { desktopEnvironment } from './desktop-environment.mjs';
+import { desktopEnvironment, desktopHome } from './desktop-environment.mjs';
 import { cliInstallation } from './cli-install.mjs';
 import source from '../package.json' with { type: 'json' };
 
@@ -88,6 +87,10 @@ async function verifyWindow(home, install) {
   let child;
   try {
     const info = await serviceStatus({ directory });
+    const { stdout } = await promisify(execFile)(node, ['cli.mjs', 'status', '--json', '--no-input'],
+      { cwd: runtime, env, encoding: 'utf8', timeout: 15_000 });
+    assert.equal(JSON.parse(stdout).data.instanceId, info.instanceId);
+    assert.equal(await realpath(binary), binary, 'Launch the installed application via its canonical path');
     child = spawn(binary, [], { cwd: home, env, stdio: 'inherit' });
     const exit = once(child, 'exit');
     const timer = setTimeout(() => loaded.reject(new Error('Installed Portal did not load')), 40_000);
@@ -107,7 +110,7 @@ async function verifyWindow(home, install) {
 }
 
 for (const first of mixed ? ['cli', 'app'] : ['app']) {
-  const home = await mkdtemp(join(tmpdir(), 'camp-installer-'));
+  const home = await desktopHome('camp-installer-');
   const install = join(home, windows ? 'app' : 'Rockfox Camp.app');
   const directory = join(home, 'state');
   const prefix = join(home, 'cli');

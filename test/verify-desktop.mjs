@@ -1,15 +1,14 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { access, copyFile, cp, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { access, copyFile, cp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { cliInstallation } from './cli-install.mjs';
-import { desktopEnvironment } from './desktop-environment.mjs';
+import { desktopEnvironment, desktopHome } from './desktop-environment.mjs';
 
 const windows = process.platform === 'win32';
 const build = resolve('apps', 'desktop', 'target', 'debug');
@@ -20,7 +19,7 @@ const mixed = Boolean(values.first);
 if (Object.keys(values).length && (!['cli', 'app'].includes(values.first) || !values['cli-prefix'] || !values['app-runtime'])) {
   throw new Error('Specify both installed candidates and their installation order');
 }
-const home = await mkdtemp(join(tmpdir(), 'camp-webview-'));
+const home = await desktopHome('camp-webview-');
 const env = { ...desktopEnvironment(home), CAMP_WEBVIEW_TEST_ID: String(process.pid) };
 const directory = env.COPILOT_PROXY_HOME;
 const descriptor = join(directory, 'camp-control.json');

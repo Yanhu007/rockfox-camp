@@ -1,5 +1,12 @@
+import { mkdtemp, realpath } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { githubEnvironment } from '../auth.mjs';
+
+export async function desktopHome(prefix) {
+  // On macOS /var is a link. Tauri rejects executable paths containing symlinks.
+  return mkdtemp(join(await realpath(tmpdir()), prefix));
+}
 
 export function desktopEnvironment(home) {
   const env = githubEnvironment();

@@ -277,23 +277,29 @@ pub fn disconnect(app: &AppHandle) {
     }
 }
 
-fn monitor(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
-    let runtime = app.path().resource_dir()?.join("runtime");
+fn monitor(app: &AppHandle) -> Result<(), &'static str> {
+    let runtime = app
+        .path()
+        .resource_dir()
+        .map_err(|_| "CAMP_RESOURCE_DIRECTORY_UNAVAILABLE")?
+        .join("runtime");
     let mut child = node(&runtime)
         .arg(runtime.join("apps/desktop/monitor.mjs"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .spawn()?;
+        .spawn()
+        .map_err(|_| "CAMP_MENU_MONITOR_START_FAILED")?;
     app.manage(Mutex::new(child.stdin.take()));
-    let lines = BufReader::new(child.stdout.take().ok_or("Missing status stream")?).lines();
+    let lines = BufReader::new(child.stdout.take().ok_or("CAMP_MENU_NO_STREAM")?).lines();
     let mut previous = Snapshot::default();
     for line in lines {
-        let state: Snapshot = serde_json::from_str(&line?)?;
-        update(app, &previous, &state)?;
+        let state: Snapshot = serde_json::from_str(&line.map_err(|_| "CAMP_MENU_STREAM_FAILED")?)
+            .map_err(|_| "CAMP_MENU_INVALID_REPLY")?;
+        update(app, &previous, &state).map_err(|_| "CAMP_MENU_UPDATE_FAILED")?;
         previous = state;
     }
-    if !child.wait()?.success() {
-        return Err("Camp status stream stopped".into());
+    if !child.wait().map_err(|_| "CAMP_MENU_WAIT_FAILED")?.success() {
+        return Err("CAMP_MENU_MONITOR_FAILED");
     }
     Ok(())
 }
@@ -301,9 +307,9 @@ fn monitor(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
 pub fn watch(app: &AppHandle) {
     let app = app.clone();
     thread::spawn(move || {
-        if monitor(&app).is_err() {
+        if let Err(code) = monitor(&app) {
             disconnect(&app);
-            eprintln!("CAMP_MENU_MONITOR_FAILED");
+            eprintln!("{code}");
             let unavailable = Snapshot {
                 status: "menu_error".into(),
                 ..Default::default()
