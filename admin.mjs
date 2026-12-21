@@ -28,6 +28,7 @@ import { createClientManager } from './clientManager.mjs';
 import { clientKey } from './clientIdentity.mjs';
 import { createAccountUsage } from './accountUsage.mjs';
 import { ProxyError } from './state.mjs';
+import { controlOperation, portalOperation } from './packages/contracts/operations.mjs';
 import { WINDOWS_LOGIN_TASK, windowsLoginTask } from './windows.mjs';
 import { summarizeInferenceUsage } from './usage.mjs';
 import {
@@ -1625,32 +1626,21 @@ export function createAdminConsole({
     return summaries;
   };
 
-  const api = async (req, res, requestUrl, runtime) => {
-    const path = requestUrl.pathname;
-    if (req.headers['sec-fetch-site'] === 'cross-site') throwAdmin('INVALID_ADMIN_ORIGIN', 403);
-    if (['POST', 'DELETE'].includes(req.method) && runtime.closing) {
+  const execute = async ({ id, method }, body, runtime) => {
+    if (method !== 'GET' && runtime.closing) {
       throwAdmin('GATEWAY_ADMISSION_STOPPED', 503);
     }
-    if (req.method === 'GET' && path === '/admin/api/state') {
-      reply(res, 200, await state(runtime));
-      return;
-    }
-    if (req.method === 'GET' && path === '/admin/api/providers/accounts') {
-      const force = requestUrl.searchParams.get('refresh') === 'true';
-      const provider = requestUrl.searchParams.get('provider');
+    const force = body.refresh === true || body.refresh === 'true';
+    if (id === 'overview') return state(runtime);
+    if (id === 'accounts.list') {
+      const provider = body.provider;
       if (provider) {
         if (!definitionById.has(provider)) throwAdmin('INVALID_PROVIDER');
-        reply(res, 200, await accountState(provider, AbortSignal.timeout(20_000), force));
-      } else {
-        reply(res, 200, {
-          object: 'list',
-          data: await accountStates(AbortSignal.timeout(20_000), force),
-        });
+        return accountState(provider, AbortSignal.timeout(20_000), force);
       }
-      return;
+      return { object: 'list', data: await accountStates(AbortSignal.timeout(20_000), force) };
     }
-    if (req.method === 'POST' && path === '/admin/api/providers/accounts/default') {
-      const body = await requestJson(req);
+    if (id === 'accounts.default') {
       if (body.confirm !== true) throwAdmin('PROVIDER_ACCOUNT_CONFIRMATION_REQUIRED', 409);
       if (!definitionById.has(body.provider)) throwAdmin('INVALID_PROVIDER');
       const provider = body.provider;
@@ -1661,11 +1651,9 @@ export function createAdminConsole({
         AbortSignal.timeout(15_000),
       );
       accountCache.clear();
-      reply(res, 200, { outcome: 'success', provider, defaultAccount: selected });
-      return;
+      return { outcome: 'success', provider, defaultAccount: selected };
     }
-    if (req.method === 'POST' && path === '/admin/api/providers/accounts/assign') {
-      const body = await requestJson(req);
+    if (id === 'accounts.assign') {
       if (body.confirm !== true) throwAdmin('PROVIDER_ACCOUNT_ASSIGNMENT_REQUIRED', 409);
       if (!definitionById.has(body.provider)) throwAdmin('INVALID_PROVIDER');
       const account = validateProviderAccount(body.provider, body.account);
@@ -1675,15 +1663,9 @@ export function createAdminConsole({
         AbortSignal.timeout(20_000),
       );
       accountCache.clear();
-      reply(res, 200, {
-        outcome: 'success',
-        provider: body.provider,
-        account: selected,
-      });
-      return;
+      return { outcome: 'success', provider: body.provider, account: selected };
     }
-    if (req.method === 'POST' && path === '/admin/api/providers/accounts/login') {
-      const body = await requestJson(req);
+    if (id === 'accounts.login') {
       if (body.confirm !== true) throwAdmin('PROVIDER_LOGIN_CONFIRMATION_REQUIRED', 409);
       if (!definitionById.has(body.provider)) throwAdmin('INVALID_PROVIDER');
       const account = body.account
@@ -1691,15 +1673,13 @@ export function createAdminConsole({
           ? validateGithubAccount(body.account)
           : validateProviderAccount(body.provider, body.account))
         : undefined;
-      reply(res, 202, await providers.startProviderLogin(
+      return providers.startProviderLogin(
         body.provider,
         AbortSignal.timeout(20_000),
         account ? { account } : {},
-      ));
-      return;
+      );
     }
-    if (req.method === 'POST' && path === '/admin/api/providers/accounts/remove') {
-      const body = await requestJson(req);
+    if (id === 'accounts.remove') {
       if (body.confirm !== true) throwAdmin('PROVIDER_ACCOUNT_REMOVE_CONFIRMATION_REQUIRED', 409);
       if (!definitionById.has(body.provider)) throwAdmin('INVALID_PROVIDER');
       const account = body.provider === 'github'
@@ -1720,29 +1700,16 @@ export function createAdminConsole({
         }
       }
       providerChecks.delete(body.provider);
-      reply(res, 200, { outcome: 'success', provider: body.provider, account: removed });
-      return;
+      return { outcome: 'success', provider: body.provider, account: removed };
     }
-    if (req.method === 'GET' && path === '/admin/api/providers/accounts/login') {
-      const provider = requestUrl.searchParams.get('provider');
+    if (id === 'accounts.status' || id === 'accounts.cancel') {
+      const { provider } = body;
       if (!definitionById.has(provider)) throwAdmin('INVALID_PROVIDER');
-      reply(res, 200, providers.providerLoginStatus(provider) || { status: 'idle', providerId: provider });
-      return;
+      const login = id === 'accounts.status' ? providers.providerLoginStatus(provider) : providers.cancelProviderLogin(provider);
+      return login || { status: 'idle', providerId: provider };
     }
-    if (req.method === 'DELETE' && path === '/admin/api/providers/accounts/login') {
-      const provider = requestUrl.searchParams.get('provider');
-      if (!definitionById.has(provider)) throwAdmin('INVALID_PROVIDER');
-      reply(res, 200, providers.cancelProviderLogin(provider)
-        || { status: 'idle', providerId: provider });
-      return;
-    }
-    if (req.method === 'GET' && path === '/admin/api/github/accounts') {
-      const force = requestUrl.searchParams.get('refresh') === 'true';
-      reply(res, 200, await providers.githubAccountList(AbortSignal.timeout(20_000), force));
-      return;
-    }
-    if (req.method === 'POST' && path === '/admin/api/github/accounts/default') {
-      const body = await requestJson(req);
+    if (id === 'legacy.github.list') return providers.githubAccountList(AbortSignal.timeout(20_000), force);
+    if (id === 'legacy.github.default') {
       if (body.confirm !== true) throwAdmin('GITHUB_ACCOUNT_CONFIRMATION_REQUIRED', 409);
       const account = validateGithubAccount(body.account);
       const selected = await providers.setGithubDefaultAccount(account, AbortSignal.timeout(15_000));
@@ -1751,33 +1718,18 @@ export function createAdminConsole({
           || key.startsWith('billing-scopes:')
           || key.startsWith('billing:')) accountCache.delete(key);
       }
-      reply(res, 200, { outcome: 'success', defaultAccount: selected });
-      return;
+      return { outcome: 'success', defaultAccount: selected };
     }
-    if (req.method === 'POST' && path === '/admin/api/github/accounts/login') {
-      const body = await requestJson(req);
+    if (id === 'legacy.github.login') {
       if (body.confirm !== true) throwAdmin('GITHUB_ACCOUNT_LOGIN_CONFIRMATION_REQUIRED', 409);
-      reply(res, 202, await providers.startGithubLogin(AbortSignal.timeout(20_000)));
-      return;
+      return providers.startGithubLogin(AbortSignal.timeout(20_000));
     }
-    if (req.method === 'GET' && path === '/admin/api/github/accounts/login') {
-      reply(res, 200, providers.githubLoginStatus() || { status: 'idle' });
-      return;
-    }
-    if (req.method === 'DELETE' && path === '/admin/api/github/accounts/login') {
-      reply(res, 200, providers.cancelGithubLogin() || { status: 'idle' });
-      return;
-    }
-    if (req.method === 'GET' && path === '/admin/api/models') {
-      const provider = requestUrl.searchParams.get('provider');
-      const providerAccount = requestUrl.searchParams.get('account') || undefined;
-      const force = requestUrl.searchParams.get('refresh') === 'true';
-      reply(res, 200, await queryModels(runtime, provider, providerAccount, force));
-      return;
-    }
-    if (req.method === 'GET' && path === '/admin/api/logs') {
-      const requestedId = requestUrl.searchParams.get('requestId') || '';
-      const requestedLimit = Number(requestUrl.searchParams.get('limit') || 150);
+    if (id === 'legacy.github.status') return providers.githubLoginStatus() || { status: 'idle' };
+    if (id === 'legacy.github.cancel') return providers.cancelGithubLogin() || { status: 'idle' };
+    if (id === 'models.list') return queryModels(runtime, body.provider, body.account || undefined, force);
+    if (id === 'logs.list') {
+      const requestedId = body.requestId || '';
+      const requestedLimit = Number(body.limit || 150);
       if (!Number.isInteger(requestedLimit) || requestedLimit < 1 || requestedLimit > 500) {
         throwAdmin('INVALID_LOG_LIMIT');
       }
@@ -1790,7 +1742,7 @@ export function createAdminConsole({
       const merged = allMerged.slice(-requestedLimit);
       if (requestedId) {
         const matched = allMerged.findLast(record => record.id === requestedId) || null;
-        reply(res, 200, {
+        return {
           object: 'list',
           data: merged,
           requestedId,
@@ -1798,103 +1750,74 @@ export function createAdminConsole({
           notFoundReason: matched ? null : 'ROTATED_OR_MISSING',
           malformed: value.malformed,
           source: value.source,
-        });
-        return;
+        };
       }
-      reply(res, 200, { object: 'list', data: merged, malformed: value.malformed, source: value.source });
-      return;
+      return { object: 'list', data: merged, malformed: value.malformed, source: value.source };
     }
-    if (req.method === 'GET' && path === '/admin/api/usage') {
-      const range = requestUrl.searchParams.get('range') || '24h';
+    if (id === 'usage.summary') {
+      const range = body.range || '24h';
       if (!['1h', '24h', '7d', '30d'].includes(range)) throwAdmin('INVALID_USAGE_RANGE');
-      const account = requestUrl.searchParams.get('account') || undefined;
-      const provider = requestUrl.searchParams.get('provider') || undefined;
+      const { account, provider } = body;
       const loaded = await usageRecords();
       let all = loaded.records;
       if (provider) all = all.filter(record => record.provider === provider);
       if (account) all = all.filter(record =>
         (record.providerAccount || record.githubAccount) === account);
-      const trendModel = requestUrl.searchParams.get('trendModel') || '';
+      const trendModel = body.trendModel || '';
       if (trendModel.length > 200) throwAdmin('INVALID_MODEL');
-      reply(res, 200, {
+      return {
         ...summarizeInferenceUsage(all, range, Date.now(), trendModel),
         historyWindow: loaded.historyWindow,
-      });
-      return;
+      };
     }
-    if (req.method === 'GET' && path === '/admin/api/usage/history') {
-      const days = Number(requestUrl.searchParams.get('days') || 90);
+    if (id === 'usage.history') {
+      const days = Number(body.days || 90);
       if (!Number.isInteger(days) || days < 1 || days > 365) throwAdmin('INVALID_HISTORY_DAYS');
       const loaded = await usageRecords();
-      reply(res, 200, await syncAndReadUsageHistory(directory, loaded.records, { days }));
-      return;
+      return syncAndReadUsageHistory(directory, loaded.records, { days });
     }
-    if (req.method === 'POST' && path === '/admin/api/usage/history/settings') {
-      const body = await requestJson(req);
+    if (id === 'usage.settings') {
       if (body.confirm !== true) throwAdmin('USAGE_HISTORY_CONFIRMATION_REQUIRED', 409);
-      reply(res, 200, await updateUsageHistorySettings(directory, {
+      return updateUsageHistorySettings(directory, {
         enabled: body.enabled,
         retentionDays: body.retentionDays,
         maxBytes: body.maxBytes,
-      }));
-      return;
+      });
     }
-    if (req.method === 'POST' && path === '/admin/api/usage/history/clear') {
-      const body = await requestJson(req);
+    if (id === 'usage.clear') {
       if (body.confirm !== true) throwAdmin('USAGE_HISTORY_CONFIRMATION_REQUIRED', 409);
-      reply(res, 200, await clearUsageHistory(directory));
-      return;
+      return clearUsageHistory(directory);
     }
-    if (req.method === 'GET' && path === '/admin/api/health-analysis') {
-      const current = await state(runtime);
-      reply(res, 200, current.health);
-      return;
-    }
-    if (req.method === 'GET' && path === '/admin/api/quota') {
-      const force = requestUrl.searchParams.get('refresh') === 'true';
-      const account = requestUrl.searchParams.get('account') || undefined;
-      const provider = requestUrl.searchParams.get('provider') || 'github';
+    if (id === 'health') return (await state(runtime)).health;
+    if (id === 'quota' || id === 'billing.scopes') {
+      const account = body.account || undefined;
+      const provider = body.provider || 'github';
       const resolved = await resolveUsageAccount(
         provider,
         account,
         AbortSignal.timeout(15_000),
       );
-      const result = await cachedAccountCall(
+      if (id === 'quota') return cachedAccountCall(
         `copilot-quota:${provider}:${resolved}`,
         3 * 60_000,
         () => accountUsage.quota(resolved, AbortSignal.timeout(15_000), provider),
         force,
       );
-      reply(res, 200, result);
-      return;
-    }
-    if (req.method === 'GET' && path === '/admin/api/billing/scopes') {
-      const force = requestUrl.searchParams.get('refresh') === 'true';
-      const account = requestUrl.searchParams.get('account') || undefined;
-      const provider = requestUrl.searchParams.get('provider') || 'github';
-      const resolved = await resolveUsageAccount(
-        provider,
-        account,
-        AbortSignal.timeout(15_000),
-      );
-      const result = await cachedAccountCall(
+      return cachedAccountCall(
         `billing-scopes:${provider}:${resolved}`,
         15 * 60_000,
         () => accountUsage.billingScopes(resolved, AbortSignal.timeout(15_000), provider),
         force,
       );
-      reply(res, 200, result);
-      return;
     }
-    if (req.method === 'GET' && path === '/admin/api/billing') {
+    if (id === 'billing.show') {
       const now = new Date();
-      const scope = requestUrl.searchParams.get('scope') || 'user';
-      const account = requestUrl.searchParams.get('account');
-      const githubAccount = requestUrl.searchParams.get('githubAccount') || undefined;
-      const provider = requestUrl.searchParams.get('provider') || 'github';
-      const year = Number(requestUrl.searchParams.get('year') || now.getFullYear());
-      const month = Number(requestUrl.searchParams.get('month') || now.getMonth() + 1);
-      const force = requestUrl.searchParams.get('refresh') === 'true';
+      const scope = body.scope || 'user';
+      const account = body.account;
+      const githubAccount = body.githubAccount || undefined;
+      const provider = body.provider || 'github';
+      const year = Number(body.year || now.getFullYear());
+      const month = Number(body.month || now.getMonth() + 1);
       if (!account) throwAdmin('BILLING_ACCOUNT_REQUIRED');
       if (!['user', 'organization'].includes(scope)) throwAdmin('INVALID_BILLING_SCOPE');
       if (!/^[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,98}[A-Za-z0-9])?$/.test(account)
@@ -1909,7 +1832,7 @@ export function createAdminConsole({
         AbortSignal.timeout(15_000),
       );
       const key = `billing:${provider}:${resolved}:${scope}:${account}:${year}:${month}`;
-      const result = await cachedAccountCall(
+      return cachedAccountCall(
         key,
         15 * 60_000,
         () => accountUsage.billing(
@@ -1918,21 +1841,12 @@ export function createAdminConsole({
         ),
         force,
       );
-      reply(res, 200, result);
-      return;
     }
-    if (req.method === 'POST' && path === '/admin/api/smoke') {
-      reply(res, 200, await smoke(runtime, await requestJson(req)));
-      return;
-    }
-    if (req.method === 'POST' && path === '/admin/api/configure/preview') {
-      reply(res, 200, await previewClientConfiguration(runtime, await requestJson(req)));
-      return;
-    }
-    if (req.method === 'POST' && path === '/admin/api/configure') {
+    if (id === 'models.test') return smoke(runtime, body);
+    if (id === 'legacy.configure.preview') return previewClientConfiguration(runtime, body);
+    if (id === 'legacy.configure') {
       await initializeHub(runtime);
-      const body = await requestJson(req);
-      const result = await clientOperation(body.client, async () => {
+      return clientOperation(body.client, async () => {
         const job = hub.currentJob();
         if (job?.client === body.client && !['completed', 'failed', 'cancelled'].includes(job.phase)) {
           throwAdmin('CLIENT_INSTALL_BUSY', 409);
@@ -1941,40 +1855,32 @@ export function createAdminConsole({
         await hub.membership(configured.client, true, configured.lifecycle);
         return configured;
       });
-      reply(res, 200, result);
-      return;
     }
-    if (req.method === 'POST' && path === '/admin/api/antigravity/preview') {
-      reply(res, 200, await antigravity.preview(runtime, await requestJson(req)));
-      return;
-    }
-    if (req.method === 'POST' && path === '/admin/api/antigravity/configure') {
+    if (id === 'legacy.antigravity.preview') return antigravity.preview(runtime, body);
+    if (id === 'legacy.antigravity.configure') {
       await initializeHub(runtime);
-      const body = await requestJson(req);
       if (body.client === 'app' && body.confirm === true) await observeBeforeWrite(runtime, 'antigravity-app');
       const result = await antigravity.configure(runtime, body);
       await hub.membership(`antigravity-${body.client}`, true, result);
-      reply(res, 200, result);
-      return;
+      return result;
     }
-    if (req.method === 'GET' && path === '/admin/api/clients/vscode/models') {
-      const provider = requestUrl.searchParams.get('provider');
-      const account = requestUrl.searchParams.get('account') || null;
+    if (id === 'clients.vscode.models') {
+      const provider = body.provider;
+      const account = body.account || null;
       if (provider === 'unified') {
         if (account) throwAdmin('AMBIGUOUS_PROVIDER_ACCOUNT');
       } else if (provider === 'github') validateGithubAccount(account);
       else if (account) validateProviderAccount(provider, account);
-      const catalog = await queryModels(runtime, provider, account, requestUrl.searchParams.get('refresh') === 'true');
+      const catalog = await queryModels(runtime, provider, account, force);
       assertCompleteCatalog(catalog);
       const target = await inspectVSCodeTargetGroup({ home, platform, env, url: runtime.url });
-      reply(res, 200, {
+      return {
         models: vscodeSetupModels(catalog.data, runtime.url, provider, account),
         targetGroup: { ready: target.ready, groupName: target.groupName, path: displayPath(target.path, home) },
-      });
-      return;
+      };
     }
-    if (req.method === 'POST' && path === '/admin/api/clients/vscode/configure') {
-      const { provider, account = null, confirm } = await requestJson(req);
+    if (id === 'clients.vscode.configure') {
+      const { provider, account = null, confirm } = body;
       if (confirm !== true) throwAdmin('CONFIGURATION_CONFIRMATION_REQUIRED', 409);
       if (provider === 'unified') {
         if (account) throwAdmin('AMBIGUOUS_PROVIDER_ACCOUNT');
@@ -1988,80 +1894,44 @@ export function createAdminConsole({
       await verifyDesktop(runtime, 'vscode', { provider, account });
       await initializeHub(runtime);
       const members = await hub.membership('vscode', true);
-      reply(res, 200, {
+      return {
         outcome: 'success',
         groupName: written.groupName,
         modelCount: written.modelCount,
         backupCreated: written.backupCreated,
         members,
-      });
-      return;
+      };
     }
-    if (req.method === 'POST' && path === '/admin/api/clients/members') {
-      const { client, confirm, supplier } = await requestJson(req);
+    if (id === 'clients.verify') {
+      const { client, confirm, supplier } = body;
       if (confirm !== true) throwAdmin('CONFIGURATION_CONFIRMATION_REQUIRED', 409);
       if (client !== 'vscode') throwAdmin('CLIENT_CONFIGURATION_NOT_FOUND', 409);
       await verifyDesktop(runtime, client, supplier);
       await initializeHub(runtime);
-      reply(res, 200, { members: await hub.membership(client, true) });
-      return;
+      return { members: await hub.membership(client, true) };
     }
-    if (path.startsWith('/admin/api/clients/')) await initializeHub(runtime);
-    if (req.method === 'GET' && path === '/admin/api/clients/insights') {
-      reply(res, 200, await clientInsights(runtime));
-      return;
-    }
-    if (req.method === 'GET' && path === '/admin/api/clients/catalog') {
-      reply(res, 200, hub.catalog(Object.fromEntries(requestUrl.searchParams)));
-      return;
-    }
-    if (req.method === 'POST' && path === '/admin/api/clients/inspect') {
-      const { client } = await requestJson(req);
-      reply(res, 200, await hub.inspect(client));
-      return;
-    }
-    if (req.method === 'POST' && path === '/admin/api/clients/run') {
-      const body = await requestJson(req);
+    await initializeHub(runtime);
+    if (id === 'clients.insights') return clientInsights(runtime);
+    if (id === 'clients.catalog') return hub.catalog(body);
+    if (id === 'clients.inspect') return hub.inspect(body.client);
+    if (id === 'clients.run') {
       if (body.confirm !== true) throwAdmin('CONFIGURATION_CONFIRMATION_REQUIRED', 409);
-      const result = await clientOperation(body.client, () => hub.runClient(body.client, body.action,
-        client => antigravity.launchSaved(runtime, client, body.target), id => verifyDesktop(runtime, id)));
-      reply(res, 200, result);
-      return;
+      return clientOperation(body.client, () => hub.runClient(body.client, body.action,
+        client => antigravity.launchSaved(runtime, client, body.target), target => verifyDesktop(runtime, target)));
     }
-    if (req.method === 'POST' && path === '/admin/api/clients/connect/preview') {
-      const { summary } = await connectionPlan(runtime, await requestJson(req));
-      reply(res, 200, summary);
-      return;
+    if (id === 'clients.preview') return (await connectionPlan(runtime, body)).summary;
+    if (id === 'clients.connect') return connect(runtime, body);
+    if (id === 'clients.remove') {
+      if (body.confirm !== true) throwAdmin('CONFIGURATION_CONFIRMATION_REQUIRED', 409);
+      return { members: await clientOperation(body.client, () => hub.membership(body.client, false)) };
     }
-    if (req.method === 'POST' && path === '/admin/api/clients/connect') {
-      const result = await connect(runtime, await requestJson(req));
-      reply(res, result.job ? 202 : 200, result);
-      return;
-    }
-    const removeMember = /^\/admin\/api\/clients\/members\/([\w-]+)$/.exec(path);
-    if (req.method === 'DELETE' && removeMember) {
-      if (requestUrl.searchParams.get('confirm') !== 'true') throwAdmin('CONFIGURATION_CONFIRMATION_REQUIRED', 409);
-      reply(res, 200, { members: await clientOperation(removeMember[1], () => hub.membership(removeMember[1], false)) });
-      return;
-    }
-    if (req.method === 'POST' && path === '/admin/api/clients/install/preview') {
-      reply(res, 200, await hub.plan((await requestJson(req)).client));
-      return;
-    }
-    if (req.method === 'POST' && path === '/admin/api/clients/install') {
-      reply(res, 202, await hub.start(await requestJson(req)));
-      return;
-    }
-    const job = /^\/admin\/api\/clients\/jobs\/([\da-f-]+)(\/cancel)?$/.exec(path);
-    if (job && req.method === (job[2] ? 'POST' : 'GET')) {
-      reply(res, 200, hub.job(job[1], Boolean(job[2])));
-      return;
-    }
-    if (req.method === 'POST' && path === '/admin/api/clients/restart') {
-      const body = await requestJson(req);
+    if (id === 'clients.install.preview') return hub.plan(body.client);
+    if (id === 'clients.install') return hub.start(body);
+    if (id === 'jobs.show' || id === 'jobs.cancel') return hub.job(body.jobId, id === 'jobs.cancel');
+    if (id === 'clients.restart') {
       if (body.confirm !== true) throwAdmin('CLIENT_RESTART_CONFIRMATION_REQUIRED', 409);
       if (!['codex', 'claude'].includes(body.client)) throwAdmin('INVALID_CLIENT');
-      const result = await clientOperation(body.client, async () => {
+      return clientOperation(body.client, async () => {
         await verifyDesktop(runtime, body.client);
         const item = await hub.inspect(body.client);
         if (!item.added) throwAdmin('CLIENT_CONFIGURATION_NOT_FOUND', 409);
@@ -2072,22 +1942,18 @@ export function createAdminConsole({
         await hub.membership(body.client, true, execution);
         return execution;
       });
-      reply(res, 200, result);
-      return;
     }
-    if (req.method === 'GET' && path === '/admin/api/clients/backups') {
-      const client = configClientId(requestUrl.searchParams.get('client'));
+    if (id === 'clients.backups') {
+      const client = configClientId(body.client);
       const listed = await listClientBackups({ client, home, platform, env, directory });
-      reply(res, 200, {
+      return {
         client: listed.client,
         targetPath: displayPath(listed.targetRawPath, home),
         currentHash: listed.currentHash,
         backups: listed.backups,
-      });
-      return;
+      };
     }
-    if (req.method === 'POST' && path === '/admin/api/clients/restore/preview') {
-      const body = await requestJson(req);
+    if (id === 'clients.restore.preview') {
       const preview = await previewClientRestore({
         client: configClientId(body.client),
         backupId: body.backupId,
@@ -2096,7 +1962,7 @@ export function createAdminConsole({
         platform,
         env,
       });
-      reply(res, 200, {
+      return {
         outcome: 'preview',
         client: preview.client,
         backupId: preview.backupId,
@@ -2105,11 +1971,9 @@ export function createAdminConsole({
         backupHash: preview.backupHash,
         diffPreview: preview.diffPreview,
         note: preview.note,
-      });
-      return;
+      };
     }
-    if (req.method === 'POST' && path === '/admin/api/clients/restore') {
-      const body = await requestJson(req);
+    if (id === 'clients.restore') {
       if (body.confirm !== true) throwAdmin('RESTORE_CONFIRMATION_REQUIRED', 409);
       const restored = await clientOperation(body.client, async () => {
         await observeBeforeWrite(runtime, body.client);
@@ -2124,19 +1988,24 @@ export function createAdminConsole({
           env,
         });
       });
-      reply(res, 200, {
+      return {
         outcome: 'success',
         client: restored.client,
         backupId: restored.backupId,
         restoredPath: displayPath(restored.restoredPath, home),
         safetyBackupCreated: restored.safetyBackupCreated,
-      });
-      return;
+      };
     }
     throwAdmin('ADMIN_ROUTE_NOT_FOUND', 404);
   };
 
   return {
+    invoke(id, input, runtime) {
+      const operation = controlOperation(id, input);
+      const args = operation.method === 'GET' ? Object.fromEntries(new URLSearchParams(
+        Object.entries(input).filter(([, value]) => value != null))) : input;
+      return execute(operation, args, runtime);
+    },
     close: () => Promise.all([antigravity.close(), hub.close()]),
     async beforeCodexSync(url) {
       await initializeHub({ url });
@@ -2180,7 +2049,15 @@ export function createAdminConsole({
         if (req.method === 'POST' && !req.headers['content-type']?.startsWith('application/json')) {
           throwAdmin('ADMIN_JSON_CONTENT_TYPE_REQUIRED', 415);
         }
-        await api(req, res, requestUrl, runtime);
+        if (req.headers['sec-fetch-site'] === 'cross-site') throwAdmin('INVALID_ADMIN_ORIGIN', 403);
+        const { operation, params } = portalOperation(req.method, requestUrl.pathname);
+        const input = req.method === 'POST' && operation.id !== 'jobs.cancel'
+          ? await requestJson(req) : Object.fromEntries(requestUrl.searchParams);
+        if (operation.id === 'clients.remove') input.confirm = requestUrl.searchParams.get('confirm') === 'true';
+        const value = await execute(operation, { ...input, ...params }, runtime);
+        const accepted = ['accounts.login', 'legacy.github.login', 'clients.install'].includes(operation.id)
+          || (operation.id === 'clients.connect' && value.job);
+        reply(res, accepted ? 202 : 200, value);
       } catch (error) {
         if (res.headersSent) {
           res.destroy();

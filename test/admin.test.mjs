@@ -200,6 +200,32 @@ test('admin console is same-origin, cookie-gated and never exposes the gateway k
   assert.equal(hostileHost, 403);
 });
 
+test('named management operations share Portal rules, request provenance and target checks', async t => {
+  const { gateway, admin, records, calls } = await fixture(t);
+  const { operations, portalOperation } = await import('../packages/contracts/operations.mjs');
+  for (const op of operations) {
+    const path = op.path.replace(':client', 'codex-cli').replace(':jobId', 'd1f2a3b4-5678-90ab-cdef-1234567890ab');
+    assert.equal(portalOperation(op.method, path).operation.id, op.id);
+  }
+  await assert.rejects(gateway.invoke('legacy.configure'), { code: 'UNKNOWN_OPERATION' });
+  await assert.rejects(gateway.invoke('/admin/api/state'), { code: 'UNKNOWN_OPERATION' });
+  await assert.rejects(gateway.invoke('clients.install', { url: 'https://example.invalid' }), { code: 'INVALID_OPERATION_INPUT' });
+  await assert.rejects(gateway.invoke('jobs.cancel'), { code: 'INVALID_OPERATION_INPUT' });
+  const catalog = await gateway.invoke('models.list', { provider: 'github', account: 'octocat' });
+  const fromPortal = await (await admin('/admin/api/models?provider=github&account=octocat')).json();
+  assert.deepEqual(catalog.data.map(m => m.id), fromPortal.data.map(m => m.id));
+  const input = { provider: 'github', providerAccount: 'octocat', model: 'gpt-admin-test', wire: 'responses' };
+  await assert.rejects(gateway.invoke('models.test', input), { code: 'SMOKE_CONFIRMATION_REQUIRED' });
+  await assert.rejects(gateway.invoke('models.test', { ...input, confirm: 'true' }), { code: 'INVALID_OPERATION_INPUT' });
+  await assert.rejects(gateway.invoke('models.list', { provider: 'm365' }), { code: 'M365_PROVIDER_DISABLED' });
+  assert.equal(calls.length, 0);
+  const result = await gateway.invoke('models.test', { ...input, confirm: true });
+  assert.equal(calls.length, 1);
+  assert(records.some(record => record.id === result.requestId && record.requestSource === 'admin'));
+  const log = await (await admin(`/admin/api/logs?requestId=${result.requestId}`)).json();
+  assert.equal(log.matched.id, result.requestId);
+});
+
 test('admin model discovery, smoke test, metrics and logs use the existing gateway path', async t => {
   const f = await fixture(t);
   const catalog = await (await f.admin('/admin/api/models?provider=github')).json();

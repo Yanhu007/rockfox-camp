@@ -35,6 +35,8 @@ flowchart LR
 
 `serve` 通过 [startCampServer](../packages/server/runtime.mjs) 初始化私有状态、审计、供应商、网关和目录同步。其他入口复用该生命周期，不另建刷新循环。嵌入式测试同时注入临时 `home`、`directory`、`env`、模拟供应商与通知；仅测试 HTTP 协议时仍可直接使用 `startGateway`。
 
+新管理操作在[操作契约](../packages/contracts/operations.mjs)登记方法、路径、风险和允许输入。Portal 先做 HTTP 会话与来源校验，再和进程内 `gateway.invoke` 共用 `admin.mjs` 的 `execute`。旧兼容路径不导出到本机控制通道；不从外部输入拼接管理 URL、脚本或命令。
+
 | 入口 | 模型 ID | 账户选择 |
 |---|---|---|
 | `/v1` | `github-personal/alice/model-a` | 统一目录中的完整 ID 固定供应商和账户 |

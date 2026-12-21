@@ -808,6 +808,12 @@ export async function startGateway({
   }
   return {
     url,
+    async invoke(id, input = {}) {
+      if (closing) throw new ProxyError('GATEWAY_ADMISSION_STOPPED', 503);
+      const operation = admin.invoke(id, input, { authority, active, closing, url });
+      pending.add(operation);
+      try { return await operation; } finally { pending.delete(operation); }
+    },
     beforeCodexSync: () => admin.beforeCodexSync(url),
     async close() {
       if (closePromise) return closePromise;
