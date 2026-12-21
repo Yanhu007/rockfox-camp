@@ -44,7 +44,7 @@
 - [x] **M2.5** [客户端与任务命令](../apps/cli/clients.mjs)覆盖目录、成员、检测、运行、计划、进度、取消、恢复和通用接入。`test/camp-cli.test.mjs`、`test/camp-server.test.mjs` 验证共享 Codex 配置、单次会话、任务进度与 VS Code 过期计划拒绝，旧 HTTP 路由和双引擎通过隔离回归。原生会话实机结果另列。
 - [x] **M2.6** [用量命令](../apps/cli/usage.mjs)区分本机用量、趋势、额度和账单。CLI 隔离测试验证未知值、授权账户与组织账单分离、历史策略和清空确认。
 - [x] **M2.7** [诊断命令](../apps/cli/diagnostics.mjs)复用 Portal 过滤规则；CLI 进程测试覆盖轮转、记录缺失、按 ID 查询和摘要脱敏，管理接口只返回允许的诊断字段。
-- [ ] **M2.8** 独立 `rockfox-camp-cli` 包，根包保持私有；隔离全局安装、两个 bin、Portal 资源和卸载演练。
+- [x] **M2.8** `npm run pack:cli` 生成独立 `rockfox-camp-cli` 包，私有根包不变。Windows 已用 `npm run verify:cli` 在隔离全局前缀验证两个 bin、共享 Server、Portal、六客户端目录和卸载后保留状态。尚未向 npm 发布。
 - [ ] **M2.9** 七页操作覆盖门禁：每项业务动作有命令、风险、适用平台和等价结果测试；纯 UI 行为登记等价输出或豁免。
 
 ## M3 · Rockfox Camp App
