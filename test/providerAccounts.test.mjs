@@ -445,6 +445,8 @@ test('unified catalog and inference route canonical provider/account/model IDs w
     audit,
     port: 0,
     directory: path,
+    home: join(path, 'home'),
+    env: {},
   });
   t.after(() => gateway.close());
   const request = (route, body) => fetch(`${gateway.url}${route}`, {
@@ -497,9 +499,11 @@ test('unified catalog and inference route canonical provider/account/model IDs w
   assert.equal(unknownAccount.status, 404);
   assert.equal(calls.length, callCount);
   assert.equal((await request('/health')).status, 200);
-  await new Promise(resolve => setTimeout(resolve, 10));
-  const log = await readFile(join(path, 'gateway.log'), 'utf8');
-  assert(log.includes('"providerAccount":"shared"'));
+  await gateway.close();
+  const records = (await readFile(join(path, 'gateway.log'), 'utf8')).trim().split('\n').map(JSON.parse);
+  const terminal = records.find(record => record.id === scoped.headers.get('x-request-id'));
+  assert.equal(terminal.provider, 'msft-ghe');
+  assert.equal(terminal.providerAccount, 'shared');
 });
 
 test('provider manager caches per-account model catalogs locally and refreshes on demand', async t => {
