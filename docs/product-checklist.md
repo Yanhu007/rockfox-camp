@@ -101,4 +101,20 @@
 - [x] **M4.5b.1** [Windows 运行前检查](../test/auth-state-clients.test.mjs)在 x64 上验证常驻 PowerShell 管道的 Unicode 回传、进程复用、失败后环境清理及私有文件 ACL。两个 Windows 架构都在构建前执行，不将 x64 结果视为 ARM64 已通过。
 - [x] **M4.5b.2a** [Windows ARM64 对照](https://github.com/Yanhu007/rockfox-camp/actions/runs/50876809137/job/157037964966)确认独立 STA 命令和私有 ACL 通过，但原 `7b154cd` 归档无法自行建立服务。固定首个通过该前置检查的 `bfd8e2c` 为共同基线。[另一次冷启动](https://github.com/Yanhu007/rockfox-camp/actions/runs/50878386359/job/157043494512)超出旧的共用时限，改为单独核算默认冷启动和执行时间，显式命令时限仍覆盖两段。
 - [x] **M4.5b.2** [Windows ARM64 实装记录](https://github.com/Yanhu007/rockfox-camp/actions/runs/50881970612/job/157055887725)：在 Windows 11 ARM64 从 `bfd8e2c` 切换至 `30bdef5`。原生 Worker、私有 ACL、双顺序 NSIS 安装、App 升级共享 Server、旧 CLI 回退及移除两个来源后查询均成功。该作业未签名，不代表早期 `7b154cd` 可在 ARM64 启动或当前整个矩阵已通过。
+- [x] **M4.5c** [同一修订的四目标实装演练](#四目标实装演练)九项均通过。Windows 和 macOS 的 x64/ARM64 使用同一个 CLI 候选，完成安装、混装、共享服务升级与回退、卸载及保留查询。未执行签名 App 的覆盖安装。
 - [ ] **M4.5** 全新安装、双端混装、升级、兼容回退、卸载和用户数据保留演练。稳定发布须另行审批，本清单不授权直接发布。
+
+### 四目标实装演练
+
+[提交 `46d5beb` 的独立矩阵](https://github.com/Yanhu007/rockfox-camp/actions/runs/50883800404)使用 `bfd8e2c` 作为历史 CLI。四个原生作业均在对应架构的托管机安装未签名候选，并通过两种安装顺序、旧 CLI 启动、App 切换共享服务、CLI 回退、来源移除后的实例与目录查询。网关作业覆盖 Node 22.12/24，Windows 和 macOS Node 24 另验证双 CLI 归档、失败恢复及私有数据保留。上游和客户端安装使用替身。
+
+下表是同一批作业构建安装器前的[调试驱动取样](ci-and-release.md#原生窗口响应取样)，每项各 20 个热态样本，单位为毫秒。
+
+| 原生作业 | 仅菜单派发 P95 | 菜单到页面可交互 P95 | 隐藏窗口还原 P95 |
+|---|---:|---:|---:|
+| [Windows x64](https://github.com/Yanhu007/rockfox-camp/actions/runs/50883800404/job/157062576419) | 1.1 | 34.7 | 71.8 |
+| [Windows ARM64](https://github.com/Yanhu007/rockfox-camp/actions/runs/50883800404/job/157062576254) | 0.7 | 33.1 | 24.5 |
+| [macOS Intel](https://github.com/Yanhu007/rockfox-camp/actions/runs/50883800404/job/157062576226) | 2.8 | **130.9** | 154.6 |
+| [macOS Apple Silicon](https://github.com/Yanhu007/rockfox-camp/actions/runs/50883800404/job/157062576299) | 1.0 | 68.5 | 132.9 |
+
+四个窗口还原值均低于 500 ms。macOS Intel 的完整菜单反馈超过 100 ms 建议值，不能以 2.8 ms 的派发时间判定达标。仍需在参考设备上复核，M3.4 保持未完成。此表不证明后续提交、原生输入法、系统通知、实际授权、签名或公证已通过。
