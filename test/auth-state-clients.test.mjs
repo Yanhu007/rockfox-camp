@@ -82,7 +82,7 @@ test('Windows PowerShell worker reuses a private process and clears request vari
       assert.equal(first.text, vars.CAMP_TEST_TEXT);
       await assert.rejects(runPowerShell(`throw 'fixture-failure'`, { vars }), /fixture-failure/);
       assert.equal(await runPowerShell(`if ($env:CAMP_TEST_TEXT) { throw 'retained' }; $PID`), String(first.pid));
-      const messages = ['short', 'x'.repeat(8192), 'last'];
+      const messages = ['short', 'a:b\r\n"quoted" \u8def\u5f84', 'x'.repeat(8192), 'last'];
       assert.deepEqual(await Promise.all(messages.map(text => runPowerShell(
         '[Console]::Out.WriteLine("unrelated output"); $env:CAMP_TEST_TEXT', { vars: { CAMP_TEST_TEXT: text } },
       ))), messages);

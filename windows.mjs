@@ -5,7 +5,6 @@ import { win32 } from 'node:path';
 const WORKER_MAX_AGE_MS = 24 * 60 * 60_000;
 const WORKER_MAX_CALLS = 500;
 const WORKER_READY = '__ROCKFOX_READY__';
-const WORKER_READ = '__ROCKFOX_READ__';
 const WORKER_LOOP = `
 $ErrorActionPreference = 'Stop'
 $utf8 = [Text.UTF8Encoding]::new($false)
@@ -15,25 +14,27 @@ $writer.AutoFlush = $true
 $writer.WriteLine('${WORKER_READY}')
 while ($null -ne ($line = $reader.ReadLine())) {
   if (!$line) { continue }
-  $writer.WriteLine('${WORKER_READ}')
-  $req = ConvertFrom-Json -InputObject $line
-  $id = $req.id
+  $fields = $line.Split(':')
+  $id = $fields[0]
+  $writer.WriteLine("__ROCKFOX_RES_$($id)__ read")
   $saved = @{}
   try {
-    if ($req.vars) {
-      foreach ($prop in $req.vars.PSObject.Properties) {
-        $saved[$prop.Name] = [Environment]::GetEnvironmentVariable($prop.Name, 'Process')
-        [Environment]::SetEnvironmentVariable($prop.Name, [string]$prop.Value, 'Process')
-      }
+    if ($fields.Length -lt 2 -or $fields.Length % 2) { throw 'INVALID_WORKER_FRAME' }
+    for ($i = 2; $i -lt $fields.Length; $i += 2) {
+      $name = $utf8.GetString([Convert]::FromBase64String($fields[$i]))
+      $value = $utf8.GetString([Convert]::FromBase64String($fields[$i + 1]))
+      $saved[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+      [Environment]::SetEnvironmentVariable($name, $value, 'Process')
     }
-    $code = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($req.b64))
+    $code = $utf8.GetString([Convert]::FromBase64String($fields[1]))
     $sb = [scriptblock]::Create($code)
+    $writer.WriteLine("__ROCKFOX_RES_$($id)__ running")
     $out = (& $sb | Out-String).Trim()
-    $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($out))
+    $b64 = [Convert]::ToBase64String($utf8.GetBytes($out))
     $response = "__ROCKFOX_RES_$($id)__ ok $b64"
   } catch {
     $msg = ($_.Exception.Message | Out-String).Trim()
-    $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($msg))
+    $b64 = [Convert]::ToBase64String($utf8.GetBytes($msg))
     $response = "__ROCKFOX_RES_$($id)__ err $b64"
   } finally {
     foreach ($k in $saved.Keys) {
@@ -102,13 +103,13 @@ function ensureWorker() {
         continue;
       }
       if (!instance.pending) continue;
-      if (line === WORKER_READ) {
-        instance.pending.received = true;
-        continue;
-      }
       const prefix = `__ROCKFOX_RES_${instance.pending.id}__ `;
       if (!line.startsWith(prefix)) continue;
       const rest = line.slice(prefix.length);
+      if (rest === 'read' || rest === 'running') {
+        instance.pending.phase = rest === 'read' ? 'worker decoding' : 'command';
+        continue;
+      }
       const sp = rest.indexOf(' ');
       const status = sp >= 0 ? rest.slice(0, sp) : rest;
       const payload = sp >= 0 ? Buffer.from(rest.slice(sp + 1), 'base64').toString('utf8') : '';
@@ -143,7 +144,7 @@ function runOnWorker(script, vars, timeout) {
     const id = randomUUID().replaceAll('-', '');
     const timer = setTimeout(() => {
       if (inst.pending?.id === id) {
-        const phase = !inst.ready ? 'worker startup' : inst.pending.received ? 'command' : 'worker input';
+        const phase = inst.ready ? inst.pending.phase : 'worker startup';
         inst.pending = null;
         destroyWorker(inst);
         reject(new Error(`PowerShell ${phase} timed out after ${timeout}ms`));
@@ -151,14 +152,15 @@ function runOnWorker(script, vars, timeout) {
     }, timeout);
     timer.unref?.();
     inst.calls++;
-    const payload = JSON.stringify({
-      id,
-      b64: Buffer.from(script, 'utf8').toString('base64'),
-      ...(vars ? { vars } : {}),
-    });
+    // Base64 fields keep values out of script text and require no PowerShell cmdlet to decode the pipe.
+    const encode = value => Buffer.from(value, 'utf8').toString('base64');
+    const fields = [id, encode(script)];
+    for (const [key, value] of Object.entries(vars ?? {})) {
+      if (value !== undefined) fields.push(encode(key), encode(String(value ?? '')));
+    }
     // Do not send the first request until the worker owns both redirected streams.
-    const send = () => inst.child.stdin.write(`${payload}\r\n`);
-    inst.pending = { id, resolve, reject, timer, send, received: false };
+    const send = () => inst.child.stdin.write(`${fields.join(':')}\r\n`);
+    inst.pending = { id, resolve, reject, timer, send, phase: 'worker input' };
     if (inst.ready) send();
   })).finally(() => {
     if (worker && !worker.pending) {
