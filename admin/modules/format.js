@@ -9,6 +9,7 @@ export const VIEW_META = {
 };
 
 export const ERROR_LABELS = {
+  CLIENT_PLAN_EXPIRED: '接入计划已失效。请重新预览，确认当前配置后再继续。',
   INVALID_GITHUB_ACCOUNT: 'GitHub 账户无效，请重新选择账户并配置客户端。',
   ADMIN_SESSION_REQUIRED: '管理会话已过期，请刷新页面。',
   INVALID_ADMIN_ORIGIN: '仅允许来自本机控制台的请求。',

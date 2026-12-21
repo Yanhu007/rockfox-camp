@@ -11,7 +11,9 @@ import { callCamp, CONTROL_FILE } from '../packages/control-client/index.mjs';
 import { runPowerShell } from '../windows.mjs';
 import { createServer } from 'node:net';
 import { once } from 'node:events';
+import { setTimeout as delay } from 'node:timers/promises';
 import { restartService, serviceStatus, startService, stopService } from '../packages/bootstrap/service.mjs';
+import { createConnectionPlans } from '../packages/core/connection-plans.mjs';
 
 async function fixture(t) {
   const home = await mkdtemp(join(tmpdir(), 'camp-runtime-'));
@@ -152,4 +154,57 @@ test('an unknown listener receives no credentials and is not replaced or adopted
     launchServer: () => assert.fail('must not launch a competing service') }), { code: 'SERVER_PORT_IN_USE' });
   assert.equal(bytes, 0);
   assert(server.listening);
+});
+
+test('connection plans are short lived, single-use and cannot be redirected', () => {
+  let now = 0;
+  const store = createConnectionPlans(() => now);
+  const plan = store.remember({ client: 'codex-cli', account: 'fixture', launch: false, revision: 'r1' });
+  const input = { client: plan.client, planId: plan.planId, confirm: true };
+  assert.throws(() => store.consume({ ...input, account: 'other' }), { code: 'CONFIG_TARGET_CHANGED_SINCE_PREVIEW' });
+  now = plan.expiresAt;
+  assert.throws(() => store.consume(input), { code: 'CLIENT_PLAN_EXPIRED' });
+});
+
+test('Portal follows a control job; another Codex entry cannot write its shared file or replay the plan', async t => {
+  const f = await fixture(t);
+  let downloads = 0;
+  let installed = false;
+  const gate = Promise.withResolvers();
+  const server = await startCampServer({ ...f, clientHubOptions: {
+    arch: 'arm64',
+    detect: async ({ id }) => ({ status: id === 'codex' || installed ? 'installed' : 'missing', running: false }),
+    resolve: async () => ({ version: '1.2.3', revision: 'release' }),
+    install: async ({ phase, progress }) => {
+      downloads++;
+      await phase('downloading');
+      progress({ bytes: 1, totalBytes: 2 });
+      await gate.promise;
+      installed = true;
+    },
+  } });
+  t.after(async () => { gate.resolve(); await server.close(); });
+  const call = (op, args) => callCamp(op, args, { directory: f.directory });
+  const cookie = (await fetch(`${server.url}/admin`)).headers.get('set-cookie').split(';')[0];
+  const target = { client: 'codex-cli', provider: 'github', account: 'fixture', launch: false };
+  const plan = await call('clients.preview', target);
+  const submit = { client: target.client, confirm: true, planId: plan.planId };
+  const { job } = await call('clients.connect', submit);
+  const read = async () => (await fetch(`${server.url}/admin/api/clients/jobs/${job.id}`, { headers: { cookie } })).json();
+  await assert.rejects(call('clients.connect', submit), { code: 'CLIENT_PLAN_EXPIRED' });
+  await assert.rejects(call('clients.remove', { client: 'codex', confirm: true }), { code: 'CLIENT_INSTALL_BUSY' });
+  const { instanceId } = await call('server.info');
+  await assert.rejects(call('server.stop', { instanceId, confirm: true }), { code: 'SERVER_BUSY' });
+  for (const deadline = Date.now() + 10_000; (await read()).phase === 'pending' && Date.now() < deadline;) await delay(50);
+  assert.equal((await read()).progress.percent, 50);
+  gate.resolve();
+  let latest;
+  for (const deadline = Date.now() + 15_000; Date.now() < deadline;) {
+    latest = await read();
+    if (['completed', 'failed'].includes(latest.phase)) break;
+    await delay(50);
+  }
+  assert.equal(latest.outcome, 'saved', latest.code);
+  assert.deepEqual((await call('jobs.list')).data, [latest]);
+  assert.equal(downloads, 1);
 });

@@ -29,6 +29,7 @@ import { clientKey } from './clientIdentity.mjs';
 import { createAccountUsage } from './accountUsage.mjs';
 import { ProxyError } from './state.mjs';
 import { controlOperation, portalOperation } from './packages/contracts/operations.mjs';
+import { createConnectionPlans } from './packages/core/connection-plans.mjs';
 import { WINDOWS_LOGIN_TASK, windowsLoginTask } from './windows.mjs';
 import { summarizeInferenceUsage } from './usage.mjs';
 import {
@@ -1281,11 +1282,26 @@ export function createAdminConsole({
   const inspectLocalClients = runtime => inspectClients({
     directory, home, platform, env, url: runtime.url, m365Supported: supported('m365'), key,
   });
-  const connecting = new Set();
-  async function clientOperation(client, operation) {
-    if (connecting.has(client)) throwAdmin('CLIENT_BUSY', 409);
-    connecting.add(client);
-    try { return await operation(); } finally { connecting.delete(client); }
+  const configClientId = id => (id === 'codex-cli' ? 'codex' : id);
+  const plans = createConnectionPlans();
+  const connecting = new Map();
+  async function clientOperation(client, operation, wait = false) {
+    const resource = configClientId(client);
+    if (wait) {
+      while (connecting.has(resource)) await connecting.get(resource);
+    } else {
+      const job = hub.currentJob();
+      if (job && configClientId(job.client) === resource && !['completed', 'failed', 'cancelled'].includes(job.phase)) {
+        throwAdmin('CLIENT_INSTALL_BUSY', 409);
+      }
+      if (connecting.has(resource)) throwAdmin('CLIENT_BUSY', 409);
+    }
+    const { promise, resolve } = Promise.withResolvers();
+    connecting.set(resource, promise);
+    try { return await operation(); } finally {
+      connecting.delete(resource);
+      resolve();
+    }
   }
   const initializeHub = (runtime, inspected, sessions) => hub.initialize(async () => {
     const legacy = inspected || await inspectLocalClients(runtime);
@@ -1457,7 +1473,8 @@ export function createAdminConsole({
         return configured.lifecycle;
       };
       if (summary.release) {
-        const job = await hub.start({ client, revision: summary.release.revision, confirm: true }, apply);
+        const job = await hub.start({ client, revision: summary.release.revision, confirm: true },
+          () => clientOperation(client, apply, true));
         return { job };
       }
       const result = await apply();
@@ -1478,8 +1495,6 @@ export function createAdminConsole({
       return catalogs.get(id);
     };
   }
-
-  const configClientId = id => (id === 'codex-cli' ? 'codex' : id);
 
   async function desktopAvailability(inspection, id, models) {
     const keyId = configClientId(id);
@@ -1847,10 +1862,6 @@ export function createAdminConsole({
     if (id === 'legacy.configure') {
       await initializeHub(runtime);
       return clientOperation(body.client, async () => {
-        const job = hub.currentJob();
-        if (job?.client === body.client && !['completed', 'failed', 'cancelled'].includes(job.phase)) {
-          throwAdmin('CLIENT_INSTALL_BUSY', 409);
-        }
         const configured = await configureClient(runtime, body);
         await hub.membership(configured.client, true, configured.lifecycle);
         return configured;
@@ -1859,10 +1870,13 @@ export function createAdminConsole({
     if (id === 'legacy.antigravity.preview') return antigravity.preview(runtime, body);
     if (id === 'legacy.antigravity.configure') {
       await initializeHub(runtime);
-      if (body.client === 'app' && body.confirm === true) await observeBeforeWrite(runtime, 'antigravity-app');
-      const result = await antigravity.configure(runtime, body);
-      await hub.membership(`antigravity-${body.client}`, true, result);
-      return result;
+      const client = `antigravity-${body.client}`;
+      return clientOperation(client, async () => {
+        if (body.client === 'app' && body.confirm === true) await observeBeforeWrite(runtime, client);
+        const result = await antigravity.configure(runtime, body);
+        await hub.membership(client, true, result);
+        return result;
+      });
     }
     if (id === 'clients.vscode.models') {
       const provider = body.provider;
@@ -1888,9 +1902,9 @@ export function createAdminConsole({
       else if (account) validateProviderAccount(provider, account);
       const catalog = await queryModels(runtime, provider, account);
       assertCompleteCatalog(catalog);
-      const written = await configureVSCode({
+      const written = await clientOperation('vscode', () => configureVSCode({
         home, platform, env, url: runtime.url, provider, providerAccount: account, catalog: catalog.data,
-      });
+      }));
       await verifyDesktop(runtime, 'vscode', { provider, account });
       await initializeHub(runtime);
       const members = await hub.membership('vscode', true);
@@ -1919,14 +1933,15 @@ export function createAdminConsole({
       return clientOperation(body.client, () => hub.runClient(body.client, body.action,
         client => antigravity.launchSaved(runtime, client, body.target), target => verifyDesktop(runtime, target)));
     }
-    if (id === 'clients.preview') return (await connectionPlan(runtime, body)).summary;
-    if (id === 'clients.connect') return connect(runtime, body);
+    if (id === 'clients.preview') return plans.remember((await connectionPlan(runtime, body)).summary);
+    if (id === 'clients.connect') return connect(runtime, Object.hasOwn(body, 'planId') ? plans.consume(body) : body);
     if (id === 'clients.remove') {
       if (body.confirm !== true) throwAdmin('CONFIGURATION_CONFIRMATION_REQUIRED', 409);
       return { members: await clientOperation(body.client, () => hub.membership(body.client, false)) };
     }
     if (id === 'clients.install.preview') return hub.plan(body.client);
     if (id === 'clients.install') return hub.start(body);
+    if (id === 'jobs.list') return { data: [hub.currentJob()].filter(Boolean) };
     if (id === 'jobs.show' || id === 'jobs.cancel') return hub.job(body.jobId, id === 'jobs.cancel');
     if (id === 'clients.restart') {
       if (body.confirm !== true) throwAdmin('CLIENT_RESTART_CONFIRMATION_REQUIRED', 409);
@@ -1975,10 +1990,11 @@ export function createAdminConsole({
     }
     if (id === 'clients.restore') {
       if (body.confirm !== true) throwAdmin('RESTORE_CONFIRMATION_REQUIRED', 409);
-      const restored = await clientOperation(body.client, async () => {
-        await observeBeforeWrite(runtime, body.client);
+      const client = configClientId(body.client);
+      const restored = await clientOperation(client, async () => {
+        await observeBeforeWrite(runtime, client);
         return restoreClientBackup({
-          client: body.client,
+          client,
           backupId: body.backupId,
           directory,
           expectedCurrentHash: body.expectedCurrentHash,
@@ -2000,6 +2016,7 @@ export function createAdminConsole({
   };
 
   return {
+    withSyncLock: (client, sync) => clientOperation(client, sync, true),
     activity() {
       const job = hub.currentJob();
       const installing = Boolean(job && !['completed', 'cancelled', 'failed'].includes(job.phase));

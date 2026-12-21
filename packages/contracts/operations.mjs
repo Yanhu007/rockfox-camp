@@ -28,7 +28,7 @@ const routes = [
   ['clients.insights', 'GET', 'clients/insights', 'read'],
   ['clients.inspect', 'POST', 'clients/inspect', 'read', 'client'],
   ['clients.preview', 'POST', 'clients/connect/preview', 'preview', 'client provider account model launch'],
-  ['clients.connect', 'POST', 'clients/connect', 'write', 'client provider account model launch revision restart replace confirm'],
+  ['clients.connect', 'POST', 'clients/connect', 'write', 'client planId restart replace confirm'],
   ['clients.run', 'POST', 'clients/run', 'launch', 'client action target confirm'],
   ['clients.restart', 'POST', 'clients/restart', 'restart', 'client revision confirm'],
   ['clients.remove', 'DELETE', 'clients/members/:client', 'remove', 'client confirm'],
@@ -40,6 +40,7 @@ const routes = [
   ['clients.backups', 'GET', 'clients/backups', 'read', 'client'],
   ['clients.restore.preview', 'POST', 'clients/restore/preview', 'preview', 'client backupId'],
   ['clients.restore', 'POST', 'clients/restore', 'write', 'client backupId expectedCurrentHash expectedBackupHash confirm'],
+  ['jobs.list', 'GET', 'clients/jobs', 'read'],
   ['jobs.show', 'GET', 'clients/jobs/:jobId', 'read', 'jobId'],
   ['jobs.cancel', 'POST', 'clients/jobs/:jobId/cancel', 'cancel', 'jobId'],
   // Compatibility endpoints use the same dispatch, but are not exported over the local control channel.
@@ -80,7 +81,7 @@ export function controlOperation(id, input) {
   if (!operation) throw new ProxyError('UNKNOWN_OPERATION', 404);
   if (!input || typeof input !== 'object' || Array.isArray(input)
     || Object.keys(input).some(key => !operation.fields.includes(key))
-    || (id.startsWith('jobs.') && !/^[\da-f-]{36}$/.test(input.jobId))) {
+    || (operation.fields.includes('jobId') && !/^[\da-f-]{36}$/.test(input.jobId))) {
     throw new ProxyError('INVALID_OPERATION_INPUT', 400);
   }
   for (const [key, value] of Object.entries(input)) {

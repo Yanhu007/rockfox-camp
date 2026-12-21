@@ -32,7 +32,7 @@
 - [x] **M1.2** [操作契约](../packages/contracts/operations.mjs)登记管理动作、输入和风险。Portal 和 `gateway.invoke` 共用执行与平台校验；[管理测试](../test/admin.test.mjs)覆盖旧路由隔离、未登记调用、同一目录、测试确认及诊断归属。传输层见 M1.3。
 - [x] **M1.3** [控制通道](../packages/server/control.mjs)按实际状态目录互斥，限定私有凭据及每次启动的 TLS 身份。[隔离测试](../test/camp-server.test.mjs)覆盖并发、权限、过期描述文件、旧实例身份、版本冲突和启动失败释放；Windows 实测命名管道与 ACL，双平台实机验收另列。
 - [x] **M1.4** [服务生命周期](../packages/bootstrap/service.mjs)提供轻量状态、启动复用、绑定实例的停止与同端口重启。[回归](../test/camp-server.test.mjs)覆盖离线只读、忙时拒绝、过期确认和未知监听者。旧常驻任务迁移属 M1.6。
-- [ ] **M1.5** 跨入口共享接入任务和进度；防重复提交、过期计划和共用文件并发写入；隔离测试从一个入口创建、另一个入口跟踪。
+- [x] **M1.5** 控制通道提交 Codex CLI 接入，Portal 观察 50% 进度及完成结果；[隔离回归](../test/camp-server.test.mjs)验证一次下载、计划过期与重放拒绝、共享资源锁和忙时停止保护。原生 App 演示见 M3.5。
 - [ ] **M1.6** 版本化运行目录、固定启动器、旧任务与 LaunchAgent 识别、迁移确认、安全切换和失败回退；保留端口、身份、密钥和配置。
 
 ## M2 · Rockfox Camp CLI

@@ -629,15 +629,14 @@ export function createHubUI({ store, elements, api, post, openDrawer, closeDrawe
         const job = await post(`${path}/install`, { client: id, revision: plan.release.revision, confirm: true });
         if (current(seq)) return follow(job);
       } else if (action === 'hub-connect') {
-        const { provider, account, model, revision } = plan;
-        const launch = plan.launch;
+        const { planId } = plan;
         const restart = Boolean(elements.drawerBody.querySelector('#hubRestart')?.checked);
         const replace = Boolean(elements.drawerBody.querySelector('#hubReplace')?.checked);
         elements.drawerBody.onchange = null;
         elements.drawerBody.querySelectorAll('input, select').forEach(control => { control.disabled = true; });
         button.textContent = '接入中…';
         const result = await post(`${path}/connect`, {
-          client: id, provider, account, model, revision, confirm: true, launch, restart, replace,
+          client: id, planId, confirm: true, restart, replace,
         });
         if (!current(seq)) return loadState({ silent: true });
         if (result.job) return follow(result.job);

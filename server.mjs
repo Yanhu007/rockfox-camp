@@ -823,6 +823,7 @@ export async function startGateway({
       try { return await operation; } finally { pending.delete(operation); }
     },
     beforeCodexSync: () => admin.beforeCodexSync(url),
+    withSyncLock: admin.withSyncLock,
     async close() {
       if (closePromise) return closePromise;
       closing = true;

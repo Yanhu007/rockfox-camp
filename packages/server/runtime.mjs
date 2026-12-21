@@ -15,6 +15,7 @@ function catalogSync({ gateway, key, home, platform, env, audit, notify }) {
   return createCatalogSyncCoordinator({
     runSync: changedKeys => syncClientModelCatalogs({
       url: gateway.url, home, platform, env, changedKeys, getCatalog, beforeCodexSync: gateway.beforeCodexSync,
+      withSyncLock: gateway.withSyncLock,
     }),
     onUpdated: async result => {
       await audit({

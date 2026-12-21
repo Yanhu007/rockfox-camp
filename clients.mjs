@@ -1194,10 +1194,11 @@ export async function syncClientModelCatalogs({
   changedKeys = null,
   getCatalog,
   beforeCodexSync,
+  withSyncLock = (_client, operation) => operation(),
 }) {
   const settled = await Promise.allSettled([
-    syncCodexCatalog({ url, home, changedKeys, getCatalog, beforeCodexSync }),
-    syncVSCodeCatalog({ url, home, platform, env, changedKeys, getCatalog }),
+    withSyncLock('codex', () => syncCodexCatalog({ url, home, changedKeys, getCatalog, beforeCodexSync })),
+    withSyncLock('vscode', () => syncVSCodeCatalog({ url, home, platform, env, changedKeys, getCatalog })),
     inspectClaudeSync({ url, home, platform, env }),
   ]);
   const results = settled.map((result, index) => result.status === 'fulfilled' ? result.value : {
