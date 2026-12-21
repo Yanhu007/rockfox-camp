@@ -11,6 +11,7 @@ import { ERROR_LABELS } from '../../admin/modules/format.js';
 import { overviewCommands } from './overview.mjs';
 import { accountCommands } from './accounts.mjs';
 import { modelCommands } from './models.mjs';
+import { clientCommands } from './clients.mjs';
 
 const labels = {
   SERVER_NOT_RUNNING: '本机服务未运行。请先运行 rockfox-camp start。',
@@ -76,9 +77,11 @@ export const commands = {
   ...overviewCommands,
   ...accountCommands,
   ...modelCommands,
+  ...clientCommands,
 };
 
-const booleanFlags = new Set(['json', 'no-input', 'help', 'print-url', 'confirm', 'refresh']);
+const booleanFlags = new Set(['json', 'no-input', 'help', 'print-url', 'confirm', 'refresh',
+  'plan', 'allow-replace', 'allow-restart', 'no-launch', 'wait', 'all']);
 const globalFlags = ['port', 'json', 'no-input', 'help'];
 
 export function managementHelp(group = '') {
@@ -172,6 +175,11 @@ export async function runManagement(args) {
       return callCamp(id, input, options);
     };
     const data = await spec.run({ ...context, call, interactive, ask, choose, confirm, progress: text => stderr.write(`${text}\n`) });
+    if (data?.outcome === 'launch_failed' || ['failed', 'cancelled'].includes(data?.phase)) {
+      const code = data.phase === 'cancelled' ? 'OPERATION_CANCELLED' : data.code || 'CLIENT_OPEN_FAILED';
+      throw Object.assign(new ProxyError(code, 409), { result: data,
+        next: data.outcome === 'launch_failed' ? '配置已保留，请检查运行状态后重试启动。' : undefined });
+    }
     const output = json ? JSON.stringify({ version: CONTROL_VERSION, ok: true, data }) : (spec.format ?? human)(data);
     stdout.write(`${output}\n`);
     return 0;
@@ -179,9 +187,9 @@ export async function runManagement(args) {
     const error = cause instanceof ProxyError ? cause
       : new ProxyError(cause.code?.startsWith('ERR_PARSE_ARGS') ? 'INVALID_ARGUMENT' : 'COMMAND_FAILED',
         cause.code?.startsWith('ERR_PARSE_ARGS') ? 400 : 500);
-    const { code, requestId, phase, diagnostic, next } = error;
+    const { code, requestId, phase, diagnostic, next, result } = error;
     const message = labels[code] || ERROR_LABELS[code] || code;
-    if (json) stdout.write(`${JSON.stringify({ version: CONTROL_VERSION, ok: false, error: { code, message, requestId, phase, diagnostic }, next })}\n`);
+    if (json) stdout.write(`${JSON.stringify({ version: CONTROL_VERSION, ok: false, error: { code, message, requestId, phase, diagnostic }, next, result })}\n`);
     else stderr.write(`${message}${message === code ? '' : ` (${code})`}${next ? `\n${next}` : ''}\n`);
     return exitCode(error);
   } finally { prompt?.close(); }

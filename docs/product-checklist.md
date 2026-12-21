@@ -41,7 +41,7 @@
 - [x] **M2.2** [总览与系统信息](../apps/cli/overview.mjs)：服务、健康、能力、运行限制和登录启动状态。`test/camp-cli.test.mjs` 验证样本不足不报成功，平台能力与服务状态可区分。
 - [x] **M2.3** [供应商与账户](../apps/cli/accounts.mjs)：列表、登录、更新、查询/取消、分类、默认和移除。`test/camp-cli.test.mjs` 覆盖进程输出与确认，`test/providerAccounts.test.mjs` 用模拟 Broker 验证更新时拒绝错误身份；不替代 M0.4。
 - [x] **M2.4** [模型命令](../apps/cli/models.mjs)共享完整目录查询、过滤和比较规则。CLI 进程测试和 Chromium/WebKit 回归覆盖七种协议、精确目标、显式确认及请求 ID；上游使用模拟响应。
-- [ ] **M2.5** 客户端与任务：目录、成员、检测、运行与重启、计划和应用、进度、取消、备份恢复、VS Code、通用接入及旧入口兼容。
+- [x] **M2.5** [客户端与任务命令](../apps/cli/clients.mjs)覆盖目录、成员、检测、运行、计划、进度、取消、恢复和通用接入。`test/camp-cli.test.mjs`、`test/camp-server.test.mjs` 验证共享 Codex 配置、单次会话、任务进度与 VS Code 过期计划拒绝，旧 HTTP 路由和双引擎通过隔离回归。原生会话实机结果另列。
 - [ ] **M2.6** 用量、趋势、额度和账单；历史策略和清空必须明确确认。
 - [ ] **M2.7** 诊断：筛选、精确请求、脱敏摘要，覆盖轮转和缺失。
 - [ ] **M2.8** 独立 `rockfox-camp-cli` 包，根包保持私有；隔离全局安装、两个 bin、Portal 资源和卸载演练。

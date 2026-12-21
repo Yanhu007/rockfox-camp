@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdtemp, readdir, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -148,4 +148,63 @@ test('CLI discovers and compares scoped models, and sends only explicitly approv
     assert(result.requestId);
   }
   assert.deepEqual(calls, Object.values(wires).map(([endpoint]) => endpoint));
+});
+
+test('CLI previews, applies and reuses Codex without implicit restarts or duplicate sessions', async t => {
+  const launches = [];
+  const { cli, home } = await fixture(t, {
+    providers: {
+      githubAccount: async account => account,
+      models: async () => [{ id: 'demo', supported_endpoints: ['/responses'] }],
+    },
+    clientHubOptions: {
+      arch: 'arm64', detect: async () => ({ status: 'installed', running: false }),
+      openSession: async () => launches.push('session'),
+    },
+  });
+  const target = ['--provider', 'github', '--account', 'demo'];
+  const catalog = await cli(['clients', 'catalog']);
+  assert.equal(catalog.entries.length, 6);
+  assert.equal((await cli(['clients', 'inspect', 'codex-cli'])).added, false);
+  assert.deepEqual(await cli(['clients', 'list']), []);
+  const plan = await cli(['clients', 'connect', 'codex-cli', ...target, '--plan']);
+  assert.equal(plan.action, 'session');
+  assert.deepEqual(launches, []);
+  const apply = ['clients', 'connect', 'codex-cli', '--apply', plan.planId];
+  assert.equal((await cli(apply)).outcome, 'terminal');
+  assert.equal((await cli(apply, 6)).code, 'CLIENT_PLAN_EXPIRED');
+  assert.deepEqual((await cli(['clients', 'list'])).map(c => c.id), ['codex-cli']);
+  const original = await readFile(join(home, '.codex', 'config.toml'), 'utf8');
+  await cli(['clients', 'run', 'codex-cli']);
+  assert.deepEqual(launches, ['session', 'session']);
+  assert.equal((await cli(['clients', 'repair', 'codex-cli', '--confirm', '--no-launch'])).outcome, 'saved');
+  const backups = await cli(['clients', 'backups', 'codex-cli']);
+  assert.equal(backups.client, 'codex');
+  assert.equal((await cli(['clients', 'remove', 'codex-cli'], 4)).code, 'CONFIRMATION_REQUIRED');
+  await cli(['clients', 'remove', 'codex-cli', '--confirm']);
+  assert.deepEqual(await cli(['clients', 'list']), []);
+  assert.equal(await readFile(join(home, '.codex', 'config.toml'), 'utf8'), original);
+  assert.deepEqual(launches, ['session', 'session']);
+});
+
+test('CLI refuses a stale VS Code plan and preserves the native key reference', async t => {
+  const { cli, home } = await fixture(t, {
+    providers: { githubAccount: async account => account, models: async () => [{ id: 'demo', supported_endpoints: ['/responses'] }] },
+    clientHubOptions: { detect: async () => ({ status: 'installed', running: false }) },
+  });
+  const cmd = ['clients', 'connect', 'vscode', '--provider', 'github', '--account', 'demo'];
+  assert.equal((await cli([...cmd, '--confirm'], 6)).code, 'VSCODE_GROUP_NOT_FOUND');
+  const folder = join(home, 'Library', 'Application Support', 'Code', 'User');
+  await mkdir(folder, { recursive: true });
+  const file = join(folder, 'chatLanguageModels.json');
+  const config = JSON.stringify([{ name: 'Rockfox Camp', vendor: 'customendpoint', apiKey: 'secret://fixture', models: [] }]);
+  await writeFile(file, config);
+  const plan = await cli([...cmd, '--plan']);
+  assert(!JSON.stringify(plan).includes('secret://fixture'));
+  await writeFile(file, `${config}\n`);
+  assert.equal((await cli(['clients', 'connect', 'vscode', '--apply', plan.planId], 6)).code, 'CONFIG_TARGET_CHANGED_SINCE_PREVIEW');
+  assert.equal(await readFile(file, 'utf8'), `${config}\n`);
+  const result = await cli([...cmd, '--confirm']);
+  assert.equal(result.modelCount, 1);
+  assert.equal(JSON.parse(await readFile(file, 'utf8'))[0].apiKey, 'secret://fixture');
 });

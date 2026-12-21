@@ -1333,6 +1333,40 @@ export function createAdminConsole({
     }
     return installation;
   }
+  async function vscodePlan(runtime, { provider, account = null }, force = false) {
+    if (provider === 'unified') {
+      if (account) throwAdmin('AMBIGUOUS_PROVIDER_ACCOUNT');
+    } else if (provider === 'github') validateGithubAccount(account);
+    else if (account) validateProviderAccount(provider, account);
+    const catalog = await queryModels(runtime, provider, account, force);
+    assertCompleteCatalog(catalog);
+    const target = await inspectVSCodeTargetGroup({ home, platform, env, url: runtime.url });
+    const models = vscodeSetupModels(catalog.data, runtime.url, provider, account);
+    const revision = createHash('sha256').update(JSON.stringify([
+      provider, account, models, catalog.snapshot_version, target.hash,
+    ])).digest('hex');
+    return {
+      catalog, target, summary: { client: 'vscode', provider, account, action: 'configure', launch: false,
+        modelCount: models.length, models, revision,
+        targetGroup: { ready: target.ready, groupName: target.groupName, path: displayPath(target.path, home) } },
+    };
+  }
+  async function applyVSCode(runtime, body) {
+    if (body.confirm !== true) throwAdmin('CONFIGURATION_CONFIRMATION_REQUIRED', 409);
+    await initializeHub(runtime);
+    return clientOperation('vscode', async () => {
+      const { catalog, target, summary } = await vscodePlan(runtime, body);
+      if (body.revision && body.revision !== summary.revision) throwAdmin('CONFIG_TARGET_CHANGED_SINCE_PREVIEW', 409);
+      const { provider, account } = summary;
+      const written = await configureVSCode({
+        home, platform, env, url: runtime.url, provider, providerAccount: account, catalog: catalog.data, expectedHash: target.hash,
+      });
+      await verifyDesktop(runtime, 'vscode', { provider, account });
+      const members = await hub.membership('vscode', true);
+      return { outcome: 'success', groupName: written.groupName, modelCount: written.modelCount,
+        backupCreated: written.backupCreated, members };
+    });
+  }
   async function connectionPlan(runtime, body) {
     const { client } = body;
     const item = await hub.inspect(client);
@@ -1342,6 +1376,16 @@ export function createAdminConsole({
     const missing = item.installation.status === 'missing' && item.automatic;
     if (!missing && item.installation.status !== 'installed') {
       throwAdmin(item.installation.code || 'CLIENT_MANUAL_INSTALL_REQUIRED', 409);
+    }
+    if (client === 'vscode') {
+      if (missing) {
+        const release = await hub.plan(client);
+        return { summary: { client, action: 'install', release, revision: release.revision, launch: false } };
+      }
+      const current = (await inspectLocalClients(runtime)).clients.find(row => row.id === client);
+      const provider = body.provider ?? current.provider ?? 'unified';
+      const account = body.provider ? body.account : current.providerAccount;
+      return vscodePlan(runtime, { provider, account });
     }
     const session = client === 'antigravity-cli' ? 'cli' : client === 'antigravity-app' ? 'app' : null;
     const codexCli = client === 'codex-cli';
@@ -1449,7 +1493,7 @@ export function createAdminConsole({
           }
           if (!launch) return { outcome: 'saved' };
           try {
-            await openCodexCliSession({ directory, home, platform, env });
+            await (clientHubOptions?.openSession ?? openCodexCliSession)({ directory, home, platform, env });
             return { outcome: 'terminal' };
           } catch (error) {
             return { outcome: 'launch_failed', code: error instanceof ProxyError ? error.code : 'CLIENT_OPEN_FAILED' };
@@ -1879,43 +1923,10 @@ export function createAdminConsole({
       });
     }
     if (id === 'clients.vscode.models') {
-      const provider = body.provider;
-      const account = body.account || null;
-      if (provider === 'unified') {
-        if (account) throwAdmin('AMBIGUOUS_PROVIDER_ACCOUNT');
-      } else if (provider === 'github') validateGithubAccount(account);
-      else if (account) validateProviderAccount(provider, account);
-      const catalog = await queryModels(runtime, provider, account, force);
-      assertCompleteCatalog(catalog);
-      const target = await inspectVSCodeTargetGroup({ home, platform, env, url: runtime.url });
-      return {
-        models: vscodeSetupModels(catalog.data, runtime.url, provider, account),
-        targetGroup: { ready: target.ready, groupName: target.groupName, path: displayPath(target.path, home) },
-      };
+      const { summary } = await vscodePlan(runtime, body, force);
+      return summary;
     }
-    if (id === 'clients.vscode.configure') {
-      const { provider, account = null, confirm } = body;
-      if (confirm !== true) throwAdmin('CONFIGURATION_CONFIRMATION_REQUIRED', 409);
-      if (provider === 'unified') {
-        if (account) throwAdmin('AMBIGUOUS_PROVIDER_ACCOUNT');
-      } else if (provider === 'github') validateGithubAccount(account);
-      else if (account) validateProviderAccount(provider, account);
-      const catalog = await queryModels(runtime, provider, account);
-      assertCompleteCatalog(catalog);
-      const written = await clientOperation('vscode', () => configureVSCode({
-        home, platform, env, url: runtime.url, provider, providerAccount: account, catalog: catalog.data,
-      }));
-      await verifyDesktop(runtime, 'vscode', { provider, account });
-      await initializeHub(runtime);
-      const members = await hub.membership('vscode', true);
-      return {
-        outcome: 'success',
-        groupName: written.groupName,
-        modelCount: written.modelCount,
-        backupCreated: written.backupCreated,
-        members,
-      };
-    }
+    if (id === 'clients.vscode.configure') return applyVSCode(runtime, body);
     if (id === 'clients.verify') {
       const { client, confirm, supplier } = body;
       if (confirm !== true) throwAdmin('CONFIGURATION_CONFIRMATION_REQUIRED', 409);
@@ -1934,7 +1945,14 @@ export function createAdminConsole({
         client => antigravity.launchSaved(runtime, client, body.target), target => verifyDesktop(runtime, target)));
     }
     if (id === 'clients.preview') return plans.remember((await connectionPlan(runtime, body)).summary);
-    if (id === 'clients.connect') return connect(runtime, Object.hasOwn(body, 'planId') ? plans.consume(body) : body);
+    if (id === 'clients.connect') {
+      const target = Object.hasOwn(body, 'planId') ? plans.consume(body) : body;
+      if (target.client === 'vscode' && body.planId) {
+        if (target.action === 'install') return { job: await hub.start(target) };
+        return applyVSCode(runtime, target);
+      }
+      return connect(runtime, target);
+    }
     if (id === 'clients.remove') {
       if (body.confirm !== true) throwAdmin('CONFIGURATION_CONFIRMATION_REQUIRED', 409);
       return { members: await clientOperation(body.client, () => hub.membership(body.client, false)) };

@@ -2164,7 +2164,9 @@ function openVSCodeGuide(client) {
     let models;
     let targetGroup;
     try {
-      ({ models, targetGroup } = await api(`/admin/api/clients/vscode/models?${params}`));
+      const preview = await api(`/admin/api/clients/vscode/models?${params}`);
+      ({ models, targetGroup } = preview);
+      if (seq === store.drawerSeq) applyButton.dataset.revision = targetGroup?.ready ? preview.revision : '';
     } catch (error) {
       if (seq !== store.drawerSeq) return;
       section.innerHTML = `<p role="alert">${esc(errorMessage(error))}</p>`;

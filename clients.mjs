@@ -747,6 +747,7 @@ export async function inspectVSCodeTargetGroup({ home, platform, env, url }) {
   if (index < 0) return { path, exists: true, ready: false, groupName: null };
   return {
     path,
+    hash: createHash('sha256').update(raw).digest('hex'),
     exists: true,
     ready: true,
     groupName: typeof groups[index].name === 'string' && groups[index].name.trim()
@@ -755,13 +756,16 @@ export async function inspectVSCodeTargetGroup({ home, platform, env, url }) {
   };
 }
 
-export async function configureVSCode({ home, platform, env, url, provider, providerAccount = null, catalog }) {
+export async function configureVSCode({ home, platform, env, url, provider, providerAccount = null, catalog, expectedHash }) {
   const models = vscodeSetupModels(catalog, url, provider, providerAccount);
   if (!models.length) throw new ProxyError('VSCODE_COMPATIBLE_MODEL_REQUIRED', 409);
   const path = vscodeModelsPath(home, platform, env);
   let raw;
   try { raw = await readFile(path, 'utf8'); }
   catch { throw new ProxyError('VSCODE_GROUP_NOT_FOUND', 409); }
+  if (expectedHash && expectedHash !== createHash('sha256').update(raw).digest('hex')) {
+    throw new ProxyError('CONFIG_FILE_CHANGED_SINCE_PREVIEW', 409);
+  }
   let groups;
   try { groups = JSON.parse(raw); }
   catch { throw new ProxyError('VSCODE_GROUP_NOT_FOUND', 409); }

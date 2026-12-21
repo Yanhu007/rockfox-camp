@@ -6,11 +6,11 @@ export function createConnectionPlans(now = Date.now) {
   return {
     remember(summary) {
       if (summary.selectModel) return summary;
-      const { client, provider, account, model, launch, revision } = summary;
+      const { client, provider, account, model, launch, revision, action } = summary;
       const planId = randomUUID();
       const expiresAt = now() + 5 * 60_000;
       if (plans.size >= 128) plans.delete(plans.keys().next().value);
-      plans.set(planId, { expiresAt, target: { client, provider, account, model, launch, revision } });
+      plans.set(planId, { expiresAt, target: { client, provider, account, model, launch, revision, action } });
       return { ...summary, planId, expiresAt };
     },
     consume({ planId, client, confirm, restart, replace, ...changes }) {

@@ -12,6 +12,7 @@ const active = job => job && !terminal.has(job.phase);
 export function createClientManager({
   directory, home, platform, env, arch = process.arch, registry = CLIENT_REGISTRY,
   detect = detectClient, resolve = resolveClientRelease, install = installClient, open = openDesktop,
+  openSession = openCodexCliSession,
 }) {
   const byId = new Map(registry.map(entry => [entry.id, entry]));
   const file = directory && join(directory, 'client-hub.json');
@@ -274,7 +275,7 @@ export function createClientManager({
           result = await launchSaved(id.slice('antigravity-'.length));
         } else if (id === 'codex-cli') {
           await verifyDesktop(id);
-          await openCodexCliSession({ directory, home, platform, env });
+          await openSession({ directory, home, platform, env });
           result = { outcome: 'terminal' };
         } else {
           let latest = installed;

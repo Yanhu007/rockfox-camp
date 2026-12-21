@@ -608,7 +608,8 @@ export function createHubUI({ store, elements, api, post, openDrawer, closeDrawe
         const [provider, account] = JSON.parse(selector.value);
         selector.disabled = true;
         button.textContent = '写入中…';
-        const result = await post(`${path}/vscode/configure`, { provider, account, confirm: true });
+        const result = await post(`${path}/vscode/configure`, { provider, account, confirm: true,
+          revision: button.dataset.revision || undefined });
         store.snapshot.clientHub.members = result.members;
         if (current(seq)) closeDrawer();
         await loadState({ silent: true });

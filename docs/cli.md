@@ -46,6 +46,25 @@ rockfox-camp models test --provider github-personal --account octocat --model gp
 
 新命令默认查询统一目录，按完整模型 ID 选择。`models list` 和 `models refresh` 复用 Portal 分页校验，支持 `--category`、`--wire` 和 `--search`。对比不改变默认账户。`models test` 仅在确认后调用上游，可能消耗额度；支持 `responses`、`messages`、`chat`、`embeddings`、`images`、`decisions`、`systemone`。只支持一个协议时自动选择，否则要求指定。原 `models` 无子命令调用和 `smoke` 保留兼容语义。
 
+## 客户端和任务
+
+```sh
+rockfox-camp clients catalog --kind cli
+rockfox-camp clients list
+rockfox-camp clients inspect codex-cli
+rockfox-camp clients connect codex-cli --plan --json
+rockfox-camp clients connect codex-cli --apply PLAN_ID --no-input --json
+rockfox-camp jobs list
+rockfox-camp jobs watch JOB_ID
+rockfox-camp clients run codex-cli --action session
+```
+
+把 `PLAN_ID`、`JOB_ID` 换成输出里的 `planId`、`job.id`。接入计划有效期 5 分钟，一次使用，服务重启后失效。`--apply` 不允许再传供应商、模型或启动偏好。普通交互直接运行 `clients connect CLIENT`；可指定 `--provider`、`--account`、`--model` 或 `--no-launch`。替换其他配置、重启已有进程须额外确认（脚本分别用 `--allow-replace`、`--allow-restart`）。`clients repair` 使用同一计划流程。
+
+交互模式会跟踪安装，非交互默认返回任务 ID，`--wait` 跟踪至终态。`jobs list` 只保留最近任务，`jobs cancel JOB_ID` 仅在可取消阶段生效。`clients install CLIENT` 仅安装；VS Code 初装后仍需在原生密码框完成建组和密钥设置，再用 `clients connect vscode` 写入模型，或 `clients verify vscode` 检测已有配置。`clients vscode-models` 查看不含密钥的模型项，`clients api` 显示通用接入地址和密钥文件位置。
+
+`clients run CLIENT` 按状态打开、启动或创建会话，不会重启。`clients restart CLIENT` 需另行确认。`clients backups CLIENT` 列出备份，`clients restore CLIENT BACKUP_ID --plan` 预览，去掉 `--plan` 才能确认恢复。Codex CLI 与桌面版共用配置和备份。`clients remove CLIENT` 仅从列表移除，不卸载软件或删除配置。
+
 ## 命令约定
 
 `rockfox-camp help` 查看命令，`rockfox-camp portal --help` 查看单项用法。默认通过私有状态目录发现服务，指定 `--port` 时要求已有实例端口匹配。`COPILOT_PROXY_HOME` 仅改变状态目录，不隔离客户端配置。
