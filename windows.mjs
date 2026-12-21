@@ -11,6 +11,13 @@ $utf8 = [Text.UTF8Encoding]::new($false)
 $reader = [IO.StreamReader]::new([Console]::OpenStandardInput(), $utf8)
 $writer = [IO.StreamWriter]::new([Console]::OpenStandardOutput(), $utf8)
 $writer.AutoFlush = $true
+$runspace = [System.Management.Automation.Runspaces.RunspaceFactory]::CreateRunspace()
+$runspace.ApartmentState = 'STA'
+$runspace.ThreadOptions = 'ReuseThread'
+$runspace.Open()
+$runspace.SessionStateProxy.SetVariable('ErrorActionPreference', [Management.Automation.ActionPreference]::Stop)
+$runner = [PowerShell]::Create()
+$runner.Runspace = $runspace
 $writer.WriteLine('${WORKER_READY}')
 while ($null -ne ($line = $reader.ReadLine())) {
   if (!$line) { continue }
@@ -27,22 +34,28 @@ while ($null -ne ($line = $reader.ReadLine())) {
       [Environment]::SetEnvironmentVariable($name, $value, 'Process')
     }
     $code = $utf8.GetString([Convert]::FromBase64String($fields[1]))
-    $sb = [scriptblock]::Create($code)
+    # Run the pipeline with closed input; only the framing loop reads the long-lived stdin pipe.
+    [void]$runner.AddScript($code, $true).AddCommand('Out-String')
     $writer.WriteLine("__ROCKFOX_RES_$($id)__ running")
-    $out = (& $sb | Out-String).Trim()
+    $result = $runner.Invoke()
+    $out = ([string]$result[0]).Trim()
     $b64 = [Convert]::ToBase64String($utf8.GetBytes($out))
     $response = "__ROCKFOX_RES_$($id)__ ok $b64"
   } catch {
-    $msg = ($_.Exception.Message | Out-String).Trim()
+    $msg = $_.Exception.GetBaseException().Message.Trim()
     $b64 = [Convert]::ToBase64String($utf8.GetBytes($msg))
     $response = "__ROCKFOX_RES_$($id)__ err $b64"
   } finally {
+    $runner.Commands.Clear()
+    $runner.Streams.ClearStreams()
     foreach ($k in $saved.Keys) {
       [Environment]::SetEnvironmentVariable($k, $saved[$k], 'Process')
     }
   }
   $writer.WriteLine($response)
 }
+$runner.Dispose()
+$runspace.Dispose()
 `.trim();
 
 function powershellCommand() {

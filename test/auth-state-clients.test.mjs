@@ -75,13 +75,22 @@ test('Windows PowerShell worker reuses a private process and clears request vari
         [IO.File]::WriteAllText($env:CAMP_TEST_STAGE, 'entered')
         $acl = Get-Acl -LiteralPath $env:CAMP_TEST_STAGE
         [IO.File]::WriteAllText($env:CAMP_TEST_STAGE, 'checked')
-        @{ pid = $PID; owner = [bool]$acl.Owner; text = $env:CAMP_TEST_TEXT } | ConvertTo-Json -Compress
+        $campLocalOnly = 'first'
+        @{ pid = $PID; owner = [bool]$acl.Owner; text = $env:CAMP_TEST_TEXT; inputs = @($input).Count
+          thread = [Threading.Thread]::CurrentThread.ManagedThreadId
+          apartment = [string][Threading.Thread]::CurrentThread.ApartmentState } | ConvertTo-Json -Compress
       `, { vars });
       const first = JSON.parse(reply);
       assert.equal(first.owner, true);
       assert.equal(first.text, vars.CAMP_TEST_TEXT);
+      assert.equal(first.inputs, 0);
+      assert.equal(first.apartment, 'STA');
       await assert.rejects(runPowerShell(`throw 'fixture-failure'`, { vars }), /fixture-failure/);
-      assert.equal(await runPowerShell(`if ($env:CAMP_TEST_TEXT) { throw 'retained' }; $PID`), String(first.pid));
+      const reused = await runPowerShell(`
+        if ($env:CAMP_TEST_TEXT -or $campLocalOnly) { throw 'retained' }
+        "$PID/$([Threading.Thread]::CurrentThread.ManagedThreadId)"
+      `);
+      assert.equal(reused, `${first.pid}/${first.thread}`);
       const messages = ['short', 'a:b\r\n"quoted" \u8def\u5f84', 'x'.repeat(8192), 'last'];
       assert.deepEqual(await Promise.all(messages.map(text => runPowerShell(
         '[Console]::Out.WriteLine("unrelated output"); $env:CAMP_TEST_TEXT', { vars: { CAMP_TEST_TEXT: text } },

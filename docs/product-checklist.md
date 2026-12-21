@@ -41,6 +41,7 @@
 - [x] **M1.6e** [Windows Worker](../windows.mjs)改用显式 UTF-8 管道，收到就绪帧后才发送首条请求。x64 已核对私有 ACL、Unicode、失败后进程复用和超时重建。旧包的 ARM64 实装问题单列 M4.5b.2。
 - [x] **M1.6f** [Worker 请求确认](../test/auth-state-clients.test.mjs)区分就绪、读入整帧和脚本执行，按 Windows 文本行结尾传输。x64 覆盖混合大小的并发请求和无关输出，不延长超时或重放。
 - [x] **M1.6g** [请求分帧](../windows.mjs)解码不再经过 `ConvertFrom-Json`，读入与执行回执均按请求 ID 匹配。x64 实测含冒号、回车换行、引号和中文的独立变量及跨缓冲区输出；ARM64 结论仍以 M4.5b.2 为准。
+- [x] **M1.6h** [常驻 Worker 的命令输入隔离](../test/auth-state-clients.test.mjs)：同一隐藏进程内复用 STA 线程，让命令拿到已结束的空输入而不是仍在等待下一帧的宿主管道。Windows x64 已核对本地变量隔离、错误返回和线程复用。
 - [x] **M1.6** [启动项迁移](deployment.md#迁移已有登录启动项)识别 Windows 旧任务和 macOS LaunchAgent，绑定用户、状态目录、原端口和启动定义，确认后才备份、验证和切换。[平台适配测试](../test/startup.test.mjs)与[包内迁移演练](../test/verify-cli-package.mjs)覆盖忙时拒绝、旧定义变化、失败恢复和原开关保留。使用隔离任务/临时文件，未替用户迁移真实登录项。
 
 ## M2 · Rockfox Camp CLI
