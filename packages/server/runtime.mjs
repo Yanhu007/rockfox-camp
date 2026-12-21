@@ -56,17 +56,17 @@ export async function serveCamp(options) {
 }
 
 async function validateCandidate({ gateway, key, home, platform, env }) {
-  const { url } = gateway;
+  const { url, fetchProbe } = gateway;
   const signal = AbortSignal.timeout(60_000);
-  const health = await fetch(`${url}/health`, { redirect: 'error', signal,
+  const health = await fetchProbe(`${url}/health`, { signal,
     headers: { 'x-api-key': key, 'X-Rockfox-Source': 'admin' } });
   if (!health.ok || (await health.json()).status !== 'ok') throw new ProxyError('RUNTIME_HEALTH_FAILED', 503);
-  const portal = await fetch(`${url}/admin`, { redirect: 'error', signal });
+  const portal = await fetchProbe(`${url}/admin`, { signal });
   if (!portal.ok || !(await portal.text()).includes('/admin/app.js')) throw new ProxyError('RUNTIME_PORTAL_FAILED', 503);
-  const state = await gateway.invoke('overview');
-  if (state.clientHub.error || state.clients.some(item => item.error)) throw new ProxyError('RUNTIME_CLIENTS_FAILED', 409);
-  const getCatalog = (provider, account) => fetchCompleteCatalog({ url, key, provider, account, signal });
-  if (state.providers.some(item => item.supported && item.accountCount)) {
+  await gateway.validateClients();
+  const { data } = await gateway.invoke('accounts.list');
+  const getCatalog = (provider, account) => fetchCompleteCatalog({ url, key, provider, account, signal, fetchImpl: fetchProbe });
+  if (data.some(item => item.supported && item.accounts.length)) {
     const catalog = await getCatalog('unified');
     if (!catalog.complete || !catalog.models.length) throw new ProxyError('RUNTIME_CATALOG_FAILED', 409);
   }

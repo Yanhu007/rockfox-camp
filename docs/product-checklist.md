@@ -35,6 +35,7 @@
 - [x] **M1.5** 控制通道提交 Codex CLI 接入，Portal 观察 50% 进度及完成结果；[隔离回归](../test/camp-server.test.mjs)验证一次下载、计划过期与重放拒绝、共享资源锁和忙时停止保护。原生 App 演示见 M3.5。
 - [x] **M1.6a** [版本化运行目录和固定启动器](deployment.md#独立候选包的运行目录)。Windows [安装包回归](../test/verify-cli-package.mjs)用隔离运行目录和模拟 Server 验证首启失败解除指向、并发只启动一次、卸载后保留 Portal 和启动器、复用原端口与密钥、内容受损时拒绝启动。
 - [x] **M1.6b** [受控版本切换](cli.md#切换已托管的服务版本)按实例确认、私有备份、验证后激活。[隔离演练](../test/verify-cli-package.mjs)覆盖忙时拒绝、模拟第二版本、激活失败自动恢复、失效确认与手动回退。[候选测试](../test/camp-server.test.mjs)验证同步预演不改客户端、未激活时不可推理。
+- [x] **M1.6c** [候选隔离](../test/camp-server.test.mjs)验证无账户、两页模型、陈旧目录拒绝、损坏列表及中断任务保留。正式激活前，普通 HTTP 和[保留原授权的 HTTPS 入口](../test/antigravity.test.mjs)均不可用，只有内部自检可读，未触发上游推理。
 - [x] **M1.6** [启动项迁移](deployment.md#迁移已有登录启动项)识别 Windows 旧任务和 macOS LaunchAgent，绑定用户、状态目录、原端口和启动定义，确认后才备份、验证和切换。[平台适配测试](../test/startup.test.mjs)与[包内迁移演练](../test/verify-cli-package.mjs)覆盖忙时拒绝、旧定义变化、失败恢复和原开关保留。使用隔离任务/临时文件，未替用户迁移真实登录项。
 
 ## M2 · Rockfox Camp CLI

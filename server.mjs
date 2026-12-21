@@ -772,11 +772,14 @@ export async function startGateway({
       }
     }
   };
+  const probeId = validating ? randomUUID() : null;
   const server = createServer((req, res) => {
-    if (validating && (req.method !== 'GET' || (isAdminRequest(req.url) && req.url !== '/admin'))) {
+    if (validating && (req.method !== 'GET' || req.headers['x-rockfox-probe'] !== probeId
+      || (isAdminRequest(req.url) && req.url !== '/admin'))) {
       failure(res, 503, 'SERVER_NOT_READY', randomUUID());
       return;
     }
+    delete req.headers['x-rockfox-probe'];
     const operation = isAdminRequest(req.url)
       ? admin.handle(req, res, { authority, active, closing, url: `http://${authority}` })
       : handle(req, res);
@@ -792,7 +795,7 @@ export async function startGateway({
   authority = `127.0.0.1:${server.address().port}`;
   const url = `http://${authority}`;
   antigravity = createAntigravityEndpoint({
-    directory, url, key,
+    directory, url, key, ready: () => !validating,
     async relayChat(endpoint, options, client) {
       // Only a validated local HTTPS grant can label an inference. Never trust a public client name.
       const relay = randomUUID();
@@ -814,6 +817,11 @@ export async function startGateway({
   }
   return {
     url,
+    validateClients: () => admin.validateClients(url),
+    fetchProbe(input, options = {}) {
+      if (!validating || new URL(input).origin !== url) throw new ProxyError('RUNTIME_NOT_PENDING', 409);
+      return fetch(input, { ...options, redirect: 'error', headers: { ...options.headers, 'X-Rockfox-Probe': probeId } });
+    },
     finishValidation(startRefresh) {
       if (restoreFailure || closing) throw new ProxyError(restoreFailure || 'GATEWAY_ADMISSION_STOPPED', 503);
       startRefresh();

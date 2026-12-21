@@ -27,8 +27,8 @@ async function fixture(t, unified = false) {
     { ...chat, id: 'gemini-alias', catalogModelId: 'another' },
     { ...chat, id: 'gemini-not-chat', supported_endpoints: ['/responses'] },
   ] };
-  const start = port => startGateway({
-    key, home, directory: home, env: {}, port, audit: async record => records.push(record),
+  const start = (port, validating = false) => startGateway({
+    key, home, directory: home, env: {}, port, validating, audit: async record => records.push(record),
     providers: {
       ...(unified ? {
         providerIds: () => ['msft-ghe', 'github-personal'],
@@ -56,7 +56,8 @@ async function fixture(t, unified = false) {
   const port = Number(new URL(gateway.url).port);
   t.after(async () => { await gateway.close(); await rm(home, { recursive: true, force: true }); });
   return { options: { key, url: gateway.url, provider: 'msft-ghe', account: 'demo', client: 'app' },
-    calls, records, state, home, stop: () => gateway.close(), restart: async () => { gateway = await start(port); } };
+    calls, records, state, home, stop: () => gateway.close(),
+    restart: async validating => { gateway = await start(port, validating); return gateway; } };
 }
 
 async function client(options) {
@@ -154,6 +155,20 @@ test('Antigravity rejects missing targets and enforces explicit model pins', asy
   assert.equal((await call('/v1/chat/completions', { model: 'gemini-test' })).status, 400);
   state.stale = true;
   await assert.rejects(prepareAntigravity(options), { code: 'INCOMPLETE_MODEL_CATALOG' });
+});
+
+test('a restored HTTPS grant stays offline until the candidate is activated', async t => {
+  const { options, stop, restart, calls } = await fixture(t);
+  const { call } = await client(options);
+  await stop();
+  const candidate = await restart(true);
+  const response = await call('/v1/models');
+  assert.equal(response.status, 503);
+  assert.equal(JSON.parse(response.text).error.code, 'SERVER_NOT_READY');
+  assert.equal((await call('/v1/chat/completions', { model: 'gemini-test' })).status, 503);
+  assert.equal(calls.length, 0);
+  candidate.finishValidation(() => {});
+  assert.equal((await call('/v1/models')).status, 200);
 });
 
 test('original clients reconnect after service restart without changing routes or credentials', async t => {

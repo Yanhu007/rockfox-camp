@@ -85,43 +85,47 @@ export function createClientManager({
       job: data.job?.client === id ? attachProgress(data.job) : null,
     };
   }
+  async function readState() {
+    if (!file) return;
+    let saved;
+    try { saved = JSON.parse(await readFile(file, 'utf8')); }
+    catch (error) {
+      if (error.code === 'ENOENT') return;
+      throw new ProxyError('CLIENT_HUB_UNREADABLE', 500);
+    }
+    if (saved?.version !== 1 || !Array.isArray(saved.members) || saved.members.some(id => typeof id !== 'string')
+      || new Set(saved.members).size !== saved.members.length) {
+      throw new ProxyError('CLIENT_HUB_UNREADABLE', 500);
+    }
+    if (saved.job != null) {
+      const { id, client, phase, version, code, connect, outcome } = saved.job;
+      if (!/^[\da-f-]{36}$/.test(id) || !byId.get(client)?.installer
+        || !/^\d+\.\d+\.\d+$/.test(version) || (code && !/^[A-Z0-9_]+$/.test(code))
+        || (outcome && !['saved', 'terminal', 'launch_failed', 'started', 'restarted'].includes(outcome))
+        || (!terminal.has(phase) && !['pending', 'downloading', 'verifying', 'installing', 'inspecting', 'configuring'].includes(phase))) {
+        throw new ProxyError('CLIENT_HUB_UNREADABLE', 500);
+      }
+      saved.job = { id, client, phase, version, code, connect: connect === true, outcome };
+      if (!saved.launchErrors && outcome === 'launch_failed' && saved.members.includes(client)) {
+        saved.launchErrors = { [client]: code || 'CLIENT_OPEN_FAILED' };
+      }
+    }
+    if (saved.launchErrors != null && (typeof saved.launchErrors !== 'object' || Array.isArray(saved.launchErrors)
+      || Object.entries(saved.launchErrors).some(([id, code]) =>
+        !saved.members.includes(id) || typeof code !== 'string' || !/^[A-Z0-9_]+$/.test(code)))) {
+      throw new ProxyError('CLIENT_HUB_UNREADABLE', 500);
+    }
+    return saved;
+  }
   async function initialize(seed) {
     if (data) return;
     await serial(async () => {
       if (data) return;
-      let saved;
-      if (file) {
-        try { saved = JSON.parse(await readFile(file, 'utf8')); }
-        catch (error) {
-          if (error.code !== 'ENOENT') throw new ProxyError('CLIENT_HUB_UNREADABLE', 500);
-        }
-      }
-      if (saved === undefined) {
+      const saved = await readState();
+      if (!saved) {
         const ids = await seed();
         await persist({ version: 1, members: [...new Set(ids.filter(id => byId.has(id)))], job: null });
         return;
-      }
-      if (saved?.version !== 1 || !Array.isArray(saved.members) || saved.members.some(id => typeof id !== 'string')
-        || new Set(saved.members).size !== saved.members.length) {
-        throw new ProxyError('CLIENT_HUB_UNREADABLE', 500);
-      }
-      if (saved.job != null) {
-        const { id, client, phase, version, code, connect, outcome } = saved.job;
-        if (!/^[\da-f-]{36}$/.test(id) || !byId.get(client)?.installer
-          || !/^\d+\.\d+\.\d+$/.test(version) || (code && !/^[A-Z0-9_]+$/.test(code))
-          || (outcome && !['saved', 'terminal', 'launch_failed', 'started', 'restarted'].includes(outcome))
-          || (!terminal.has(phase) && !['pending', 'downloading', 'verifying', 'installing', 'inspecting', 'configuring'].includes(phase))) {
-          throw new ProxyError('CLIENT_HUB_UNREADABLE', 500);
-        }
-        saved.job = { id, client, phase, version, code, connect: connect === true, outcome };
-        if (!saved.launchErrors && outcome === 'launch_failed' && saved.members.includes(client)) {
-          saved.launchErrors = { [client]: code || 'CLIENT_OPEN_FAILED' };
-        }
-      }
-      if (saved.launchErrors != null && (typeof saved.launchErrors !== 'object' || Array.isArray(saved.launchErrors)
-        || Object.entries(saved.launchErrors).some(([id, code]) =>
-          !saved.members.includes(id) || typeof code !== 'string' || !/^[A-Z0-9_]+$/.test(code)))) {
-        throw new ProxyError('CLIENT_HUB_UNREADABLE', 500);
       }
       if (active(saved.job)) {
         const result = await inspect(saved.job.client);
@@ -240,6 +244,7 @@ export function createClientManager({
   }
   return {
     initialize, members, membership, clearLaunchError, restartRequired,
+    async validateState() { await readState(); },
     currentJob: () => attachProgress(data?.job),
     catalog({ q = '', kind = '', cursor = '0', all = 'false' }) {
       if (!/^\d{1,8}$/.test(cursor) || q.length > 128) throw new ProxyError('INVALID_CLIENT_QUERY', 400);

@@ -68,6 +68,7 @@ test('candidate checks preview synchronization without writing and require insta
   const options = { ...f, port, validate: true };
   await assert.rejects(startCampServer({ ...options, providers: { ...f.providers, models: async () => [] } }),
     { code: 'RUNTIME_SYNC_CHECK_FAILED' });
+  await assert.rejects(stat(join(f.directory, 'client-hub.json')), { code: 'ENOENT' });
   const candidate = await startCampServer(options);
   t.after(candidate.close);
   const invoke = (op, input) => callCamp(op, input, { directory: f.directory });
@@ -85,6 +86,64 @@ test('candidate checks preview synchronization without writing and require insta
   assert.equal((await serviceStatus({ directory: f.directory })).status, 'running');
   assert.equal(f.providers.starts, 2);
   assert.equal(await readFile(config.catalogPath, 'utf8'), before);
+  assert.deepEqual((await invoke('overview')).clientHub.members.map(item => item.id), ['codex']);
+});
+
+test('candidate probes read every catalog page privately and reject stale data without recovering a saved job', async t => {
+  const f = await fixture(t);
+  const first = await startCampServer(f);
+  await first.close();
+  const file = join(f.directory, 'client-hub.json');
+  const saved = JSON.stringify({ version: 1, members: [], job: {
+    id: 'c7aeb2b7-9855-4c2c-905f-2058692544db', client: 'codex-cli', phase: 'downloading', version: '1.0.0',
+  } });
+  await writeFile(file, saved);
+  const options = { ...f, validate: true, clientHubOptions: { detect: async () => ({ status: 'missing' }) } };
+  let stale = true;
+  f.providers.isSupported = id => id === 'github';
+  f.providers.githubAccountList = async () => ({ accounts: [{ login: 'fixture', state: 'success' }] });
+  f.providers.models = async (_provider, _signal, _account, meta) => {
+    meta.catalogStale = stale;
+    return Array.from({ length: 1001 }, (_, i) => ({ id: `gpt-${i}`, supported_endpoints: ['/responses'] }));
+  };
+  await assert.rejects(startCampServer(options), { code: 'RUNTIME_CATALOG_FAILED' });
+  assert.equal(await readFile(file, 'utf8'), saved);
+  assert.equal(f.providers.starts, 1);
+  stale = false;
+  f.records.length = 0;
+  const candidate = await startCampServer(options);
+  t.after(candidate.close);
+  assert.deepEqual(f.records.filter(r => r.action === 'models').map(r => [r.requestSource, r.modelCount]),
+    [['admin', 1001], ['admin', 1]]);
+  const key = await readGatewayKey(f.directory);
+  for (const path of ['/admin', '/admin/api/state', '/health', '/v1/models', '/github/accounts/fixture/v1/models']) {
+    const response = await fetch(candidate.url + path, { headers: { 'x-api-key': key, 'X-Rockfox-Source': 'admin' } });
+    assert.equal(response.status, 503, path);
+    assert.equal((await response.json()).error.code, 'SERVER_NOT_READY');
+  }
+  assert.equal(await readFile(file, 'utf8'), saved);
+  const info = await serviceStatus(options);
+  assert.equal(info.status, 'validating');
+  await callCamp('server.activate', { instanceId: info.instanceId, confirm: true }, options);
+  assert.equal(f.providers.starts, 2);
+  assert.equal((await fetch(`${candidate.url}/v1/models`, { headers: { 'x-api-key': key } })).status, 200);
+  const overview = await callCamp('overview', {}, options);
+  assert.equal(overview.clientHub.job.code, 'CLIENT_INSTALL_INTERRUPTED');
+});
+
+test('candidate checks an unconfigured installation without catalog traffic but rejects damaged client state', async t => {
+  const f = await fixture(t);
+  const options = { ...f, validate: true };
+  const candidate = await startCampServer(options);
+  t.after(candidate.close);
+  assert.equal(f.providers.starts, 0);
+  assert.equal(f.records.some(row => row.action === 'models'), false);
+  await candidate.close();
+  const file = join(f.directory, 'client-hub.json');
+  await writeFile(file, 'invalid');
+  await assert.rejects(startCampServer(options), { code: 'RUNTIME_CLIENTS_FAILED' });
+  assert.equal(await readFile(file, 'utf8'), 'invalid');
+  assert.equal((await serviceStatus(options)).status, 'stopped');
 });
 
 test('a refresh startup failure releases providers and the listener', async t => {

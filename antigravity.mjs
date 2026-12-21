@@ -155,7 +155,7 @@ function scopeFor(input) {
 
 // The service owns the listener. Each immutable grant retains its original route
 // and menu, irrespective of later edits to either client's saved preferences.
-export function createAntigravityEndpoint({ directory, url, key, relayChat = fetch }) {
+export function createAntigravityEndpoint({ directory, url, key, relayChat = fetch, ready = () => true }) {
   const dir = directory && join(directory, `antigravity-https-${new URL(url).port}`);
   const file = dir && join(dir, 'identity.json');
   const cert = dir && join(dir, 'gateway.pem');
@@ -167,6 +167,7 @@ export function createAntigravityEndpoint({ directory, url, key, relayChat = fet
 
   function listener(tls) {
     return createServer(tls, async (req, res) => {
+      if (!ready()) return json(res, 503, { error: { code: 'SERVER_NOT_READY' } });
       if (active >= 8) return json(res, 429, { error: { code: 'GATEWAY_BUSY' } });
       active++;
       const controller = new AbortController();

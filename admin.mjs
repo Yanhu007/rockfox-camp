@@ -2089,6 +2089,18 @@ export function createAdminConsole({
 
   return {
     withSyncLock: (client, sync) => clientOperation(client, sync, true),
+    async validateClients(url) {
+      const inspection = await inspectLocalClients({ url });
+      const sessions = await antigravity.state();
+      if (inspection.clients.some(item => item.error) || sessions.some(item => item.error)) {
+        throw new ProxyError('RUNTIME_CLIENTS_FAILED', 409);
+      }
+      try { await hub.validateState(); }
+      catch (error) {
+        if (error.code !== 'CLIENT_HUB_UNREADABLE') throw error;
+        throw new ProxyError('RUNTIME_CLIENTS_FAILED', 409);
+      }
+    },
     activity() {
       const job = hub.currentJob();
       const installing = Boolean(job && !['completed', 'cancelled', 'failed'].includes(job.phase));
