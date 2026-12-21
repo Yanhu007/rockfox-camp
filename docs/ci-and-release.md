@@ -43,6 +43,10 @@ npm run verify:desktop
 
 [装配脚本](../scripts/stage-desktop.mjs)从本轮 CLI 归档解出 Server、Portal 和命令入口，带上构建时使用的独立 Node。Windows 按锁文件安装生产依赖，macOS 不装仅用于 Windows 的 Broker。生成的资源在 `apps/desktop/gen/`，调试程序在 `apps/desktop/target/debug/`。手动使用时保留同目录的 `runtime/`；不要将调试目录注册为登录启动项。
 
+Windows App 与新建的托管服务副本共用[原生依赖筛选](../packages/bootstrap/dependencies.mjs)。保留包内 JS、许可与声明，MSAL 只复制目标架构的运行库、Node 插件和 DPAPI 插件，另保留本机 keytar。装配、打包前和实装记录时核对实际文件清单和 PE 架构，拒绝遗漏、多余或架构错误的原生库。macOS 的业务运行目录不应包含 Windows 原生依赖。更新依赖布局时需一并复核文件名、架构、许可和装载行为。
+
+Cargo 增量复制资源不会清除旧文件。如果开发构建报 `Unexpected native dependency`，先核对文件来源，在空的开发构建目录重建并重新验收。不要清理用户服务目录，或改动已签名的安装包。通过此检查不代表已完成再分发许可审查、代码签名或公证。
+
 [原生窗口验收](../test/verify-desktop.mjs)需要交互式桌面。单独的测试驱动复用正式窗口构造及运行资源，不随应用分发。它在临时用户目录中验证无服务时不写状态、协议不兼容时禁止启动、另一个入口已启动时复用服务、打开工作台和客户端页、退出窗口后 Server 仍可用。只使用模拟供应商，不验证真实登录、上游或安装包签名。不要在开发者的默认目录直接运行 `serve` 代替该检查。
 
 桌面应用使用 Tauri 单实例插件（Rust ≥ 1.94）。Windows 左键显示原窗口，右键打开托盘菜单；macOS 菜单栏使用营火轮廓模板，点击显示菜单。关闭窗口只隐藏，菜单的「退出桌面应用」不停止 Server。CI 的 `desktop` 作业在 Windows 和 macOS 构建并运行上述验证。测试使用独立的实例标识，实际启动第二个进程，检查原窗口恢复且保留所在页面；不替代系统菜单的人工指针、键盘和辅助功能验收。

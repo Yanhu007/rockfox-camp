@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { githubEnvironment } from '../auth.mjs';
 import { verifyPayload } from '../packages/bootstrap/payload.mjs';
-import { artifactName, nativeTarget, verifyCliArchive } from './release.mjs';
+import { artifactName, nativeTarget, verifyCliArchive, verifyNativeModules } from './release.mjs';
 import source from '../package.json' with { type: 'json' };
 
 const base = resolve(import.meta.dirname, '..');
@@ -20,6 +20,7 @@ const payload = await verifyPayload(runtime, source.version, cli.revision);
 if (cli.payloadSha256 !== payload.payloadSha256 || await nativeTarget(join(runtime, windows ? 'node.exe' : 'node')) !== target) {
   throw new Error('Restage the desktop runtime for this build.');
 }
+await verifyNativeModules(runtime, target);
 
 const kind = windows ? 'nsis' : 'dmg';
 const started = Date.now();

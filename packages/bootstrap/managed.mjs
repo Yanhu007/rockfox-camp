@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { chmod, copyFile, cp, lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, unlink } from 'node:fs/promises';
+import { chmod, copyFile, lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, unlink } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
@@ -7,6 +7,7 @@ import { ProxyError, writePrivate } from '../../state.mjs';
 import { runPowerShell } from '../../windows.mjs';
 import { stateId } from '../control-client/index.mjs';
 import { CONTROL_VERSION, STATE_FORMAT } from '../contracts/operations.mjs';
+import { copyWindowsDependencies } from './dependencies.mjs';
 import { CLI_PACKAGE, moveRuntime, sha256, verifyPayload } from './payload.mjs';
 import manifest from '../../package.json' with { type: 'json' };
 
@@ -153,15 +154,7 @@ export async function stageRuntime(root, directory, port, { repair = false } = {
       }
       if (windows) {
         verifyBroker(source);
-        await cp(join(source, 'node_modules'), join(staging, 'node_modules'), {
-          recursive: true,
-          async filter(path) {
-            if (basename(path).startsWith('.')) return false;
-            const info = await lstat(path);
-            if (!info.isDirectory() && !info.isFile()) throw new ProxyError('RUNTIME_DIRECTORY_UNSAFE', 403);
-            return true;
-          },
-        });
+        await copyWindowsDependencies(source, staging);
       }
       await copyFile(process.execPath, join(staging, executable));
       if (!windows) await chmod(join(staging, executable), 0o700);

@@ -138,7 +138,7 @@ Antigravity 的「详情」显示各自的配置路径和目标。「仅保存�
 
 ### 独立候选包的运行目录
 
-`rockfox-camp-cli` 和桌面应用首次明确启动服务时，先验证已有实例；如需新建，则按用户及实际状态目录取得启动锁，复核端口，再将独立 Node、公共载荷及 Windows 生产依赖保存到版本目录。Windows 根目录为 `%LOCALAPPDATA%\Rockfox\CampServer\<目录标识>`，macOS 为 `~/Library/Application Support/Rockfox/CampServer/<目录标识>`。这是可执行文件目录，不存储网关密钥、账户或客户端配置。首次运行需要额外磁盘空间；单独卸载 CLI 或 App 不删除它。
+`rockfox-camp-cli` 和桌面应用首次明确启动服务时，先验证已有实例；如需新建，则按用户及实际状态目录取得启动锁，复核端口，再将独立 Node、公共载荷及 Windows 生产依赖保存到版本目录。新副本只复制本机架构的 MSAL 原生库，不改已有副本或 npm 安装目录。Windows 根目录为 `%LOCALAPPDATA%\Rockfox\CampServer\<目录标识>`，macOS 为 `~/Library/Application Support/Rockfox/CampServer/<目录标识>`。这是可执行文件目录，不存储网关密钥、账户或客户端配置。首次运行需要额外磁盘空间；单独卸载 CLI 或 App 不删除它。
 
 `current` 是指向 `versions` 中已选版本的目录联接或符号链接。固定入口使用 `current` 下的 `node.exe`（macOS 为 `node`）和 `packages/bootstrap/launcher.mjs`；加 `--check` 仅复核绑定、端口及内容摘要，不启动服务。`start` 未指定端口时使用已保存的端口；遇到不同端口、目录身份错误、内容损坏或不兼容状态，先核对服务和安装目录，不删除私人数据、不自动降级。前台 `serve` 仍由当前终端管理。此机制不会自行修改原有计划任务或 LaunchAgent。
 

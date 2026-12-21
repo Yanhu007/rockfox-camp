@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url';
 import { cliInstallation, upgradeBaseline } from './cli-install.mjs';
 import { desktopEnvironment } from './desktop-environment.mjs';
 import { verifyPayload } from '../packages/bootstrap/payload.mjs';
-import { verifyCliArchive } from '../scripts/release.mjs';
+import { verifyCliArchive, verifyNativeModules } from '../scripts/release.mjs';
 import source from '../package.json' with { type: 'json' };
 
 const name = 'rockfox-camp-cli';
@@ -252,6 +252,7 @@ try {
   assert.equal(selected.version, nextVersion);
   assert.notEqual(selected.slot, current.slot);
   assert.equal(selected.payloadSha256, repair.to.payloadSha256);
+  if (process.platform === 'win32') await verifyNativeModules(selected.slot, `windows-${process.arch}`);
   assert.equal(await readFile(join(current.slot, 'admin', 'app.js'), 'utf8'), 'changed');
   await assert.rejects(repairRuntime(options, repair.planId), { code: 'RUNTIME_PLAN_CHANGED' });
   assert.equal(starts, beforeRestart + 1);

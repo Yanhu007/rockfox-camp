@@ -91,6 +91,7 @@
 - [x] **M4.1** [公共载荷和发布清单](ci-and-release.md#公共载荷和发布清单)绑定版本、标签、源码、契约、状态格式与 SHA-256。实际 CLI 安装后复算摘要；[门禁测试](../test/release.test.mjs)用合成文件头覆盖四个 App 目标、平台/架构错配、重名、缺失及内容变化。签名和实装不计入此项。
 - [x] **M4.2a** [只读 CI 构建链](../.github/workflows/ci.yml)集中打包 CLI，四个原生目标装配同一公共归档；[安装验收](../test/verify-desktop-package.mjs)只在一次性托管运行器执行。Windows x64 与 ARM64 均已验证未签名 NSIS 安装、工作台和卸载。macOS 验收从临时目录的真实路径启动，不关闭 Tauri 的符号链接保护。
 - [x] **M4.2** [同一提交 `adc059d` 的只读 CI](https://github.com/Yanhu007/rockfox-camp/actions/runs/50835480215) 九项全部通过：CLI 共用一次构建，Windows x64/ARM64 NSIS 与 macOS x64/ARM64 DMG 均在托管机实装未签名候选。逐个目标验证了两种安装顺序、同一任务及退出后查询；模拟供应商、客户端安装与会话，无发布凭据。此记录不替代后续版本 CI、真实授权或 M4.3 签名验收。
+- [x] **M4.3a** [原生组件范围](../test/release.test.mjs)限制为目标系统和架构，拒绝缺失、额外或 PE 架构错误。Windows x64 实际 Release 运行目录的 npm 原生文件从 20 个减至 4 个（46,895,032 → 4,563,776 字节），已核对保留的许可文本、Broker 装载、双顺序混装与服务修复。未改变系统安装或宣称已获得再分发批准。
 - [ ] **M4.3** Windows x64/ARM64 NSIS 实装、签名及时间戳；macOS x64/ARM64 DMG 实装、签名、公证及装订；核查再分发许可。
 - [ ] **M4.4** npm 所有权与 OIDC、受保护环境、GitHub Release 草稿、来源证明、依赖清单、审批及渠道部分失败恢复演练。
 - [x] **M4.5a** Windows x64 [双归档演练](ci-and-release.md#跨版本升级演练)：已实装 `8b6340a` → `7b154cd`、`7b154cd` → `e2cc626`，验证共享实例、失败恢复、兼容回退、损坏副本修复、依次卸载两个 CLI 后用户数据及私有备份字节不变。三个提交均为 `0.1.0`，以不同的源码提交和载荷摘要区分；使用模拟上游和启动登记。Windows/macOS Node 24 CI 增设固定基线，不代表签名 App 已完成升级。

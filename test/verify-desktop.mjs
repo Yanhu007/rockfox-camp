@@ -7,6 +7,7 @@ import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
+import { verifyNativeModules } from '../scripts/release.mjs';
 import { cliInstallation } from './cli-install.mjs';
 import { desktopEnvironment, desktopHome } from './desktop-environment.mjs';
 
@@ -106,6 +107,7 @@ let app;
 let server;
 let browser;
 try {
+  await verifyNativeModules(runtime, `${windows ? 'windows' : 'macos'}-${process.arch}`);
   const { startCampServer } = await import(pathToFileURL(join(owner, 'packages', 'server', 'runtime.mjs')));
   const { serviceStatus } = await import(pathToFileURL(join(runtime, 'packages', 'bootstrap', 'service.mjs')));
   const { callCamp } = await import(pathToFileURL(join(runtime, 'packages', 'control-client', 'index.mjs')));

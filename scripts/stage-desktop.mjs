@@ -4,8 +4,9 @@ import { join, resolve } from 'node:path';
 import { githubEnvironment } from '../auth.mjs';
 import { CLIENT_REGISTRY } from '../clientRegistry.mjs';
 import { PROVIDER_DEFINITIONS } from '../providerRegistry.mjs';
+import { copyWindowsDependencies } from '../packages/bootstrap/dependencies.mjs';
 import { moveRuntime, verifyPayload } from '../packages/bootstrap/payload.mjs';
-import { artifactName, extractCliArchive, verifyCliArchive } from './release.mjs';
+import { artifactName, extractCliArchive, verifyCliArchive, verifyNativeModules } from './release.mjs';
 import source from '../package.json' with { type: 'json' };
 
 const npm = process.env.npm_execpath;
@@ -27,11 +28,12 @@ try {
   const options = { cwd: stage, env: githubEnvironment(), stdio: 'inherit' };
   // Assemble the native dependencies for this host from the lock, not the development node_modules.
   if (windows) {
-    for (const name of ['package.json', 'package-lock.json']) await copyFile(join(base, name), join(stage, name));
-    execFileSync(process.execPath, [npm, 'ci', '--omit=dev', '--no-audit', '--no-fund'], options);
-    await rm(join(stage, 'package-lock.json'));
-    await rm(join(stage, 'node_modules', '.package-lock.json'), { force: true });
-    await rm(join(stage, 'node_modules', '.bin'), { recursive: true, force: true });
+    const install = join(stage, 'dependencies');
+    await mkdir(install);
+    for (const name of ['package.json', 'package-lock.json']) await copyFile(join(base, name), join(install, name));
+    execFileSync(process.execPath, [npm, 'ci', '--omit=dev', '--no-audit', '--no-fund'], { ...options, cwd: install });
+    await copyWindowsDependencies(install, stage);
+    await rm(install, { recursive: true, maxRetries: 5 });
   }
   await extractCliArchive(archive, stage);
   const payload = await verifyPayload(stage, source.version, record.revision);
@@ -39,6 +41,7 @@ try {
   const node = windows ? 'node.exe' : 'node';
   await copyFile(process.execPath, join(stage, node));
   if (!windows) await chmod(join(stage, node), 0o755);
+  await verifyNativeModules(stage, `${windows ? 'windows' : 'macos'}-${process.arch}`);
   await cp(join(desktop, 'ui'), join(gen, 'ui'), { recursive: true });
   await copyFile(join(stage, 'admin', 'camp.svg'), join(gen, 'ui', 'camp.svg'));
   const links = ['https://cli.github.com/', ...CLIENT_REGISTRY.map(client => client.url), ...PROVIDER_DEFINITIONS

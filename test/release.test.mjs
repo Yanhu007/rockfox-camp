@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import source from '../package.json' with { type: 'json' };
+import { copyWindowsDependencies } from '../packages/bootstrap/dependencies.mjs';
 import { describePayload, verifyPayload } from '../packages/bootstrap/payload.mjs';
 import { artifactName, assembleRelease, extractCliArchive, recordApp, recordArtifact, releaseManifest } from '../scripts/release.mjs';
 
@@ -37,6 +38,40 @@ function header(target) {
     data.writeUInt32LE(target.endsWith('x64') ? 0x01000007 : 0x0100000c, 4);
   }
   return data;
+}
+
+async function checkWindowsModules(root, runtime, target, record) {
+  const arch = target.slice('windows-'.length);
+  const input = join(root, `dependencies-${arch}`);
+  const modules = join(input, 'node_modules');
+  const msal = '@azure/msal-node-runtime/dist';
+  const dpapi = '@azure/msal-node-extensions/bin';
+  async function add(path, bytes) {
+    const file = join(modules, path);
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, bytes);
+  }
+  for (const cpu of ['x64', 'arm64']) {
+    await add(`${dpapi}/${cpu}/dpapi.node`, header(`windows-${cpu}`));
+    await add(`${msal}/windows/${cpu}/msal-node-runtime.node`, header(`windows-${cpu}`));
+    await add(`${msal}/windows/${cpu}/${cpu === 'arm64' ? 'msalruntime_arm64' : 'msalruntime'}.dll`, header(`windows-${cpu}`));
+  }
+  await add(`${msal}/macos/arm64/msal-node-runtime.node`, header('macos-arm64'));
+  await add(`${msal}/linux/ubuntu/x64/libmsalruntime.so`, 'fixture');
+  await add(`${msal}/linux/NOTICE`, 'keep');
+  await assert.rejects(record(), /Missing native dependencies/);
+  await assert.rejects(copyWindowsDependencies(input, join(root, `missing-${arch}`), arch), { code: 'M365_BROKER_NOT_INSTALLED' });
+  await add('keytar/build/Release/keytar.node', header(target));
+  await copyWindowsDependencies(input, runtime, arch);
+  assert.equal(await readFile(join(runtime, 'node_modules', msal, 'linux', 'NOTICE'), 'utf8'), 'keep');
+  const addon = join(runtime, 'node_modules', dpapi, arch, 'dpapi.node');
+  await writeFile(addon, header('windows-x86'));
+  await assert.rejects(record(), /target mismatch/);
+  await writeFile(addon, header(target));
+  const extra = join(runtime, 'node_modules', 'extra.dll');
+  await writeFile(extra, header(target));
+  await assert.rejects(record(), /Unexpected native dependency/);
+  await rm(extra);
 }
 
 test('five records bind the actual files, shared payload, native architectures and one revision', async t => {
@@ -73,6 +108,7 @@ test('five records bind the actual files, shared payload, native architectures a
     await writeFile(node, header(windows ? 'macos-x64' : 'windows-arm64'));
     await assert.rejects(record(), /targets differ/);
     await writeFile(node, header(target));
+    if (windows) await checkWindowsModules(root, runtime, target, record);
     records.push(await record());
   }
   const release = await releaseManifest(dir, tag, revision);

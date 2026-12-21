@@ -9,7 +9,7 @@ import { pathToFileURL } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
 import { githubEnvironment } from '../auth.mjs';
 import { verifyPayload } from '../packages/bootstrap/payload.mjs';
-import { artifactName, desktopPaths, nativeTarget, recordApp, verifyCliArchive } from '../scripts/release.mjs';
+import { artifactName, desktopPaths, nativeTarget, recordApp, verifyCliArchive, verifyNativeModules } from '../scripts/release.mjs';
 import { desktopEnvironment, desktopHome } from './desktop-environment.mjs';
 import { cliInstallation, upgradeBaseline } from './cli-install.mjs';
 import source from '../package.json' with { type: 'json' };
@@ -36,6 +36,7 @@ function run(home, command, args) {
 
 async function installCandidate(home, install) {
   if (unpacked) {
+    await verifyNativeModules(desktopPaths(release).runtime, target);
     if (windows) {
       await mkdir(install);
       await copyFile(desktopPaths(release).binary, desktopPaths(install).binary);

@@ -1,9 +1,10 @@
 import { execFileSync } from 'node:child_process';
 import { lstat, open, readFile, readdir, writeFile } from 'node:fs/promises';
-import { basename, join, resolve } from 'node:path';
+import { basename, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { githubEnvironment } from '../auth.mjs';
+import { nativeModuleFile, windowsNativeModules } from '../packages/bootstrap/dependencies.mjs';
 import { checkRevision, CLI_PACKAGE, sha256, verifyPayload } from '../packages/bootstrap/payload.mjs';
 import { CONTROL_VERSION, STATE_FORMAT } from '../packages/contracts/operations.mjs';
 import source from '../package.json' with { type: 'json' };
@@ -95,6 +96,20 @@ export function desktopPaths(installed, platform = process.platform) {
   return { binary, runtime, node: join(runtime, windows ? 'node.exe' : 'node') };
 }
 
+export async function verifyNativeModules(runtime, target) {
+  const expected = new Set(target.startsWith('windows-')
+    ? windowsNativeModules(target.slice('windows-'.length)).map(name => `node_modules/${name}`) : []);
+  for (const entry of await readdir(runtime, { recursive: true, withFileTypes: true })) {
+    if (!nativeModuleFile(entry.name)) continue;
+    const file = join(entry.parentPath, entry.name);
+    const name = relative(runtime, file).split(sep).join('/');
+    if (name === 'node.exe' && target.startsWith('windows-')) continue;
+    if (!entry.isFile() || !expected.delete(name)) throw new Error(`Unexpected native dependency: ${name}`);
+    if (await nativeTarget(file) !== target) throw new Error(`Native dependency target mismatch: ${name}`);
+  }
+  if (expected.size) throw new Error(`Missing native dependencies: ${[...expected].join(', ')}`);
+}
+
 export async function recordApp(file, installed, platform = process.platform) {
   const windows = platform === 'win32';
   const { binary, runtime, node } = desktopPaths(installed, platform);
@@ -102,6 +117,7 @@ export async function recordApp(file, installed, platform = process.platform) {
   if (!target.startsWith(windows ? 'windows-' : 'macos-') || await nativeTarget(node) !== target) {
     throw new Error('App and embedded Node targets differ');
   }
+  await verifyNativeModules(runtime, target);
   if (windows) {
     if (!(await nativeTarget(file)).startsWith('windows-')) throw new Error('Expected a Windows installer');
   } else {
