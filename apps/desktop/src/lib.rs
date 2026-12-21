@@ -1,7 +1,11 @@
 use serde_json::Value;
 use std::{path::Path, process::Command, sync::Mutex};
 use tauri::{
-    webview::NewWindowResponse, Manager, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+    image::Image,
+    menu::MenuBuilder,
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    webview::NewWindowResponse,
+    AppHandle, Manager, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
 };
 
 #[derive(Default)]
@@ -121,11 +125,96 @@ async fn connect(window: WebviewWindow, start: bool) -> Result<(), String> {
         .map_err(|_| "PORTAL_UNAVAILABLE".into())
 }
 
-pub fn build() -> tauri::Result<tauri::App> {
+fn show_main(app: &AppHandle) -> tauri::Result<()> {
+    #[cfg(target_os = "macos")]
+    app.show()?;
+    if let Some(window) = app.get_webview_window("main") {
+        if window.is_minimized()? {
+            window.unminimize()?;
+        }
+        window.show()?;
+        window.set_focus()?;
+    }
+    Ok(())
+}
+
+fn activate(app: &AppHandle) {
+    if show_main(app).is_err() {
+        eprintln!("CAMP_WINDOW_ACTIVATION_FAILED");
+    }
+}
+
+fn tray_icon() -> Image<'static> {
+    let icon = tauri::include_image!("../../docs/brand/camp/transparent/camp-32.png");
+    if cfg!(target_os = "macos") {
+        let mut rgba = icon.rgba().to_vec();
+        for pixel in rgba.chunks_exact_mut(4) {
+            pixel[..3].fill(0);
+        }
+        return Image::new_owned(rgba, icon.width(), icon.height());
+    }
+    icon
+}
+
+fn install_tray(app: &tauri::App) -> tauri::Result<()> {
+    let menu = MenuBuilder::new(app)
+        .text("camp.open", "打开 Rockfox Camp")
+        .separator()
+        .text("camp.quit", "退出桌面应用")
+        .build()?;
+    TrayIconBuilder::with_id("camp")
+        .tooltip("Rockfox Camp")
+        .icon(tray_icon())
+        .icon_as_template(cfg!(target_os = "macos"))
+        .menu(&menu)
+        .show_menu_on_left_click(cfg!(target_os = "macos"))
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            "camp.open" => activate(app),
+            "camp.quit" => app.exit(0),
+            _ => (),
+        })
+        .on_tray_icon_event(|tray, event| {
+            if cfg!(windows)
+                && matches!(
+                    event,
+                    TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    }
+                )
+            {
+                activate(tray.app_handle());
+            }
+        })
+        .build(app)?;
+    Ok(())
+}
+
+pub fn on_event(_app: &AppHandle, _event: tauri::RunEvent) {
+    #[cfg(target_os = "macos")]
+    if matches!(_event, tauri::RunEvent::Reopen { .. }) {
+        activate(_app);
+    }
+}
+
+pub fn build(context: tauri::Context<tauri::Wry>) -> tauri::Result<tauri::App> {
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            activate(app)
+        }))
         .manage(Portal::default())
         .invoke_handler(tauri::generate_handler![connect])
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                if window.hide().is_err() {
+                    eprintln!("CAMP_WINDOW_HIDE_FAILED");
+                }
+            }
+        })
         .setup(|app| {
+            install_tray(app)?;
             let handle = app.handle().clone();
             WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title("Rockfox Camp")
@@ -140,7 +229,7 @@ pub fn build() -> tauri::Result<tauri::App> {
                 .build()?;
             Ok(())
         })
-        .build(tauri::generate_context!())
+        .build(context)
 }
 
 #[cfg(test)]

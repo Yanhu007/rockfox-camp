@@ -1,7 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
-    rockfox_camp::build()
+    rockfox_camp::build(tauri::generate_context!())
         .expect("Unable to start Rockfox Camp")
-        .run(|_, _| {});
+        .run(rockfox_camp::on_event);
 }

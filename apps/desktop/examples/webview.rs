@@ -15,7 +15,8 @@ fn wait_for(window: &WebviewWindow, condition: &str) -> Result<()> {
         window.eval_with_callback(condition, move |value| {
             let _ = tx.send(value);
         })?;
-        if rx.recv_timeout(Duration::from_secs(3))? == "true" {
+        // WKWebView may queue a script without a callback during the initial navigation.
+        if rx.recv_timeout(Duration::from_secs(3)).as_deref() == Ok("true") {
             return Ok(());
         }
         if Instant::now() >= deadline {
@@ -32,6 +33,17 @@ fn checkpoint(stage: &str) -> Result<()> {
     io::stdin().read_line(&mut line)?;
     if line.trim() != "continue" {
         return Err("Missing test fixture".into());
+    }
+    Ok(())
+}
+
+fn wait_visible(window: &WebviewWindow, visible: bool) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while window.is_visible()? != visible || (visible && window.is_minimized()?) {
+        if Instant::now() >= deadline {
+            return Err("Window visibility did not change".into());
+        }
+        thread::sleep(Duration::from_millis(50));
     }
     Ok(())
 }
@@ -53,6 +65,16 @@ fn check(window: &WebviewWindow) -> Result<()> {
         window,
         "document.querySelector('h1')?.textContent.trim() === '客户端接入'",
     )?;
+    if window.app_handle().tray_by_id("camp").is_none() {
+        return Err("Missing system menu".into());
+    }
+    window.close()?;
+    wait_visible(window, false)?;
+    checkpoint("hidden")?;
+    wait_visible(window, true)?;
+    if window.app_handle().webview_windows().len() != 1 {
+        return Err("A second window was created".into());
+    }
     checkpoint(window.url()?.as_str())
 }
 
@@ -60,8 +82,12 @@ fn main() -> Result<()> {
     if std::env::var_os("COPILOT_PROXY_HOME").is_none() {
         return Err("Run npm run verify:desktop".into());
     }
-    rockfox_camp::build()?.run(|app, event| {
+    let mut context = tauri::generate_context!();
+    let id: u32 = std::env::var("CAMP_WEBVIEW_TEST_ID")?.parse()?;
+    context.config_mut().identifier = format!("com.rockfox.camp.test{id}");
+    rockfox_camp::build(context)?.run(|app, event| {
         if !matches!(event, tauri::RunEvent::Ready) {
+            rockfox_camp::on_event(app, event);
             return;
         }
         let window = app.get_webview_window("main").expect("No main window");

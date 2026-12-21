@@ -23,6 +23,7 @@ const directory = join(home, 'state');
 const descriptor = join(directory, 'camp-control.json');
 Object.assign(env, {
   HOME: home, USERPROFILE: home, LOCALAPPDATA: home, APPDATA: home,
+  CAMP_WEBVIEW_TEST_ID: String(process.pid),
   GH_CONFIG_DIR: join(home, 'gh'), COPILOT_PROXY_HOME: directory, WEBVIEW2_USER_DATA_FOLDER: join(home, 'webview'),
 });
 
@@ -54,15 +55,19 @@ try {
         providers: { setCatalogChangeListener() {}, startCatalogRefresh() {}, close() {}, providerDefinitions: () => [] },
       });
       info = await serviceStatus({ directory });
+    } else if (step === 'hidden') {
+      assert.equal((await serviceStatus({ directory })).instanceId, info.instanceId);
+      const second = spawn(exe, [], { cwd: home, env, stdio: 'ignore', timeout: 15_000 });
+      assert.deepEqual(await once(second, 'exit'), [0, null]);
     } else {
       assert.equal(step, `${server.url}/admin#clients`);
     }
     app.stdin.write('continue\n');
   }
   assert.deepEqual(await exit, [0, null]);
-  assert.deepEqual(stages, ['offline', 'incompatible', 'ready', `${server.url}/admin#clients`]);
+  assert.deepEqual(stages, ['offline', 'incompatible', 'ready', 'hidden', `${server.url}/admin#clients`]);
   assert.equal((await serviceStatus({ directory })).instanceId, info.instanceId);
-  console.log('Native WebView: recovery, version conflict, verified Portal navigation and independent Server lifetime passed.');
+  console.log('Native shell: recovery, verified Portal, tray, single-instance restore and independent Server lifetime passed.');
 } finally {
   if (app?.pid && app.exitCode === null && !app.signalCode) {
     const exit = once(app, 'exit');
