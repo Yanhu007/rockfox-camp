@@ -369,6 +369,8 @@ export async function writeModelCatalogCache(directory, value) {
   );
 }
 
+export const AUDIT_SOURCE = 'copilot-proxy';
+
 export async function createAudit(directory) {
   const path = join(directory, 'gateway.log');
   const handle = await open(path, 'a', 0o600);
@@ -377,7 +379,7 @@ export async function createAudit(directory) {
   let queue = Promise.resolve();
   return async record => {
     // Keep diagnostics bounded without retaining prompts, URLs, model payloads or credentials.
-    const line = JSON.stringify({ timestamp: new Date().toISOString(), source: 'copilot-proxy', ...record });
+    const line = JSON.stringify({ timestamp: new Date().toISOString(), source: AUDIT_SOURCE, ...record });
     const write = queue.then(async () => {
       if ((await stat(path)).size > 5 * 1024 * 1024) await rename(path, `${path}.1`);
       const file = await open(path, 'a', 0o600);

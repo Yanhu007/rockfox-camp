@@ -935,6 +935,35 @@ test('a short log window preserves append order for same-millisecond requests af
   assert.deepEqual(log.data.map(row => row.id), ['second', 'last']);
 });
 
+test('the same diagnostic has identical provenance and timestamp before and after the audit flush', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'camp-pending-audit-'));
+  const persist = await createAudit(directory);
+  const gate = Promise.withResolvers();
+  let written;
+  const gateway = await startGateway({
+    key, directory, home: directory, env: {}, providers: {}, port: 0,
+    audit(record) {
+      written = gate.promise.then(() => persist(record));
+      return written;
+    },
+  });
+  t.after(async () => {
+    gate.resolve();
+    await gateway.close();
+    await rm(directory, { recursive: true, force: true });
+  });
+  const response = await fetch(`${gateway.url}/health`, { headers: { 'x-api-key': key, 'X-Rockfox-Source': 'admin' } });
+  assert.equal(response.status, 200);
+  const requestId = response.headers.get('x-request-id');
+  const read = async () => (await gateway.invoke('logs.list', { requestId })).matched;
+  const pending = await read();
+  assert.equal(pending.source, 'copilot-proxy');
+  assert.equal(pending.requestSource, 'admin');
+  gate.resolve();
+  await written;
+  assert.deepEqual(await read(), pending);
+});
+
 test('Codex restart status follows managed content, not startup rewrites or unrelated preferences', async t => {
   let startedAt = Date.now() - 60000;
   const f = await fixture(t, { detect: async () => ({ status: 'installed', running: true, startedAt }) });

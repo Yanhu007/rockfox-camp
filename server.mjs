@@ -1,7 +1,7 @@
 import { createServer } from 'node:http';
 import { timingSafeEqual, randomUUID, createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { ProxyError } from './state.mjs';
+import { AUDIT_SOURCE, ProxyError } from './state.mjs';
 import { requestJson, requestObject } from './inferenceRequest.mjs';
 import { createAntigravityEndpoint } from './antigravity.mjs';
 import { allowsClientPath, clientAuthenticator } from './clientIdentity.mjs';
@@ -754,7 +754,8 @@ export async function startGateway({
       controllers.delete(controller);
       if (admitted) active--;
       try {
-        const terminal = { id, requestSource, action, provider, outcome, phase, code, status: status ?? res.statusCode,
+        const terminal = { id, timestamp: new Date().toISOString(), requestSource, action, provider, outcome, phase, code,
+          status: status ?? res.statusCode,
           ...(clientId && ['responses', 'messages', 'chat'].includes(action) ? { clientId } : {}),
           durationMs: Date.now() - started, bytes, ...rejection,
           ...(model ? { model, wire: action, stream } : {}),
@@ -766,7 +767,7 @@ export async function startGateway({
             : {}),
           ...(Number.isFinite(modelCount) ? { modelCount } : {}),
           ...(cacheTtlAdaptations ? { cacheTtlAdaptations } : {}) };
-        admin.record(terminal);
+        admin.record({ source: AUDIT_SOURCE, ...terminal });
         await audit(terminal);
       } catch {
         closing = true;
