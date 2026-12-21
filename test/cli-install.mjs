@@ -8,11 +8,11 @@ import { desktopEnvironment } from './desktop-environment.mjs';
 
 const execute = promisify(execFile);
 
-export function cliInstallation(prefix, directory) {
+export function cliInstallation(prefix, directory, home = join(prefix, 'home')) {
   const windows = process.platform === 'win32';
   const root = windows ? join(prefix, 'node_modules', CLI_PACKAGE) : join(prefix, 'lib', 'node_modules', CLI_PACKAGE);
   const env = { ...githubEnvironment(), COPILOT_PROXY_HOME: directory };
-  const commandEnv = desktopEnvironment(join(prefix, 'home'));
+  const commandEnv = desktopEnvironment(home);
   commandEnv.PATH = `${dirname(process.execPath)}${delimiter}${commandEnv.PATH}`;
   commandEnv.COPILOT_PROXY_HOME = directory;
   const npmRun = (...args) => {

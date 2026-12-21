@@ -59,10 +59,10 @@ export async function recordArtifact(file, target, payload) {
   return record;
 }
 
-export async function verifyCliArchive(file, revision = process.env.GITHUB_SHA) {
+export async function verifyCliArchive(file, revision = process.env.GITHUB_SHA, version = source.version) {
   const record = JSON.parse(await readFile(file + suffix, 'utf8'));
-  if (record.target !== 'cli' || record.name !== artifactName(source.version, 'cli') || record.name !== basename(file)
-    || record.version !== source.version || record.protocol !== CONTROL_VERSION || record.stateFormat !== STATE_FORMAT
+  if (record.target !== 'cli' || record.name !== artifactName(version, 'cli') || record.name !== basename(file)
+    || record.version !== version || record.protocol !== CONTROL_VERSION || record.stateFormat !== STATE_FORMAT
     || (revision !== undefined && record.revision !== revision)
     || (await lstat(file)).size !== record.size || await sha256(file) !== record.sha256) {
     throw new Error('CLI archive does not match its build record');

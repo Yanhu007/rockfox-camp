@@ -9,6 +9,9 @@ on:
 permissions:
   contents: read
 
+env:
+  CAMP_UPGRADE_BASE: 7b154cd7c2f931e23eac69c755eeb25436bca5aa
+
 jobs:
   payload:
     runs-on: ubuntu-latest
@@ -28,6 +31,25 @@ jobs:
           path: |
             dist/rockfox-camp-cli-*.tgz
             dist/rockfox-camp-cli-*.tgz.camp.json
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ env.CAMP_UPGRADE_BASE }}
+          path: upgrade-baseline
+          persist-credentials: false
+      - name: Package the pinned upgrade fixture separately from the current candidate
+        working-directory: upgrade-baseline
+        run: |
+          test "$(env -u GH_TOKEN -u GITHUB_TOKEN git rev-parse HEAD)" = "$CAMP_UPGRADE_BASE"
+          GITHUB_SHA="$CAMP_UPGRADE_BASE" npm run pack:cli
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rockfox-camp-upgrade-baseline
+          path: |
+            upgrade-baseline/dist/rockfox-camp-cli-*.tgz
+            upgrade-baseline/dist/rockfox-camp-cli-*.tgz.camp.json
           if-no-files-found: error
           retention-days: 1
           compression-level: 0
@@ -113,6 +135,15 @@ jobs:
       - run: npm pack --dry-run
       - if: runner.os == 'macOS' || runner.os == 'Windows'
         run: npm run verify:cli
+      - if: matrix.node == '24.x' && (runner.os == 'macOS' || runner.os == 'Windows')
+        uses: actions/download-artifact@v8
+        with:
+          name: rockfox-camp-upgrade-baseline
+          path: dist/upgrade-from
+      - if: matrix.node == '24.x' && (runner.os == 'macOS' || runner.os == 'Windows')
+        name: Verify upgrade, rollback, repair and uninstall against the shared candidate
+        shell: bash
+        run: npm run verify:cli -- dist/upgrade-from/rockfox-camp-cli-*.tgz dist/rockfox-camp-cli-*.tgz
       - if: runner.os == 'macOS' && matrix.node == '24.x'
         name: Check the installed artifact in Chromium and WebKit
         shell: bash

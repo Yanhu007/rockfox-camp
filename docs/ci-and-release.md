@@ -8,6 +8,12 @@
 
 在根目录依次执行 `npm run pack:cli` 和 `npm run verify:cli`。第一步校验源文件，将运行模块、Portal、说明和许可打入 `dist/rockfox-camp-cli-<version>.tgz`。第二步在临时全局前缀中实际安装同一个包，核对两个命令、离线状态、模拟服务、管理页面与六个客户端，并验证卸载保留私有数据。自定义输出目录用 `npm run pack:cli -- --out DIR`，验证时用 `npm run verify:cli -- ARCHIVE`。这些命令不发布 npm 包或修改正式服务。
 
+### 跨版本升级演练
+
+分别从两份干净提交用 `npm run pack:cli -- --revision FULL_SHA` 制作归档，保留各自的 `.tgz.camp.json`。在目标版本的源码目录执行 `npm run verify:cli -- OLD_ARCHIVE NEW_ARCHIVE`。仅使用可信归档；演练会安装并执行两个包。要求提交和公共载荷摘要均不同、协议和状态代次兼容，允许尚未发版的两个提交使用同一版本号。Windows PowerShell 可用 `npm.cmd run pack:cli '--' '--revision' $SHA` 保留参数分隔符。
+
+两个安装前缀共享一个临时用户目录。分别核对新旧 CLI 读到的实例、切换与回退计划，用装入版本目录的 Server 运行模拟供应商，注入激活失败，再演练正常升级、回退和卸载。损坏副本由剩下的新版安装负责修复及校验；最后移除新版，再由独立启动器执行 `--check`。逐字节比对密钥、账户、用量、客户端成员、Antigravity 选择和 HTTPS 身份及私有备份；Codex 配置与模型文件、VS Code 模型文件在原位置比对，不纳入服务备份。演练不调用真实认证、不改系统启动项，也不是签名 App 的版本覆盖安装。
+
 ## 公共载荷和发布清单
 
 CLI 归档是两个产品共享的业务载荷。打包前统一文本换行为 LF，避免 npm 安装时改写 Windows 上的命令首行。包内 `package.json` 的 `camp` 字段记录源码提交、控制协议、整个状态目录的兼容代次、文件清单及其 SHA-256。兼容代次不是单个文件的版本号，无法安全回退的状态变更须提升 `STATE_FORMAT`。运行时的 `status --json` 可核对相同标识。原生启动器、Node 和平台依赖不计入共享摘要，由最终制品摘要覆盖。
@@ -53,7 +59,7 @@ npm run verify:desktop
 
 ## 持续集成
 
-`payload` 只生成一次 CLI 归档和构建记录，供同一工作流的其他作业下载，保留一天。`gateway` 在临时全局前缀安装该归档，浏览器检查也读取实际安装目录。`desktop` 使用 `npm run stage:desktop:from-cli` 核对并解包同一份载荷，不再重新打包 CLI。工作流只申请 `contents: read`，检出不保留 Git 凭据；不向外部 PR 提供签名、npm 或发布凭据。
+`payload` 只生成一次当前 CLI 归档和构建记录，供同一工作流的其他作业下载，保留一天。固定的 `CAMP_UPGRADE_BASE` 在单独的检出目录核对源码并单独打包，只作为测试输入，不能用作本次候选。`gateway` 在临时全局前缀安装当前归档，Windows 和 macOS 的 Node 24 作业另做[跨版本升级演练](#跨版本升级演练)，浏览器检查也读取实际安装目录。`desktop` 使用 `npm run stage:desktop:from-cli` 核对并解包同一份当前载荷，不再重新打包 CLI。工作流只申请 `contents: read`，检出不保留 Git 凭据；不向外部 PR 提供签名、npm 或发布凭据。
 
 `npm run bundle:desktop` 使用锁定的开发依赖 Tauri CLI 从已装配的资源构建**未签名的测试候选**，输出到 `dist/`，不是可分发版本。开发机可在 `npm run build:desktop` 后执行该命令，再运行 `node test/verify-desktop-package.mjs --unpacked` 检查解包前的 Release 程序，不注册安装。`npm run verify:bundle` 仅用于一次性 GitHub 托管运行器：Windows 安装当前用户 NSIS 后卸载，macOS 挂载 DMG 并复制 `.app` 到临时目录。两者核对实际目标、内置 Node 和公共载荷，用模拟 Server 观察到已安装应用成功读取受会话保护的工作台状态。Windows 还检查 Broker 模块导出，不登录。未签名安装包不上传；签名、公证、许可和完整升级验收单独跟踪。
 
