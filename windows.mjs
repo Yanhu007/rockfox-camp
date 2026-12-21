@@ -5,6 +5,7 @@ import { win32 } from 'node:path';
 const WORKER_MAX_AGE_MS = 24 * 60 * 60_000;
 const WORKER_MAX_CALLS = 500;
 const WORKER_READY = '__ROCKFOX_READY__';
+const WORKER_READ = '__ROCKFOX_READ__';
 const WORKER_LOOP = `
 $ErrorActionPreference = 'Stop'
 $utf8 = [Text.UTF8Encoding]::new($false)
@@ -14,7 +15,8 @@ $writer.AutoFlush = $true
 $writer.WriteLine('${WORKER_READY}')
 while ($null -ne ($line = $reader.ReadLine())) {
   if (!$line) { continue }
-  $req = $line | ConvertFrom-Json
+  $writer.WriteLine('${WORKER_READ}')
+  $req = ConvertFrom-Json -InputObject $line
   $id = $req.id
   $saved = @{}
   try {
@@ -100,6 +102,10 @@ function ensureWorker() {
         continue;
       }
       if (!instance.pending) continue;
+      if (line === WORKER_READ) {
+        instance.pending.received = true;
+        continue;
+      }
       const prefix = `__ROCKFOX_RES_${instance.pending.id}__ `;
       if (!line.startsWith(prefix)) continue;
       const rest = line.slice(prefix.length);
@@ -137,9 +143,10 @@ function runOnWorker(script, vars, timeout) {
     const id = randomUUID().replaceAll('-', '');
     const timer = setTimeout(() => {
       if (inst.pending?.id === id) {
+        const phase = !inst.ready ? 'worker startup' : inst.pending.received ? 'command' : 'worker input';
         inst.pending = null;
         destroyWorker(inst);
-        reject(new Error(`PowerShell ${inst.ready ? 'command' : 'worker startup'} timed out after ${timeout}ms`));
+        reject(new Error(`PowerShell ${phase} timed out after ${timeout}ms`));
       }
     }, timeout);
     timer.unref?.();
@@ -150,8 +157,8 @@ function runOnWorker(script, vars, timeout) {
       ...(vars ? { vars } : {}),
     });
     // Do not send the first request until the worker owns both redirected streams.
-    const send = () => inst.child.stdin.write(`${payload}\n`);
-    inst.pending = { id, resolve, reject, timer, send };
+    const send = () => inst.child.stdin.write(`${payload}\r\n`);
+    inst.pending = { id, resolve, reject, timer, send, received: false };
     if (inst.ready) send();
   })).finally(() => {
     if (worker && !worker.pending) {
