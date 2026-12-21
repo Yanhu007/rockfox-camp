@@ -216,6 +216,25 @@ test('CLI refuses a stale VS Code plan and preserves the native key reference', 
     assert.equal(bill.month, 7);
     assert.equal(bill.aiCredits.status, 'forbidden');
   });
+
+  test('CLI diagnostics filter by source and account, resolve rotated IDs and omit non-diagnostic data', async t => {
+    const { cli, directory } = await fixture(t);
+    const row = { timestamp: new Date().toISOString(), provider: 'github-personal', providerAccount: 'demo',
+      requestSource: 'client', model: 'private-model', action: 'responses', outcome: 'failure', status: 429, id: 'first',
+      body: 'fixture-private', usage: { totalTokens: 2, extra: 'fixture-private' } };
+    await writeFile(join(directory, 'gateway.log.1'), JSON.stringify(row));
+    await writeFile(join(directory, 'gateway.log'), JSON.stringify({ ...row, id: 'second', requestSource: 'admin' }));
+    const filtered = await cli(['logs', 'list', '--source', 'client', '--provider', row.provider, '--account', 'demo', '--outcome', 'issues']);
+    assert.deepEqual(filtered.data.map(r => r.id), ['first']);
+    const exact = await cli(['logs', 'show', 'first']);
+    assert.equal(exact.id, 'first');
+    assert.deepEqual(exact.usage, { totalTokens: 2 });
+    assert(!JSON.stringify(exact).includes('fixture-private'));
+    const summary = await cli(['logs', 'summary', '--search', 'private-model']);
+    assert.equal(summary.data.length, 2);
+    assert(!/private|demo/.test(JSON.stringify(summary)));
+    assert.equal((await cli(['logs', 'show', 'missing'], 1)).code, 'ROTATED_OR_MISSING');
+  });
   const cmd = ['clients', 'connect', 'vscode', '--provider', 'github', '--account', 'demo'];
   assert.equal((await cli([...cmd, '--confirm'], 6)).code, 'VSCODE_GROUP_NOT_FOUND');
   const folder = join(home, 'Library', 'Application Support', 'Code', 'User');

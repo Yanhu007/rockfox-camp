@@ -13,6 +13,7 @@ import { accountCommands } from './accounts.mjs';
 import { modelCommands } from './models.mjs';
 import { clientCommands } from './clients.mjs';
 import { usageCommands } from './usage.mjs';
+import { diagnosticCommands } from './diagnostics.mjs';
 
 const labels = {
   SERVER_NOT_RUNNING: '本机服务未运行。请先运行 rockfox-camp start。',
@@ -27,6 +28,7 @@ const labels = {
   CONFIRMATION_REQUIRED: '此操作需要明确确认。',
   OPERATION_CANCELLED: '已取消。',
   BROWSER_OPEN_FAILED: '未能打开浏览器，请用 rockfox-camp portal --print-url 查看地址。',
+  ROTATED_OR_MISSING: '请求记录不存在或已轮转，未用其他请求替代。',
 };
 
 async function portal({ options, values }) {
@@ -80,6 +82,7 @@ export const commands = {
   ...modelCommands,
   ...clientCommands,
   ...usageCommands,
+  ...diagnosticCommands,
 };
 
 const booleanFlags = new Set(['json', 'no-input', 'help', 'print-url', 'confirm', 'refresh',

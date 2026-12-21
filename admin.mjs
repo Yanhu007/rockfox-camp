@@ -500,6 +500,29 @@ async function inspectClients({ directory, home, platform, env, url, m365Support
   };
 }
 
+const diagnosticFields = [
+  'timestamp', 'id', 'source', 'requestSource', 'action', 'provider', 'outcome', 'phase', 'code', 'status',
+  'clientId', 'durationMs', 'bytes', 'model', 'wire', 'stream', 'providerAccount', 'githubAccount',
+  'firstTokenMs', 'modelCount', 'cacheTtlAdaptations', 'reason', 'upstreamCode', 'restartRequired', 'target',
+];
+
+function diagnosticRecord(record) {
+  const result = {};
+  for (const key of diagnosticFields) {
+    if (['string', 'boolean', 'number'].includes(typeof record[key])) result[key] = record[key];
+  }
+  if (record.usage) {
+    result.usage = {};
+    for (const key of ['inputTokens', 'outputTokens', 'totalTokens', 'cachedTokens', 'cacheWriteTokens', 'reasoningTokens']) {
+      if (Number.isFinite(record.usage[key])) result.usage[key] = record.usage[key];
+    }
+  }
+  for (const key of ['parameters', 'clients']) {
+    if (Array.isArray(record[key])) result[key] = record[key].filter(value => typeof value === 'string');
+  }
+  return result;
+}
+
 async function readAuditRecords(directory, limit) {
   if (!directory) {
     return { records: [], totalAvailable: 0, truncated: false, malformed: 0, source: 'memory' };
@@ -1675,7 +1698,7 @@ export function createAdminConsole({
       recent: [...records]
         .filter(record => record.action && record.action !== 'unknown')
         .reverse()
-        .slice(0, 12),
+        .slice(0, 12).map(diagnosticRecord),
       serverTime: new Date().toISOString(),
     };
     summaries.health = analyzeRuntimeHealth({
@@ -1798,14 +1821,14 @@ export function createAdminConsole({
         ...value.records,
         ...[...records].filter(record => record.id && !knownIds.has(record.id)),
       ].sort((left, right) => String(left.timestamp).localeCompare(String(right.timestamp)));
-      const merged = allMerged.slice(-requestedLimit);
+      const merged = allMerged.slice(-requestedLimit).map(diagnosticRecord);
       if (requestedId) {
         const matched = allMerged.findLast(record => record.id === requestedId) || null;
         return {
           object: 'list',
           data: merged,
           requestedId,
-          matched,
+          matched: matched && diagnosticRecord(matched),
           notFoundReason: matched ? null : 'ROTATED_OR_MISSING',
           malformed: value.malformed,
           source: value.source,

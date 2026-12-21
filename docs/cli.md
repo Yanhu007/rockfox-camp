@@ -78,6 +78,16 @@ rockfox-camp billing show --provider github-personal --account octocat --organiz
 
 `usage summary` 按本机可读审计窗口统计，支持 `--range 1h|24h|7d|30d`、`--provider`、`--account`、`--model`（模型趋势）。`usage settings` 不带修改参数时查看设置，`--max-bytes` 控制容量。`usage clear` 只清空长期汇总，保留策略及审计日志。修改、清空均需确认。`quota` 和 `billing` 使用指定 GitHub 账户；`--refresh` 强制刷新，`billing show` 可指定 `--year`、`--month`，未指定组织时查询个人账单。
 
+## 请求诊断
+
+```sh
+rockfox-camp logs list --source client --outcome issues --action responses
+rockfox-camp logs show REQUEST_ID
+rockfox-camp logs summary --search 429 --json
+```
+
+`list`、`summary` 在最近 `--limit` 条记录内筛选（默认 250，最多 500）。可指定 `--provider`、`--account`、`--source client|admin`、`--search`、`--outcome` 和 `--action`。`show` 按 ID 检索当前和轮转日志，找不到时报告 `ROTATED_OR_MISSING`。对外分享优先使用 `summary` 并自行复核；`list --json` 与 `show` 可含本机可见账户和模型名。
+
 ## 命令约定
 
 `rockfox-camp help` 查看命令，`rockfox-camp portal --help` 查看单项用法。默认通过私有状态目录发现服务，指定 `--port` 时要求已有实例端口匹配。`COPILOT_PROXY_HOME` 仅改变状态目录，不隔离客户端配置。
