@@ -8,6 +8,7 @@ import { CONTROL_VERSION, PORTAL_PAGES } from '../../packages/contracts/operatio
 import { callCamp } from '../../packages/control-client/index.mjs';
 import { restartService, serviceStatus, startService, stopService } from '../../packages/bootstrap/service.mjs';
 import { ERROR_LABELS } from '../../admin/modules/format.js';
+import { overviewCommands } from './overview.mjs';
 
 const labels = {
   SERVER_NOT_RUNNING: '本机服务未运行。请先运行 rockfox-camp start。',
@@ -70,6 +71,7 @@ export const commands = {
   stop: { help: '安全停止服务', flags: 'confirm', run: changeService },
   restart: { help: '沿用当前端口重启服务', flags: 'confirm', run: changeService },
   portal: { help: `在浏览器打开工作台，页面：${PORTAL_PAGES.join(', ')}`, flags: 'page print-url', run: portal },
+  ...overviewCommands,
 };
 
 const booleanFlags = new Set(['json', 'no-input', 'help', 'print-url', 'confirm']);
@@ -152,6 +154,7 @@ export async function runManagement(args) {
       if (!/^(?:y|yes|是)$/i.test(await ask(`${message} [y/N] `))) throw new ProxyError('OPERATION_CANCELLED', 409);
     };
     const call = async (id, input) => {
+      if (!spec.ops?.includes(id)) throw new ProxyError('UNREGISTERED_CLI_OPERATION', 500);
       if (options.port !== undefined) await serviceStatus(options);
       return callCamp(id, input, options);
     };

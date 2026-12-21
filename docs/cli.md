@@ -16,6 +16,10 @@ rockfox-camp portal --page clients
 - `stop`、`restart` 需要确认。授权、请求、同步或安装进行中时拒绝停止，不会关闭外部客户端。重启沿用状态目录和当前端口。
 - `portal` 在系统浏览器中打开 Admin Portal；`--print-url` 仅输出地址。`--page` 可选 `overview`、`connections`、`models`、`clients`、`usage`、`diagnostics`、`settings`。服务已停时须显式启动。
 
+## 总览和系统信息
+
+`overview` 列出当前工作台、供应商、客户端数量、健康建议和近期请求；`health` 仅返回健康分析。`system info` 显示当前运行时、平台能力、限制和路径，`service status` 查看服务与登录启动状态。离线时无法从服务核实的登录启动状态标记为未知。`status` 仅查询轻量摘要，不刷新账户或客户端。
+
 ## 命令约定
 
 `rockfox-camp help` 查看命令，`rockfox-camp portal --help` 查看单项用法。默认通过私有状态目录发现服务，指定 `--port` 时要求已有实例端口匹配。`COPILOT_PROXY_HOME` 仅改变状态目录，不隔离客户端配置。

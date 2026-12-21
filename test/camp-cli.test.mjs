@@ -67,3 +67,16 @@ test('CLI attaches to the authenticated instance, supports every Portal page and
   assert.equal((await cli(['stop', '--confirm'])).status, 'stopped');
   assert.equal((await cli(['status'])).status, 'stopped');
 });
+
+test('overview and system commands distinguish local readiness, platform support and missing evidence', async t => {
+  const { cli, server } = await fixture(t, { providers: { isSupported: id => id === 'github' } });
+  const overview = await cli(['overview']);
+  assert.equal(overview.gateway.url, server.url);
+  assert.equal(overview.clientCount, 0);
+  assert.equal(overview.metrics.successRate, null);
+  assert.equal((await cli(['health'])).status, 'insufficient_data');
+  const system = await cli(['system', 'info']);
+  assert.equal(system.gateway.adminUrl, `${server.url}/admin`);
+  assert.deepEqual(system.providers.filter(p => p.supported).map(p => p.id), ['github']);
+  assert.equal((await cli(['service', 'status'])).loginStartup, system.loginStartup);
+});
