@@ -17,24 +17,32 @@ import { restartClientApp } from './clientApps.mjs';
 import { smokeRequestSpec, supportsClaudeMessages, supportsCodexResponses, validateSmokePayload } from './capabilities.mjs';
 import { PROVIDER_IDS, providerDefinition } from './providerRegistry.mjs';
 import { antigravityControl, launchAntigravity } from './antigravity.mjs';
-
-const separator = process.argv[2] === 'antigravity' ? process.argv.indexOf('--', 2) : -1;
-const { values, positionals } = parseArgs({
-  args: process.argv.slice(2, separator < 0 ? undefined : separator),
-  allowPositionals: true,
-  options: { client: { type: 'string' }, confirm: { type: 'boolean' }, port: { type: 'string', default: '18189' },
-    provider: { type: 'string' }, model: { type: 'string' },
-    wire: { type: 'string', default: 'responses' }, account: { type: 'string' } },
-});
-const command = positionals[0] || 'help';
-const port = Number(values.port);
-const provider = values.provider ?? (command === 'antigravity' ? 'unified' : 'github');
+import { isManagementCommand, managementHelp, runManagement } from './apps/cli/index.mjs';
 
 async function main() {
+  const args = process.argv.slice(2);
+  if (isManagementCommand(args)) {
+    process.exitCode = await runManagement(args);
+    return;
+  }
+  const separator = process.argv[2] === 'antigravity' ? process.argv.indexOf('--', 2) : -1;
+  const { values, positionals } = parseArgs({
+    args: process.argv.slice(2, separator < 0 ? undefined : separator),
+    allowPositionals: true,
+    options: { client: { type: 'string' }, confirm: { type: 'boolean' }, port: { type: 'string', default: '18189' },
+      provider: { type: 'string' }, model: { type: 'string' },
+      wire: { type: 'string', default: 'responses' }, account: { type: 'string' } },
+  });
+  const command = positionals[0] || 'help';
+  const port = Number(values.port);
+  const provider = values.provider ?? (command === 'antigravity' ? 'unified' : 'github');
   if (command === 'help') {
     console.log(`Usage: rockfox-camp <command> [options]
 
-Commands:
+Camp:
+${managementHelp()}
+
+Existing commands:
   init                 Create private local state (no upstream tokens are saved)
   login-github         Sign in to one explicit GitHub Provider host
   login-m365           Explicit Microsoft Native Broker sign-in (Windows only)

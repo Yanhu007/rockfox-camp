@@ -144,7 +144,7 @@ function copyToSystemClipboard(text) {
   })();
 }
 
-function launchVerificationBrowser(url) {
+export function openDefaultBrowser(url) {
   let command;
   let args;
   if (process.platform === 'darwin') {
@@ -182,7 +182,7 @@ export function createProviderAccountManager(directory, options = {}) {
   const run = options.run || execute;
   const spawnProcess = options.spawn || spawn;
   const launchBrowser = options.launchBrowser
-    || (options.spawn ? async () => false : launchVerificationBrowser);
+    || (options.spawn ? async () => false : openDefaultBrowser);
   const copyCode = options.copyCode
     || (options.spawn ? async () => false : copyToSystemClipboard);
   const tokenProvider = options.tokenProvider || githubToken;

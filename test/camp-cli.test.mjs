@@ -1,0 +1,69 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { mkdtemp, readdir, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { githubEnvironment } from '../auth.mjs';
+import { startCampServer } from '../packages/server/runtime.mjs';
+import { PORTAL_PAGES } from '../packages/contracts/operations.mjs';
+
+const execute = promisify(execFile);
+const entry = fileURLToPath(new URL('../cli.mjs', import.meta.url));
+
+async function fixture(t, { online = true, ...overrides } = {}) {
+  const home = await mkdtemp(join(tmpdir(), 'camp-cli-'));
+  const directory = join(home, 'state');
+  const env = { ...githubEnvironment(), COPILOT_PROXY_HOME: directory, HOME: home, USERPROFILE: home,
+    APPDATA: home, LOCALAPPDATA: home };
+  const providers = {
+    setCatalogChangeListener() {}, startCatalogRefresh() {}, close() {},
+    ...overrides.providers,
+  };
+  const server = online ? await startCampServer({
+    ...overrides, directory, home, platform: 'darwin', env: {}, providers, port: 0, notify: async () => {},
+  }) : null;
+  t.after(async () => {
+    await server?.close();
+    await rm(home, { force: true, recursive: true });
+  });
+  async function cli(args, expected = 0) {
+    let result;
+    try { result = await execute(process.execPath, [entry, ...args, '--json', '--no-input'], { env, cwd: home, timeout: 20_000 }); }
+    catch (error) { result = error; }
+    assert.equal(result.code ?? 0, expected, `${args[0]}: ${result.stderr || result.stdout}`);
+    const response = JSON.parse(result.stdout);
+    assert.equal(response.ok, expected === 0);
+    assert.equal(response.version, 1);
+    return expected ? response.error : response.data;
+  }
+  return { cli, server, home, directory, providers };
+}
+
+test('offline commands and declined setup do not initialize state, open a browser or start a server', async t => {
+  const { cli, home } = await fixture(t, { online: false });
+  assert.equal((await cli(['status'])).status, 'stopped');
+  assert.equal((await cli(['doctor'])).server.status, 'stopped');
+  assert.equal((await cli(['setup'], 4)).code, 'CONFIRMATION_REQUIRED');
+  assert.equal((await cli(['portal', '--print-url'], 5)).code, 'SERVER_NOT_RUNNING');
+  assert.equal((await cli(['portal', '--page', 'https://example.invalid'], 2)).code, 'INVALID_ARGUMENT');
+  assert.equal((await cli(['start', '--port', '65536'], 2)).code, 'INVALID_PORT');
+  assert.deepEqual(await readdir(home), []);
+});
+
+test('CLI attaches to the authenticated instance, supports every Portal page and asks before shutdown', async t => {
+  const { cli, server } = await fixture(t);
+  const info = await cli(['status']);
+  assert.equal(info.url, server.url);
+  assert.equal((await cli(['setup'])).instanceId, info.instanceId);
+  assert.equal((await cli(['start'])).reused, true);
+  for (const page of PORTAL_PAGES) {
+    const result = await cli(['portal', '--print-url', '--page', page]);
+    assert.deepEqual(result, { url: `${server.url}/admin#${page}` });
+  }
+  assert.equal((await cli(['stop'], 4)).code, 'CONFIRMATION_REQUIRED');
+  assert.equal((await cli(['stop', '--confirm'])).status, 'stopped');
+  assert.equal((await cli(['status'])).status, 'stopped');
+});

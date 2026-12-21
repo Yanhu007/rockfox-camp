@@ -1,0 +1,172 @@
+import { createInterface } from 'node:readline/promises';
+import { stdin, stdout, stderr } from 'node:process';
+import { parseArgs } from 'node:util';
+import manifest from '../../package.json' with { type: 'json' };
+import { ProxyError, stateDirectory } from '../../state.mjs';
+import { openDefaultBrowser } from '../../githubAccounts.mjs';
+import { CONTROL_VERSION, PORTAL_PAGES } from '../../packages/contracts/operations.mjs';
+import { callCamp } from '../../packages/control-client/index.mjs';
+import { restartService, serviceStatus, startService, stopService } from '../../packages/bootstrap/service.mjs';
+import { ERROR_LABELS } from '../../admin/modules/format.js';
+
+const labels = {
+  SERVER_NOT_RUNNING: '本机服务未运行。请先运行 rockfox-camp start。',
+  SERVER_START_FAILED: '本机服务未能启动。请运行 rockfox-camp doctor 检查安装与端口。',
+  SERVER_PORT_IN_USE: '端口已被占用。请检查旧版服务或其他程序，不会自动切换端口。',
+  SERVER_BUSY: '仍有请求、授权、同步或安装任务，请稍后重试。',
+  SERVER_PORT_MISMATCH: '运行中的服务端口与指定端口不同。请用 rockfox-camp status 核对。',
+  SERVER_INSTANCE_CHANGED: '本机服务已更换，请重新确认。',
+  CONTROL_VERSION_MISMATCH: '本机服务协议不兼容，请先更新 Camp。',
+  CONTROL_CONNECTION_FAILED: '无法验证或连接本机服务。请运行 rockfox-camp doctor。',
+  INVALID_ARGUMENT: '请检查命令和选项，使用 rockfox-camp help 查看用法。',
+  CONFIRMATION_REQUIRED: '此操作需要明确确认。',
+  OPERATION_CANCELLED: '已取消。',
+  BROWSER_OPEN_FAILED: '未能打开浏览器，请用 rockfox-camp portal --print-url 查看地址。',
+};
+
+async function portal({ options, values }) {
+  const page = values.page ?? 'overview';
+  if (!PORTAL_PAGES.includes(page)) throw new ProxyError('INVALID_ARGUMENT', 400);
+  const info = await serviceStatus(options);
+  if (info.status !== 'running') throw new ProxyError('SERVER_NOT_RUNNING', 503);
+  const url = `${info.url}/admin#${page}`;
+  if (!values['print-url'] && !await openDefaultBrowser(url)) throw new ProxyError('BROWSER_OPEN_FAILED', 503);
+  return { url };
+}
+
+async function setup({ options, confirm }) {
+  const info = await serviceStatus(options);
+  if (info.status === 'running') return { ...info, reused: true };
+  await confirm('初始化并启动本机服务？目录变化时会同步受管的 Codex 和 VS Code 模型配置。');
+  return startService(options);
+}
+
+async function changeService({ name, options, confirm }) {
+  const info = await serviceStatus(options);
+  if (name === 'stop' && info.status === 'stopped') return info;
+  if (info.status !== 'running') throw new ProxyError('SERVER_NOT_RUNNING', 503);
+  await confirm(`${name === 'restart' ? '重启' : '停止'}本机服务？当前 ${info.active} 个活跃请求。外部客户端将暂时无法调用模型。`);
+  const action = name === 'restart' ? restartService : stopService;
+  return action({ ...options, instanceId: info.instanceId, confirm: true });
+}
+
+async function doctor({ options }) {
+  const base = { platform: process.platform, arch: process.arch, node: process.version, cli: manifest.version };
+  try {
+    const server = await serviceStatus(options);
+    return { ...base, server, next: server.status === 'stopped' ? 'rockfox-camp setup' : 'rockfox-camp health' };
+  } catch (error) {
+    if (!(error instanceof ProxyError)) throw error;
+    throw Object.assign(error, { diagnostic: base });
+  }
+}
+
+export const commands = {
+  version: { help: '显示 CLI 版本', run: () => ({ version: manifest.version }), format: data => data.version },
+  setup: { help: '首次设置或复用现有服务', flags: 'confirm', run: setup },
+  status: { help: '只读检查本机服务', run: ({ options }) => serviceStatus(options) },
+  doctor: { help: '诊断服务连接和运行环境', run: doctor },
+  start: { help: '启动或连接后台服务', run: ({ options }) => startService(options) },
+  stop: { help: '安全停止服务', flags: 'confirm', run: changeService },
+  restart: { help: '沿用当前端口重启服务', flags: 'confirm', run: changeService },
+  portal: { help: `在浏览器打开工作台，页面：${PORTAL_PAGES.join(', ')}`, flags: 'page print-url', run: portal },
+};
+
+const booleanFlags = new Set(['json', 'no-input', 'help', 'print-url', 'confirm']);
+const globalFlags = ['port', 'json', 'no-input', 'help'];
+
+export function managementHelp(group = '') {
+  const rows = Object.entries(commands).filter(([name]) => !group || name === group || name.startsWith(`${group} `));
+  return rows.map(([name, spec]) => {
+    const flags = (spec.flags || '').split(' ').filter(Boolean).map(flag =>
+      `--${flag}${booleanFlags.has(flag) ? '' : ` <${flag}>`}`);
+    return `  ${[name, spec.args, ...flags].filter(Boolean).join(' ')}\n    ${spec.help}`;
+  }).join('\n') + '\n\n  --port <port>  --json  --no-input  --help';
+}
+
+export function isManagementCommand(args) {
+  if (args[0] === 'models' && (!args[1] || args[1].startsWith('--') && !args.includes('--help'))) return false;
+  return ['--version', '-v', '--help', '-h', '--json', '--no-input'].includes(args[0])
+    || Object.keys(commands).some(name => name.split(' ')[0] === args[0]);
+}
+
+function parse(args) {
+  const argv = [...args];
+  const globals = [];
+  while (['--json', '--no-input'].includes(argv[0])) globals.push(argv.shift());
+  const first = argv.shift();
+  const group = ['--version', '-v'].includes(first) ? 'version' : first;
+  const name = Object.hasOwn(commands, `${group} ${argv[0]}`) ? `${group} ${argv.shift()}` : group;
+  if (!Object.hasOwn(commands, name)) throw new ProxyError('INVALID_ARGUMENT', 400);
+  const spec = commands[name];
+  const fields = [...globalFlags, ...(spec.flags || '').split(' ').filter(Boolean)];
+  const options = Object.fromEntries(fields.map(key => [key, { type: booleanFlags.has(key) ? 'boolean' : 'string' }]));
+  const { values, positionals, tokens } = parseArgs({ args: [...globals, ...argv], options, allowPositionals: true, tokens: true });
+  const keys = tokens.filter(t => t.kind === 'option').map(t => t.name);
+  if (keys.length !== new Set(keys).size || positionals.length !== (spec.args?.split(' ').length ?? 0)) {
+    throw new ProxyError('INVALID_ARGUMENT', 400);
+  }
+  const port = values.port === undefined ? undefined : Number(values.port);
+  if (port !== undefined && (!/^\d+$/.test(values.port) || port < 1 || port > 65535)) throw new ProxyError('INVALID_PORT', 400);
+  return { name, spec, values, positionals, options: { directory: stateDirectory(), port } };
+}
+
+function exitCode(error) {
+  if (error.code === 'OPERATION_CANCELLED') return 130;
+  if (/CONFIRMATION|CONFIRM_REQUIRED/.test(error.code)) return 4;
+  if (error.status === 401 || /LOGIN_REQUIRED|AUTH_REQUIRED/.test(error.code)) return 3;
+  if (error.status === 409) return 6;
+  if (error.status === 400) return 2;
+  if (error.status === 503 || error.status === 504) return 5;
+  return 1;
+}
+
+function human(data) {
+  if (data?.url && !data.status) return data.url;
+  if (data?.status === 'stopped') return '本机服务已停止。';
+  if (data?.instanceId) return `${data.status === 'running' ? '本机服务运行中' : '正在停止'} · ${data.url} · PID ${data.pid} · v${data.version}`;
+  return JSON.stringify(data, null, 2);
+}
+
+export async function runManagement(args) {
+  const json = args.includes('--json');
+  let prompt;
+  try {
+    if (args.includes('--help') || args.includes('-h')) {
+      const group = args.find(arg => !arg.startsWith('-'));
+      const help = managementHelp(group);
+      stdout.write(json ? `${JSON.stringify({ version: CONTROL_VERSION, ok: true, data: { help } })}\n` : `${help}\n`);
+      return 0;
+    }
+    const context = parse(args);
+    const { options, values, spec } = context;
+    const interactive = Boolean(stdin.isTTY && stderr.isTTY && !json && !values['no-input']);
+    const ask = async question => {
+      if (!interactive) throw new ProxyError('INVALID_ARGUMENT', 400);
+      prompt ??= createInterface({ input: stdin, output: stderr });
+      return (await prompt.question(question)).trim();
+    };
+    const confirm = async (message, flag = 'confirm') => {
+      if (values[flag]) return;
+      if (!interactive) throw Object.assign(new ProxyError('CONFIRMATION_REQUIRED', 409), { next: `${message} --${flag}` });
+      if (!/^(?:y|yes|是)$/i.test(await ask(`${message} [y/N] `))) throw new ProxyError('OPERATION_CANCELLED', 409);
+    };
+    const call = async (id, input) => {
+      if (options.port !== undefined) await serviceStatus(options);
+      return callCamp(id, input, options);
+    };
+    const data = await spec.run({ ...context, call, interactive, ask, confirm, progress: text => stderr.write(`${text}\n`) });
+    const output = json ? JSON.stringify({ version: CONTROL_VERSION, ok: true, data }) : (spec.format ?? human)(data);
+    stdout.write(`${output}\n`);
+    return 0;
+  } catch (cause) {
+    const error = cause instanceof ProxyError ? cause
+      : new ProxyError(cause.code?.startsWith('ERR_PARSE_ARGS') ? 'INVALID_ARGUMENT' : 'COMMAND_FAILED',
+        cause.code?.startsWith('ERR_PARSE_ARGS') ? 400 : 500);
+    const { code, requestId, phase, diagnostic, next } = error;
+    const message = labels[code] || ERROR_LABELS[code] || code;
+    if (json) stdout.write(`${JSON.stringify({ version: CONTROL_VERSION, ok: false, error: { code, message, requestId, phase, diagnostic }, next })}\n`);
+    else stderr.write(`${message}${message === code ? '' : ` (${code})`}${next ? `\n${next}` : ''}\n`);
+    return exitCode(error);
+  } finally { prompt?.close(); }
+}

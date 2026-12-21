@@ -8,9 +8,11 @@ for (const name of await readdir(root)) {
   if (name.endsWith('.mjs')) {
     execFileSync(process.execPath, ['--check', fileURLToPath(new URL(name, root))]);
   }
-  const packages = fileURLToPath(new URL('./packages/', root));
-  for (const name of await readdir(packages, { recursive: true })) {
-    if (name.endsWith('.mjs')) execFileSync(process.execPath, ['--check', join(packages, name)]);
+  for (const folder of ['packages', 'apps/cli']) {
+    const directory = fileURLToPath(new URL(`./${folder}/`, root));
+    for (const name of await readdir(directory, { recursive: true })) {
+      if (name.endsWith('.mjs')) execFileSync(process.execPath, ['--check', join(directory, name)]);
+    }
   }
 }
 await access(new URL('./broker-worker.mjs', root));

@@ -1,0 +1,23 @@
+# Rockfox Camp CLI 命令手册
+
+此处只列已接入的命令，参见[实施进度](product-checklist.md)。从源码使用 `node cli.mjs` 代替 `rockfox-camp`。当前 `rockfox-camp-cli` 还没有正式发布到 npm。
+
+## 本机服务
+
+```sh
+rockfox-camp doctor
+rockfox-camp setup
+rockfox-camp status --json
+rockfox-camp portal --page clients
+```
+
+- `setup` 优先连接已运行的 Camp。新用户确认后初始化并在后台启动。`start` 显式启动或复用，`serve` 保留为前台运行。启动后会按原规则同步受管模型目录。
+- `status` 和 `doctor` 可在离线时运行，不创建状态或拉起服务。`--version` 查看 CLI 版本。若旧服务占用端口但不支持控制通道，先核实启动方式，按[部署手册](deployment.md)处理；不会自动强停旧进程。
+- `stop`、`restart` 需要确认。授权、请求、同步或安装进行中时拒绝停止，不会关闭外部客户端。重启沿用状态目录和当前端口。
+- `portal` 在系统浏览器中打开 Admin Portal；`--print-url` 仅输出地址。`--page` 可选 `overview`、`connections`、`models`、`clients`、`usage`、`diagnostics`、`settings`。服务已停时须显式启动。
+
+## 命令约定
+
+`rockfox-camp help` 查看命令，`rockfox-camp portal --help` 查看单项用法。默认通过私有状态目录发现服务，指定 `--port` 时要求已有实例端口匹配。`COPILOT_PROXY_HOME` 仅改变状态目录，不隔离客户端配置。
+
+`--json` 输出单个 `{version, ok, data}` 或 `{version, ok, error, next?}`，进度写入标准错误。`--json`、`--no-input` 或无终端时均不交互；缺少确认直接失败，检查影响后按需加 `--confirm`。退出码：`0` 成功、`1` 操作失败、`2` 参数不合法、`3` 需要授权、`4` 需要确认、`5` 服务不可用、`6` 状态冲突、`130` 用户取消。
