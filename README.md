@@ -20,7 +20,7 @@ run `npm test` and `npm run build`, then follow the configuration below.
 
 | 任务 | 仓库文档 |
 |---|---|
-| 查看产品规划 | [Rockfox Camp CLI 与 App：共享服务、使用体验与发布计划](docs/product-plan.md) |
+| 查看产品规划 | [Rockfox Camp CLI 与 App：共享服务、使用体验与发布计划](docs/product-plan.md) · [实施 Checklist](docs/product-checklist.md) |
 | 下载品牌标志 | [Rockfox 与 Camp 原图、尺寸、浅色和深色版本](docs/brand/README.md) |
 | 设计和评审变更 | [架构、开发与管理后台 UX 规范](docs/engineering-handbook.md) |
 | 添加、安装与管理客户端 | [我的客户端与安装](docs/deployment.md#我的客户端与安装) · [接入中心设计与路线图](docs/client-hub.md) |

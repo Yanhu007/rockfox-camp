@@ -5,6 +5,7 @@ Read these authoritative documents before changing architecture, UX, client onbo
 1. `docs/engineering-handbook.md` — engineering standards, UX principles, testing & isolation rules, and RCA guardrails.
 2. `docs/client-hub.md` — Client Hub product specification, one-click onboarding flow, and cross-platform capability matrix.
 3. `docs/deployment.md` — deployment, service lifecycle, and rollback rules.
+4. `docs/product-plan.md` and `docs/product-checklist.md` — CLI/App target architecture, release naming and per-item acceptance evidence. Update the checklist alongside each completed item.
 
 ## Non-Negotiable Product & Engineering Guardrails
 
