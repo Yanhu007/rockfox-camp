@@ -52,6 +52,7 @@ function definition(provider) {
 export function createProviders(directory, options = {}) {
   const platform = options.platform || process.platform;
   const lifetime = new AbortController();
+  let validating = false;
   const legacyGithub = options.githubAccounts || null;
   const githubAccounts = legacyGithub || createProviderAccountManager(directory, {
     run: options.run,
@@ -61,6 +62,7 @@ export function createProviders(directory, options = {}) {
     tokenProvider: options.githubTokenProvider,
     classify: options.classifyGithubAccount,
     fetch: options.classificationFetch,
+    isValidating: () => validating,
   });
   const m365Token = microsoftTokenProvider(
     directory,
@@ -276,6 +278,7 @@ export function createProviders(directory, options = {}) {
       return provider !== 'm365' || isM365Supported(platform);
     },
     async providerAccountList(provider, signal, force = false) {
+      await catalogService.ensureLoaded();
       return accountState(provider, signal, force);
     },
     async providerAccountLists(signal, force = false) {
@@ -466,7 +469,12 @@ export function createProviders(directory, options = {}) {
         snapshot: this.catalogSnapshot(),
       };
     },
+    async beginValidation() {
+      validating = true;
+      await catalogService.ensureLoaded();
+    },
     startCatalogRefresh() {
+      validating = false;
       catalogService.startRefreshLoop(sig => this.refreshCatalog(sig));
     },
     async send(provider, endpoint, body, signal, clientHeaders = {}, metadata = {}) {
@@ -536,6 +544,7 @@ export function createProviders(directory, options = {}) {
         return catalogService.getOrFetch({
           provider: resolved.provider,
           account: resolved.account,
+          preview: validating,
           force,
           signal,
           metadata,

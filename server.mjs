@@ -306,7 +306,10 @@ export async function startGateway({
                 ? await providers.providerAccountList(owner, controller.signal)
                 : await providers.githubAccountList(controller.signal);
             } catch (error) {
-              if (!provider && catalogPartialError(error)) {
+              if (owner === 'm365' && error instanceof ProxyError && error.code === 'M365_LOGIN_REQUIRED') {
+                // No binding is normal on Windows. A previously seen account is still checked below.
+                accountState = { accounts: [] };
+              } else if (catalogPartialError(error)) {
                 discoveryErrors.push({
                   provider: owner,
                   providerAccount: null,
@@ -314,8 +317,7 @@ export async function startGateway({
                   status: error.status,
                 });
                 return [];
-              }
-              throw error;
+              } else throw error;
             }
             const expected = knownAccounts.get(owner) || new Map();
             knownAccounts.set(owner, expected);

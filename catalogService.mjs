@@ -77,6 +77,7 @@ export function createCatalogService({
   onCatalogChange = null,
 }) {
   const entries = new Map();
+  const previewEntries = new Map();
   const inFlight = new Map();
   const attemptSeq = new Map();
   let version = 0;
@@ -169,11 +170,11 @@ export function createCatalogService({
       }
       return result;
     },
-    async getOrFetch({ provider, account, force = false, signal, metadata = {}, fetcher }) {
+    async getOrFetch({ provider, account, force = false, preview = false, signal, metadata = {}, fetcher }) {
       await ensureLoaded();
       const key = catalogKey(provider, account);
       if (!force) {
-        const cached = entries.get(key);
+        const cached = (preview && previewEntries.get(key)) || entries.get(key);
         if (cached) {
           if (cached.error && !cached.models.length && isErrorFresh(cached)) {
             throwCachedCatalogError(cached);
@@ -219,7 +220,8 @@ export function createCatalogService({
           const changed = !previous || recovered
             || catalogDigest(previous.models) !== catalogDigest(models);
           if ((attemptSeq.get(key) || 0) === seq) {
-            entries.set(key, {
+            const target = preview ? previewEntries : entries;
+            target.set(key, {
               provider,
               account: account || null,
               models,
@@ -230,9 +232,11 @@ export function createCatalogService({
               status: 200,
               stale: false,
             });
-            version++;
-            await persist();
-            if (changed) notifyChange(new Set([key]));
+            if (!preview) {
+              version++;
+              await persist();
+              if (changed) notifyChange(new Set([key]));
+            }
           }
           return {
             models,
@@ -247,7 +251,7 @@ export function createCatalogService({
           const code = error instanceof ProxyError ? error.code : 'CATALOG_FETCH_FAILED';
           const status = error instanceof ProxyError ? error.status : 502;
           const detail = error instanceof ProxyError ? error.detail : undefined;
-          if ((attemptSeq.get(key) || 0) === seq && !lifetimeSignal?.aborted) {
+          if (!preview && (attemptSeq.get(key) || 0) === seq && !lifetimeSignal?.aborted) {
             const previous = entries.get(key);
             if ([401, 403].includes(status)) {
               entries.set(key, {
@@ -308,6 +312,8 @@ export function createCatalogService({
       return result.models;
     },
     startRefreshLoop(refreshFn) {
+      // Compare the first active refresh with the original persisted state, not the preview.
+      previewEntries.clear();
       if (!enabled || timer) return;
       void ensureLoaded().then(() => {
         if (!lifetimeSignal?.aborted) return refreshFn(lifetimeSignal);

@@ -13,7 +13,9 @@ import {
   publicProviderDefinition,
 } from '../providerRegistry.mjs';
 import { startGateway } from '../server.mjs';
-import { createAudit, readM365Accounts, setM365DefaultAccount } from '../state.mjs';
+import { createAudit, readM365Accounts, setM365DefaultAccount, writeModelCatalogCache } from '../state.mjs';
+import { startCampServer } from '../packages/server/runtime.mjs';
+import { callCamp } from '../packages/control-client/index.mjs';
 
 async function directory(t) {
   const path = await mkdtemp(join(tmpdir(), 'copilot-provider-test-'));
@@ -337,6 +339,59 @@ test('canonical providers use host-specific origins and expose no credential mat
   assert(calls.every(([, init]) => !String(init.headers.Authorization).includes('undefined')));
   assert(!JSON.stringify(providers.providerDefinitions()).includes('secret-'));
   providers.close();
+});
+
+test('Windows candidate accepts a GitHub-only account but not a lost M365 binding or a failed catalog', async t => {
+  const home = await directory(t);
+  const state = join(home, 'state');
+  const requests = [];
+  let failed = false;
+  const start = () => startCampServer({
+    directory: state, home, platform: 'win32', env: {}, port: 0, validate: true, notify: async () => {},
+    providers: createProviders(state, {
+      platform: 'win32',
+      run: async (_command, args) => {
+        const host = args[args.indexOf('--hostname') + 1];
+        return githubStatus({ [host]: host === 'github.com' ? [{ login: 'demo' }] : [] });
+      },
+      classifyGithubAccount: async () => 'github-personal',
+      githubTokenProvider: async () => 'fixture',
+      m365Run: async () => assert.fail('No M365 binding'),
+      fetch: async (url, init) => {
+        requests.push([init.method, new URL(url).pathname]);
+        return failed ? new Response(null, { status: 503 })
+          : Response.json({ data: Array.from({ length: 501 }, (_, i) => ({
+            id: `gpt-fixture-${i}`, supported_endpoints: ['/responses'],
+          })) });
+      },
+    }),
+  });
+  const accounts = join(state, 'provider-accounts.json');
+  const cache = join(state, 'model-catalog-cache.json');
+  failed = true;
+  await assert.rejects(start(), { code: 'RUNTIME_CATALOG_FAILED' });
+  await assert.rejects(readFile(accounts), { code: 'ENOENT' });
+  await assert.rejects(readFile(cache), { code: 'ENOENT' });
+  failed = false;
+  const candidate = await start();
+  t.after(candidate.close);
+  assert.deepEqual(requests, [['GET', '/models'], ['GET', '/models']]);
+  await assert.rejects(readFile(accounts), { code: 'ENOENT' });
+  await assert.rejects(readFile(cache), { code: 'ENOENT' });
+  const call = (op, input) => callCamp(op, input, { directory: state });
+  const { instanceId } = await call('server.info', {});
+  await call('server.activate', { instanceId, confirm: true });
+  const catalog = await call('models.list', { provider: 'unified' });
+  assert.equal(catalog.partial, false);
+  assert(catalog.data.some(item => item.id === 'github-personal/demo/gpt-fixture-500'));
+  assert.equal(JSON.parse(await readFile(accounts, 'utf8')).assignments['github.com'].demo, 'github-personal');
+  await candidate.close();
+  await writeModelCatalogCache(state, { entries: { 'm365:prior': {
+    provider: 'm365', account: 'prior', checkedAt: new Date().toISOString(), models: [{ id: 'gpt-prior' }],
+  } } });
+  const before = await readFile(cache);
+  await assert.rejects(start(), { code: 'RUNTIME_CATALOG_FAILED' });
+  assert.deepEqual(await readFile(cache), before);
 });
 
 test('unified catalog and inference route canonical provider/account/model IDs without collisions', async t => {

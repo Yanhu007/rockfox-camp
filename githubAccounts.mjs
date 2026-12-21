@@ -311,7 +311,7 @@ export function createProviderAccountManager(directory, options = {}) {
         providerId = classificationFromUser(await classifyResponse(response));
       }
       if (providerId && githubProvidersForHost(hostname).some(provider => provider.id === providerId)) {
-        await setAssignment(providerId, account.login);
+        if (!options.isValidating?.()) await setAssignment(providerId, account.login);
         return { providerId, classificationError: null };
       }
     } catch (error) {
@@ -346,7 +346,7 @@ export function createProviderAccountManager(directory, options = {}) {
       const classification = await classifyAccount(account, hostname, signal);
       return { ...account, ...classification, providerId: classification.providerId };
     }));
-    if (hostname === HOST) await migrateLegacyDefault(classified);
+    if (hostname === HOST && !options.isValidating?.()) await migrateLegacyDefault(classified);
     return { ...host, accounts: classified };
   };
 

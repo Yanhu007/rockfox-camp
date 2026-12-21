@@ -55,7 +55,7 @@ export async function serveCamp(options) {
   for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, stop);
 }
 
-async function validateCandidate({ gateway, key, home, platform, env }) {
+async function validateCandidate({ gateway, key, home, platform, env, providers }) {
   const { url, fetchProbe } = gateway;
   const signal = AbortSignal.timeout(60_000);
   const health = await fetchProbe(`${url}/health`, { signal,
@@ -64,9 +64,12 @@ async function validateCandidate({ gateway, key, home, platform, env }) {
   const portal = await fetchProbe(`${url}/admin`, { signal });
   if (!portal.ok || !(await portal.text()).includes('/admin/app.js')) throw new ProxyError('RUNTIME_PORTAL_FAILED', 503);
   await gateway.validateClients();
+  await providers.beginValidation?.();
   const { data } = await gateway.invoke('accounts.list');
   const getCatalog = (provider, account) => fetchCompleteCatalog({ url, key, provider, account, signal, fetchImpl: fetchProbe });
-  if (data.some(item => item.supported && item.accounts.length)) {
+  const known = Object.values(providers.catalogSnapshot?.() ?? {})
+    .some(item => item.account && providers.isSupported?.(item.provider) !== false);
+  if (known || data.some(item => item.supported !== false && item.accounts.length)) {
     const catalog = await getCatalog('unified');
     if (!catalog.complete || !catalog.models.length) throw new ProxyError('RUNTIME_CATALOG_FAILED', 409);
   }
@@ -112,7 +115,7 @@ export async function startCampServer({
     gateway = await startGateway({
       ...state, port, providers, audit, home, platform, env, accountUsage, antigravityLauncher, clientHubOptions, validating: validate,
     });
-    if (validate) await validateCandidate({ gateway, key: state.key, home, platform, env });
+    if (validate) await validateCandidate({ gateway, key: state.key, home, platform, env, providers });
     coordinator = catalogSync({ gateway, key: state.key, home, platform, env, audit, notify });
     const startRefresh = () => {
       providers.setCatalogChangeListener(({ changedKeys }) => coordinator.enqueue(changedKeys));
