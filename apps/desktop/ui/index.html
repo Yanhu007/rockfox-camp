@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Rockfox Camp</title>
+  <link rel="stylesheet" href="recovery.css">
+  <script src="recovery.js" defer></script>
+</head>
+<body>
+  <main>
+    <header><img src="camp.svg" width="46" height="46" alt="">Rockfox Camp</header>
+    <section role="status" aria-live="polite">
+      <h1>正在连接本机服务…</h1>
+      <p id="detail">正在检查这台电脑上运行的 Camp。</p>
+    </section>
+    <div class="actions">
+      <button id="start" hidden>启动本机服务</button>
+      <button id="retry" hidden>重新检测</button>
+    </div>
+  </main>
+</body>
+</html>

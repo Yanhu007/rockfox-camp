@@ -1,0 +1,25 @@
+{
+  "productName": "Rockfox Camp",
+  "version": "../../package.json",
+  "identifier": "com.rockfox.camp",
+  "build": { "frontendDist": "gen/ui" },
+  "app": {
+    "windows": [],
+    "withGlobalTauri": true,
+    "security": {
+      "capabilities": [],
+      "csp": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src ipc: http://ipc.localhost; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis", "dmg"],
+    "icon": [
+      "../../docs/brand/camp/transparent/camp-128.png",
+      "../../docs/brand/camp/camp.ico",
+      "../../docs/brand/camp/camp.icns"
+    ],
+    "resources": { "gen/runtime/": "runtime/" },
+    "windows": { "nsis": { "installMode": "currentUser" } }
+  }
+}

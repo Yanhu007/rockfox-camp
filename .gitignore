@@ -155,3 +155,7 @@ m365-account.json
 claude-*-gateway.json
 *.backup-*
 *.tmp
+
+# Desktop build resources and Cargo output
+/apps/desktop/gen/
+/apps/desktop/target/

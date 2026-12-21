@@ -1,0 +1,13 @@
+[package]
+name = "rockfox-camp"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "MIT"
+
+[build-dependencies]
+tauri-build = "2.6"
+
+[dependencies]
+serde_json = "1"
+tauri = { version = "2.11", features = ["custom-protocol"] }

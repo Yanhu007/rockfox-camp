@@ -8,8 +8,8 @@ launching AI agents, and tracking usage.
 Its local Node.js gateway connects to GitHub Copilot and Microsoft 365 Copilot
 and exposes native OpenAI and Anthropic inference APIs for Codex, Claude Desktop,
 VS Code Copilot and [Google Antigravity](#google-antigravity-app-and-cli) (Gemini only).
-No desktop application's source, build system, profile
-storage, Git history or runtime installation is included or required.
+The gateway and CLI do not depend on a desktop application, its profile, or its runtime.
+The optional Rockfox Camp desktop shell uses the same local server and Portal.
 
 The repository owns every gateway module and its Microsoft authentication worker.
 The worker calls the public API of the official pinned MSAL dependency; build
@@ -22,6 +22,7 @@ run `npm test` and `npm run build`, then follow the configuration below.
 |---|---|
 | 查看产品规划 | [Rockfox Camp CLI 与 App：共享服务、使用体验与发布计划](docs/product-plan.md) · [实施 Checklist](docs/product-checklist.md) |
 | 使用 CLI 管理本机服务 | [CLI 命令手册](docs/cli.md) |
+| 构建并隔离验证桌面应用 | [桌面开发版](docs/ci-and-release.md#桌面开发版) |
 | 下载品牌标志 | [Rockfox 与 Camp 原图、尺寸、浅色和深色版本](docs/brand/README.md) |
 | 设计和评审变更 | [架构、开发与管理后台 UX 规范](docs/engineering-handbook.md) |
 | 添加、安装与管理客户端 | [我的客户端与安装](docs/deployment.md#我的客户端与安装) · [接入中心设计与路线图](docs/client-hub.md) |

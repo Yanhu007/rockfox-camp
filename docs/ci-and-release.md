@@ -8,6 +8,20 @@
 
 在根目录依次执行 `npm run pack:cli` 和 `npm run verify:cli`。第一步校验源文件，将运行模块、Portal、说明和许可打入 `dist/rockfox-camp-cli-<version>.tgz`。第二步在临时全局前缀中实际安装同一个包，核对两个命令、离线状态、模拟服务、管理页面与六个客户端，并验证卸载保留私有数据。自定义输出目录用 `npm run pack:cli -- --out DIR`，验证时用 `npm run verify:cli -- ARCHIVE`。这些命令不发布 npm 包或修改正式服务。
 
+## 桌面开发版
+
+在目标系统与架构上使用独立 Node.js、npm、系统 `tar`、Rust 稳定版和 Cargo。Windows 需要 MSVC、Windows SDK 和 WebView2；macOS 需要 Xcode 命令行工具及 WKWebView。开发构建不要求安装全局 Camp CLI 或 Tauri CLI。根目录安装开发依赖后执行：
+
+```sh
+npm run build:desktop
+cargo test --locked --manifest-path apps/desktop/Cargo.toml
+npm run verify:desktop
+```
+
+[装配脚本](../scripts/stage-desktop.mjs)从本轮 CLI 归档解出 Server、Portal 和命令入口，带上构建时使用的独立 Node。Windows 按锁文件安装生产依赖，macOS 不装仅用于 Windows 的 Broker。生成的资源在 `apps/desktop/gen/`，调试程序在 `apps/desktop/target/debug/`。手动使用时保留同目录的 `runtime/`；不要将调试目录注册为登录启动项。
+
+[原生窗口验收](../test/verify-desktop.mjs)需要交互式桌面。单独的测试驱动复用正式窗口构造及运行资源，不随应用分发。它在临时用户目录中验证无服务时不写状态、协议不兼容时禁止启动、另一个入口已启动时复用服务、打开工作台和客户端页、退出窗口后 Server 仍可用。只使用模拟供应商，不验证真实登录、上游或安装包签名。不要在开发者的默认目录直接运行 `serve` 代替该检查。
+
 ## 持续集成
 
 | 时机 | 检查内容 | 通过条件 |

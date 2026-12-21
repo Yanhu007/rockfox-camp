@@ -8,7 +8,7 @@
 
 - [x] **M0.1** 七页能力、旧命令差距、平台验证与发布条件逐项登记。见下表和[目标命令](product-plan.md#产品体验)。
 - [x] **M0.2** 恢复 Windows 环境继承和六客户端目录回归基线。`test/auth-state-clients.test.mjs` 覆盖 `Path`/`PATH` 及凭据过滤；`test/browser.mjs` 在 Chromium、WebKit 的 1280/390 视口和模拟 Windows 场景通过，区分两个 Codex 条目及六个受支持入口。
-- [ ] **M0.3** 原生壳可构建，能在隔离环境加载已核验服务的 Portal；验证无服务时的恢复入口。
+- [x] **M0.3** [Tauri 原生壳](../apps/desktop/src/lib.rs)在 Windows x64 构建；[WebView2 隔离验收](../test/verify-desktop.mjs)验证服务未启动、协议冲突和重新检测，用内置 Node 复用已核验的 Server 并打开总览和客户端页。命令见[桌面开发版](ci-and-release.md#桌面开发版)。不含真实授权、签名及 macOS 实机结论。
 - [ ] **M0.4** Windows 实机验证 WebView2、系统浏览器授权回调、独立 Node 及 MSAL Broker 打包与登录。
 - [ ] **M0.5** macOS 实机验证 WKWebView、系统浏览器授权回调、独立 Node、菜单栏、签名依赖；M365 按现有平台策略提示不可用。复核工作量与正式选型。
 
