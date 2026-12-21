@@ -10,7 +10,7 @@
 
 ## 桌面开发版
 
-在目标系统与架构上使用独立 Node.js、npm、系统 `tar`、Rust 稳定版和 Cargo。Windows 需要 MSVC、Windows SDK 和 WebView2；macOS 需要 Xcode 命令行工具及 WKWebView。开发构建不要求安装全局 Camp CLI 或 Tauri CLI。根目录安装开发依赖后执行：
+在目标系统与架构上使用独立 Node.js、npm、系统 `tar` 和 rustup。仓库[锁定 Rust 工具链](../rust-toolchain.toml)，避免 Cargo 中间目录布局变化导致 Tauri 将运行资源复制到程序目录之外。升级工具链时须从空构建目录重验 `runtime/` 及实际启动。Windows 需要 MSVC、Windows SDK 和 WebView2；macOS 需要 Xcode 命令行工具及 WKWebView。开发构建不要求安装全局 Camp CLI 或 Tauri CLI。根目录安装开发依赖后执行：
 
 ```sh
 npm run build:desktop
