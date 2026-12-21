@@ -57,6 +57,10 @@ npm run verify:desktop
 
 首个入口提供 Server 代码，测试注入临时数据目录、模拟供应商、安装器和终端。已安装的 CLI 预览并执行 Codex CLI 接入，原生菜单和工作台按任务 ID 查看 50% 进度，独立 Chromium 从 CLI 给出的地址进入同一任务。浏览器显示完成，退出桌面应用后再从 CLI 执行 `jobs watch`；核对服务实例、任务 ID、下载和会话次数。真实上游、客户端安装和签名验证不在此演练内。
 
+跨版本混装用 `npm run verify:coexistence -- --upgrade-from OLD_ARCHIVE`。目标 App 和 CLI 必须从同一份带完整提交标识的归档构建，旧归档须带[独立构建记录](#跨版本升级演练)。Windows PowerShell 使用 `npm.cmd run verify:coexistence '--' '--upgrade-from' $OLD_ARCHIVE`。四个桌面 CI 作业改用 `verify:bundle`，从实际安装资源执行同一演练。
+
+旧 CLI 启动托管服务，App 内置 Node 核对实例并生成升级计划，原生窗口在升级前后分别打开工作台；旧 CLI 和 App 必须给出相同的回退计划。切换与回退使用各自安装包的正式模块，测试仅替换服务拉起方式以注入模拟供应商。移除旧 CLI 和 App 后，新 CLI 仍须查到原端口上的回退实例并能读取目录。这验证共享 Server 的升级与回退，不代表完成 App 安装器覆盖升级、签名或用户授权。
+
 ## 持续集成
 
 `payload` 只生成一次当前 CLI 归档和构建记录，供同一工作流的其他作业下载，保留一天。固定的 `CAMP_UPGRADE_BASE` 在单独的检出目录核对源码并单独打包，只作为测试输入，不能用作本次候选。`gateway` 在临时全局前缀安装当前归档，Windows 和 macOS 的 Node 24 作业另做[跨版本升级演练](#跨版本升级演练)，浏览器检查也读取实际安装目录。`desktop` 使用 `npm run stage:desktop:from-cli` 核对并解包同一份当前载荷，不再重新打包 CLI。工作流只申请 `contents: read`，检出不保留 Git 凭据；不向外部 PR 提供签名、npm 或发布凭据。

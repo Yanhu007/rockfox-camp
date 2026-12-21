@@ -94,7 +94,13 @@ jobs:
       - run: npm run verify:desktop
       - run: npm run bundle:desktop
       - run: node node_modules/playwright/cli.js install --only-shell chromium
-      - run: npm run verify:bundle
+      - uses: actions/download-artifact@v8
+        with:
+          name: rockfox-camp-upgrade-baseline
+          path: dist/upgrade-from
+      - name: Verify the installed App, mixed entry points and shared Server upgrade
+        shell: bash
+        run: npm run verify:bundle -- --upgrade-from dist/upgrade-from/rockfox-camp-cli-*.tgz
         env:
           CAMP_TEST_HOST: ${{ runner.environment }}
 

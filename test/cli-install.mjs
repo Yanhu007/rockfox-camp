@@ -1,12 +1,24 @@
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
+import { readFile } from 'node:fs/promises';
 import { delimiter, dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { githubEnvironment } from '../auth.mjs';
-import { CLI_PACKAGE } from '../packages/bootstrap/payload.mjs';
+import { checkRevision, CLI_PACKAGE } from '../packages/bootstrap/payload.mjs';
+import { verifyCliArchive } from '../scripts/release.mjs';
 import { desktopEnvironment } from './desktop-environment.mjs';
 
 const execute = promisify(execFile);
+
+export async function upgradeBaseline(archive, target) {
+  const prior = JSON.parse(await readFile(`${archive}.camp.json`, 'utf8'));
+  checkRevision(prior.revision);
+  checkRevision(target.revision);
+  const receipt = await verifyCliArchive(archive, process.env.CAMP_UPGRADE_BASE ?? prior.revision, prior.version);
+  assert.notEqual(receipt.revision, target.revision, 'Upgrade requires different source revisions');
+  assert.notEqual(receipt.payloadSha256, target.payloadSha256, 'Upgrade requires different payloads');
+  return receipt;
+}
 
 export function cliInstallation(prefix, directory, home = join(prefix, 'home')) {
   const windows = process.platform === 'win32';

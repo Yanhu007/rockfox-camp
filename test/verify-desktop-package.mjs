@@ -11,13 +11,14 @@ import { githubEnvironment } from '../auth.mjs';
 import { verifyPayload } from '../packages/bootstrap/payload.mjs';
 import { artifactName, desktopPaths, nativeTarget, recordApp, verifyCliArchive } from '../scripts/release.mjs';
 import { desktopEnvironment, desktopHome } from './desktop-environment.mjs';
-import { cliInstallation } from './cli-install.mjs';
+import { cliInstallation, upgradeBaseline } from './cli-install.mjs';
 import source from '../package.json' with { type: 'json' };
 
 const windows = process.platform === 'win32';
-const { values: { unpacked, mixed } } = parseArgs({ options: {
-  unpacked: { type: 'boolean' }, mixed: { type: 'boolean' },
+const { values: { unpacked, mixed, 'upgrade-from': from } } = parseArgs({ options: {
+  unpacked: { type: 'boolean' }, mixed: { type: 'boolean' }, 'upgrade-from': { type: 'string' },
 } });
+if (from !== undefined && (!from || !mixed)) throw new Error('Specify --mixed --upgrade-from ARCHIVE');
 if (!unpacked && (process.env.GITHUB_ACTIONS !== 'true' || process.env.CAMP_TEST_HOST !== 'github-hosted')) {
   throw new Error('Installer tests require an ephemeral hosted runner. Use --unpacked for a local release build.');
 }
@@ -25,6 +26,7 @@ const target = `${windows ? 'windows' : 'macos'}-${process.arch}`;
 const file = resolve('dist', artifactName(source.version, target));
 const archive = resolve('dist', artifactName(source.version, 'cli'));
 const receipt = await verifyCliArchive(archive);
+const baseline = from && await upgradeBaseline(resolve(from), receipt);
 const release = resolve('apps', 'desktop', 'target', 'release', ...(windows ? [] : ['bundle', 'macos', 'Rockfox Camp.app']));
 
 function run(home, command, args) {
@@ -55,7 +57,24 @@ async function installCandidate(home, install) {
   assert.equal(record.payloadSha256, receipt.payloadSha256);
 }
 
-async function verifyWindow(home, install, reuse = false) {
+async function appCommand(home, install, ...args) {
+  const { node, runtime } = desktopPaths(install);
+  const { stdout } = await promisify(execFile)(node, ['cli.mjs', ...args, '--json', '--no-input'],
+    { cwd: runtime, env: desktopEnvironment(home), encoding: 'utf8', timeout: 30_000 });
+  const reply = JSON.parse(stdout);
+  assert.equal(reply.ok, true);
+  return reply.data;
+}
+
+async function isolatedServer(runtime, home, directory, port = 0, validate = false) {
+  const { startCampServer } = await import(pathToFileURL(join(runtime, 'packages', 'server', 'runtime.mjs')));
+  return startCampServer({
+    directory, home, env: {}, port, validate, notify: async () => {},
+    providers: { setCatalogChangeListener() {}, startCatalogRefresh() {}, close() {}, providerDefinitions: () => [] },
+  });
+}
+
+async function verifyWindow(home, install, { reuse = false, existing } = {}) {
   const env = desktopEnvironment(home);
   const directory = env.COPILOT_PROXY_HOME;
   const { binary, runtime, node } = desktopPaths(install);
@@ -69,13 +88,9 @@ async function verifyWindow(home, install, reuse = false) {
     execFileSync(node, ['-e', "require('node:assert').equal(typeof require('@azure/msal-node-extensions').NativeBrokerPlugin, 'function')"],
       { cwd: runtime, env, stdio: 'inherit' });
   }
-  if (!reuse) await assert.rejects(access(directory), { code: 'ENOENT' });
-  const { startCampServer } = await import(pathToFileURL(join(runtime, 'packages', 'server', 'runtime.mjs')));
+  if (!reuse && !existing) await assert.rejects(access(directory), { code: 'ENOENT' });
   const { serviceStatus } = await import(pathToFileURL(join(runtime, 'packages', 'bootstrap', 'service.mjs')));
-  const server = await startCampServer({
-    directory, home, env: {}, port: 0, notify: async () => {},
-    providers: { setCatalogChangeListener() {}, startCatalogRefresh() {}, close() {}, providerDefinitions: () => [] },
-  });
+  const server = existing ?? await isolatedServer(runtime, home, directory);
   const loaded = Promise.withResolvers();
   const responses = channel('http.server.response.finish');
   const observe = ({ request, response }) => {
@@ -87,9 +102,7 @@ async function verifyWindow(home, install, reuse = false) {
   let child;
   try {
     const info = await serviceStatus({ directory });
-    const { stdout } = await promisify(execFile)(node, ['cli.mjs', 'status', '--json', '--no-input'],
-      { cwd: runtime, env, encoding: 'utf8', timeout: 15_000 });
-    assert.equal(JSON.parse(stdout).data.instanceId, info.instanceId);
+    assert.equal((await appCommand(home, install, 'status')).instanceId, info.instanceId);
     assert.equal(await realpath(binary), binary, 'Launch the installed application via its canonical path');
     child = spawn(binary, [], { cwd: home, env, stdio: 'inherit' });
     const exit = once(child, 'exit');
@@ -98,6 +111,7 @@ async function verifyWindow(home, install, reuse = false) {
       assert.equal(await Promise.race([loaded.promise, exit]), 200);
     } finally { clearTimeout(timer); }
     assert.equal((await serviceStatus({ directory })).instanceId, info.instanceId);
+    return Number(new URL(server.url).port);
   } finally {
     responses.unsubscribe(observe);
     if (child?.pid && child.exitCode === null && !child.signalCode) {
@@ -105,7 +119,58 @@ async function verifyWindow(home, install, reuse = false) {
       child.kill();
       await closed;
     }
-    await server.close();
+    if (!existing) await server.close();
+  }
+}
+
+async function verifyAppUpgrade(home, install, port) {
+  const env = desktopEnvironment(home);
+  const directory = env.COPILOT_PROXY_HOME;
+  const prefix = join(home, 'previous-cli');
+  await mkdir(prefix);
+  const previous = cliInstallation(prefix, directory, home);
+  previous.install(resolve(from));
+  const old = await verifyPayload(previous.root, baseline.version, baseline.revision);
+  assert.equal(old.payloadSha256, baseline.payloadSha256);
+  const { runtime } = desktopPaths(install);
+  const bootstrap = (root, name) => import(pathToFileURL(join(root, 'packages', 'bootstrap', `${name}.mjs`)));
+  const { startService } = await bootstrap(previous.root, 'service');
+  const app = await bootstrap(runtime, 'transition');
+  const cli = await bootstrap(previous.root, 'transition');
+  let server;
+  const options = {
+    directory, home, env, port,
+    async launchServer({ runtime, port, validate }) {
+      server = await isolatedServer(runtime.slot, home, directory, port, validate);
+      return { pid: process.pid };
+    },
+  };
+  try {
+    const first = await startService(options);
+    assert.equal(first.payloadSha256, baseline.payloadSha256);
+    await verifyWindow(home, install, { existing: server });
+    const plan = await appCommand(home, install, 'service', 'update', '--plan');
+    assert.equal(plan.instanceId, first.instanceId);
+    assert.equal(plan.to.payloadSha256, receipt.payloadSha256);
+    const updated = await app.applyRuntimeChange(options, plan.planId);
+    assert.notEqual(updated.instanceId, first.instanceId);
+    assert.equal(server.url, first.url);
+    const current = await previous.command('status');
+    assert.equal(current.instanceId, updated.instanceId);
+    assert.equal(current.payloadSha256, receipt.payloadSha256);
+    await verifyWindow(home, install, { existing: server });
+    const rollback = await previous.command('service', 'rollback', '--plan');
+    assert.deepEqual(await appCommand(home, install, 'service', 'rollback', '--plan'), rollback);
+    const restored = await cli.applyRuntimeChange(options, rollback.planId, true);
+    assert.notEqual(restored.instanceId, updated.instanceId);
+    assert.equal(server.url, first.url);
+    assert.equal((await appCommand(home, install, 'status')).payloadSha256, baseline.payloadSha256);
+    previous.uninstall();
+    await assert.rejects(access(previous.root), { code: 'ENOENT' });
+    return { server, instanceId: restored.instanceId };
+  } catch (error) {
+    await server?.close();
+    throw error;
   }
 }
 
@@ -114,12 +179,13 @@ for (const first of mixed ? ['cli', 'app'] : ['app']) {
   const install = join(home, windows ? 'app' : 'Rockfox Camp.app');
   const directory = join(home, 'state');
   const prefix = join(home, 'cli');
-  const cli = cliInstallation(prefix, directory);
+  const cli = cliInstallation(prefix, directory, home);
+  let retained;
   try {
     if (mixed) await mkdir(prefix);
     if (mixed && first === 'cli') cli.install(archive);
     await installCandidate(home, install);
-    await verifyWindow(home, install);
+    const port = await verifyWindow(home, install);
     const key = await readFile(join(directory, 'proxy.key'));
     if (mixed) {
       if (first === 'app') cli.install(archive);
@@ -128,8 +194,8 @@ for (const first of mixed ? ['cli', 'app'] : ['app']) {
       { env: githubEnvironment(), stdio: 'inherit', timeout: 210_000 });
       if (first === 'app') {
         cli.uninstall();
-        await verifyWindow(home, install, true);
-      }
+        await verifyWindow(home, install, { reuse: true });
+      } else if (baseline) retained = await verifyAppUpgrade(home, install, port);
     }
     if (!unpacked && windows) {
       await delay(1000);
@@ -139,12 +205,16 @@ for (const first of mixed ? ['cli', 'app'] : ['app']) {
     }
     await assert.rejects(access(desktopPaths(install).binary), { code: 'ENOENT' });
     if (mixed && first === 'cli') {
+      if (retained) {
+        const info = await cli.command('status');
+        assert.equal(info.instanceId, retained.instanceId);
+        assert.equal(info.payloadSha256, baseline.payloadSha256);
+        assert.equal((await cli.command('clients', 'catalog', '--all')).entries.length, 6);
+        await retained.server.close();
+        console.log(`${target}: App upgrade, CLI rollback and service survival after removing both source installations verified.`);
+      }
       assert.equal((await cli.command('status')).status, 'stopped');
-      const { startCampServer } = await import(pathToFileURL(join(cli.root, 'packages', 'server', 'runtime.mjs')));
-      const server = await startCampServer({
-        directory, home, env: {}, port: 0, notify: async () => {},
-        providers: { setCatalogChangeListener() {}, startCatalogRefresh() {}, close() {}, providerDefinitions: () => [] },
-      });
+      const server = await isolatedServer(cli.root, home, directory);
       try { assert.equal((await cli.command('clients', 'catalog', '--all')).entries.length, 6); }
       finally { await server.close(); }
       cli.uninstall();
@@ -152,6 +222,7 @@ for (const first of mixed ? ['cli', 'app'] : ['app']) {
     assert((await readFile(join(directory, 'proxy.key'))).equals(key), 'Uninstall must preserve the original gateway identity');
     console.log(`${target}: ${unpacked ? 'unpacked release' : 'installed candidate'} verified against the common payload.`);
   } finally {
+    await retained?.server.close();
     await rm(home, { recursive: true, force: true, maxRetries: 8, retryDelay: 200 });
   }
 }

@@ -24,7 +24,7 @@ const env = { ...desktopEnvironment(home), CAMP_WEBVIEW_TEST_ID: String(process.
 const directory = env.COPILOT_PROXY_HOME;
 const descriptor = join(directory, 'camp-control.json');
 
-const cli = mixed && cliInstallation(values['cli-prefix'], directory);
+const cli = mixed && cliInstallation(values['cli-prefix'], directory, home);
 const runtime = values['app-runtime'] ?? join(build, 'runtime');
 const owner = values.first === 'cli' ? cli.root : runtime;
 const suffix = windows ? '.exe' : '';

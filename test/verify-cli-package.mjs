@@ -4,9 +4,9 @@ import { access, cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/pro
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { cliInstallation } from './cli-install.mjs';
+import { cliInstallation, upgradeBaseline } from './cli-install.mjs';
 import { desktopEnvironment } from './desktop-environment.mjs';
-import { checkRevision, verifyPayload } from '../packages/bootstrap/payload.mjs';
+import { verifyPayload } from '../packages/bootstrap/payload.mjs';
 import { verifyCliArchive } from '../scripts/release.mjs';
 import source from '../package.json' with { type: 'json' };
 
@@ -18,13 +18,8 @@ await access(archive);
 let receipt;
 let target;
 if (upgrade) {
-  const prior = JSON.parse(await readFile(`${archive}.camp.json`, 'utf8'));
-  checkRevision(prior.revision);
-  receipt = await verifyCliArchive(archive, process.env.CAMP_UPGRADE_BASE ?? prior.revision, prior.version);
   target = await verifyCliArchive(upgrade);
-  checkRevision(target.revision);
-  assert.notEqual(receipt.revision, target.revision, 'Upgrade requires different source revisions');
-  assert.notEqual(receipt.payloadSha256, target.payloadSha256, 'Upgrade requires different payloads');
+  receipt = await upgradeBaseline(archive, target);
 } else if (!process.argv[2]) receipt = await verifyCliArchive(archive);
 const initialVersion = receipt?.version ?? source.version;
 const prefix = await mkdtemp(join(tmpdir(), 'camp-cli-install-'));
