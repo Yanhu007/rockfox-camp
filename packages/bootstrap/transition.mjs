@@ -1,12 +1,15 @@
+import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { lstat, mkdir, readFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
+import { promisify } from 'node:util';
 import manifest from '../../package.json' with { type: 'json' };
+import { githubEnvironment } from '../../auth.mjs';
 import { ProxyError, readGatewayKey, writePrivate } from '../../state.mjs';
 import { callCamp } from '../control-client/index.mjs';
 import { withStartupLock } from '../server/control.mjs';
 import { activeRuntime, packaged, previousRuntime, runtimeRoot, stageRuntime, switchRuntime } from './managed.mjs';
-import { serviceStatus, startPreparedRuntime, stopService } from './service.mjs';
+import { portInUse, serviceStatus, startPreparedRuntime, stopService } from './service.mjs';
 
 export async function backupServiceState(directory, port) {
   await readGatewayKey(directory);
@@ -36,6 +39,55 @@ export async function backupServiceState(directory, port) {
 
 function identity({ version, revision, payloadSha256 }) {
   return { version, revision, payloadSha256 };
+}
+
+async function inspectRepair(options) {
+  if (!packaged) throw new ProxyError('STANDALONE_RUNTIME_REQUIRED', 409);
+  const { directory } = options;
+  if ((await serviceStatus(options)).status !== 'stopped') throw new ProxyError('RUNTIME_REPAIR_REQUIRES_STOP', 409);
+  let root;
+  try { root = await runtimeRoot(directory, options); }
+  catch (error) {
+    if (error.code === 'ENOENT') throw new ProxyError('RUNTIME_NOT_CONFIGURED', 409);
+    throw error;
+  }
+  const active = await activeRuntime(root, directory, { metadataOnly: true });
+  if (!active) throw new ProxyError('RUNTIME_NOT_CONFIGURED', 409);
+  if (options.port && options.port !== active.port) throw new ProxyError('SERVER_PORT_MISMATCH', 409);
+  if (await portInUse(active.port)) throw new ProxyError('SERVER_PORT_IN_USE', 503);
+  const plan = { action: 'repair', port: active.port, from: identity(active), to: identity({ ...manifest, ...manifest.camp }) };
+  const planId = createHash('sha256').update(JSON.stringify([basename(root), basename(active.slot), plan])).digest('hex');
+  return { root, active, plan: { ...plan, planId } };
+}
+
+export async function planRuntimeRepair(options) {
+  return (await inspectRepair(options)).plan;
+}
+
+export async function repairRuntime(options, planId) {
+  if (!planId) throw new ProxyError('RUNTIME_CONFIRMATION_REQUIRED', 409);
+  return withStartupLock(options.directory, async () => {
+    const { root, active, plan } = await inspectRepair(options);
+    if (planId !== plan.planId) throw new ProxyError('RUNTIME_PLAN_CHANGED', 409);
+    const candidate = await stageRuntime(root, options.directory, plan.port, { repair: true });
+    const env = githubEnvironment();
+    delete env.NODE_OPTIONS;
+    delete env.NODE_PATH;
+    try {
+      const { stdout } = await promisify(execFile)(candidate.node, [candidate.launcher, '--check'],
+        { cwd: candidate.slot, env, windowsHide: true, timeout: 30_000 });
+      const verified = JSON.parse(stdout);
+      if (verified.payloadSha256 !== plan.to.payloadSha256 || verified.port !== plan.port) throw new Error('Unexpected payload');
+    } catch {
+      throw new ProxyError('RUNTIME_REPAIR_FAILED', 409);
+    }
+    await switchRuntime(root, active, candidate, async () => {
+      if ((await serviceStatus(options)).status !== 'stopped' || await portInUse(plan.port)) {
+        throw new ProxyError('RUNTIME_REPAIR_REQUIRES_STOP', 409);
+      }
+    }, { repair: true });
+    return { outcome: 'repaired', version: candidate.version, port: plan.port };
+  });
 }
 
 async function inspectChange(options, rollback) {

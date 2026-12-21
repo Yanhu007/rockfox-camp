@@ -10,4 +10,20 @@ button { font: inherit; font-weight: 600; border: 1px solid #82887e; color: inhe
   cursor: pointer; padding: 9px 18px; border-radius: 10px; }
 #start { background: #243d30; color: white; border-color: #243d30; }
 button:hover { box-shadow: 0 2px 5px #2228202e; }
-button:focus-visible { outline: 3px solid #ac421c; outline-offset: 3px; }
+button:focus-visible, input:focus-visible, a:focus-visible { outline: 3px solid #ac421c; outline-offset: 3px; }
+a { color: #254c3b; font-weight: 600; text-underline-offset: 3px; }
+button:disabled { opacity: .55; cursor: default; }
+.settings { width: min(40em, 87vw); }
+.settings h1 { margin: 18px 0 8px; }
+.settings h2 { font-size: 1.05rem; margin: 0 0 10px; }
+.settings section { margin-top: 18px; padding: 16px 22px; border-radius: 16px; background: #fffdf8; }
+.settings label { cursor: pointer; display: flex; gap: 10px; align-items: center; }
+.settings input { width: 18px; height: 18px; margin: 0; accent-color: #243d30; }
+.settings label + p { margin: 2px 0 6px 28px; }
+.settings p, .settings a, .settings button { font-size: .91rem; }
+.settings .actions { margin-top: 12px; min-height: 0; }
+.settings .actions:not(:has(button:not([hidden]))) { margin-top: 0; }
+.settings button { padding: 7px 13px; }
+.settings .primary { color: white; background: #243d30; }
+#plan { margin-top: 16px; border-left: 3px solid #e34c21; padding-left: 14px; }
+#back { margin-right: auto; }

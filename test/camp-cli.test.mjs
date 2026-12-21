@@ -66,6 +66,7 @@ test('CLI attaches to the authenticated instance, supports every Portal page and
     assert.deepEqual(result, { url: `${server.url}/admin#${page}` });
   }
   assert.equal((await cli(['stop'], 4)).code, 'CONFIRMATION_REQUIRED');
+  assert.equal((await cli(['stop', '--instance', 'stale', '--confirm'], 6)).code, 'SERVER_INSTANCE_CHANGED');
   assert.equal((await cli(['stop', '--confirm'])).status, 'stopped');
   assert.equal((await cli(['status'])).status, 'stopped');
 });

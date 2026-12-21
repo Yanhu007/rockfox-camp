@@ -109,9 +109,12 @@ fn build_menu(app: &AppHandle, state: &Snapshot) -> tauri::Result<Menu<Wry>> {
             .text("camp.diagnostics", "请求诊断")
             .separator()
             .text("camp.browser", "在浏览器中打开")
-            .text("camp.settings", "设置…");
+            .text("camp.settings", "系统信息");
     }
-    menu.separator().text("camp.quit", "退出桌面应用").build()
+    menu.text("camp.preferences", "桌面设置…")
+        .separator()
+        .text("camp.quit", "退出桌面应用")
+        .build()
 }
 
 pub fn initial(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
@@ -141,18 +144,19 @@ fn run(app: &AppHandle, client: Option<(&str, &str)>) {
     let app = app.clone();
     let client = client.map(|(id, action)| (id.to_owned(), action.to_owned()));
     thread::spawn(move || {
-        let result = app.path().resource_dir().ok().and_then(|base| {
-            let runtime = base.join("runtime");
-            let mut command = node(&runtime);
-            command.arg(runtime.join("cli.mjs"));
-            if let Some((id, action)) = &client {
-                command.args(["clients", "run", id, "--action", action]);
-            } else {
-                command.arg("portal");
-            }
-            command.args(["--no-input", "--json"]).output().ok()
-        });
-        if !result.is_some_and(|output| output.status.success()) {
+        let result = app
+            .path()
+            .resource_dir()
+            .map_err(|_| "RUNTIME_UNAVAILABLE".to_owned())
+            .and_then(|base| {
+                let runtime = base.join("runtime");
+                if let Some((id, action)) = &client {
+                    crate::cli(&runtime, &["clients", "run", id, "--action", action])
+                } else {
+                    crate::cli(&runtime, &["portal"])
+                }
+            });
+        if result.is_err() {
             if client.is_some() {
                 feedback(&app, "未能打开客户端。请在客户端列表重新检测后再试。");
                 if page(&app, "clients").is_err() {
@@ -177,6 +181,13 @@ pub fn handle_menu(app: &AppHandle, id: &str) {
         "camp.usage" => page(app, "usage"),
         "camp.diagnostics" => page(app, "diagnostics"),
         "camp.settings" => page(app, "settings"),
+        "camp.preferences" => {
+            activate(app);
+            let Some(window) = app.get_webview_window("main") else {
+                return;
+            };
+            window.navigate(Url::parse(&format!("{RECOVERY}/settings.html")).unwrap())
+        }
         _ => {
             let mut parts = id.split(':');
             match (parts.next(), parts.next(), parts.next(), parts.next()) {
@@ -220,7 +231,9 @@ fn update(app: &AppHandle, old: &Snapshot, state: &Snapshot) -> tauri::Result<()
     };
     if lost {
         if let Some(window) = app.get_webview_window("main") {
-            window.navigate(Url::parse(RECOVERY).unwrap())?;
+            if !crate::preferences::local(&window.url()?) {
+                window.navigate(Url::parse(RECOVERY).unwrap())?;
+            }
         }
     }
     if old.instance_id == state.instance_id {

@@ -27,6 +27,12 @@ rockfox-camp portal --page clients
 
 `service startup` 核对当前用户的登记。`service startup --set on|off` 经确认只改变下次登录时是否启动服务，不改变系统菜单或当前服务。发现旧版任务时，先按[迁移步骤](deployment.md#迁移已有登录启动项)正常停止旧服务，运行 `service migrate --plan` 查看影响，再用 `service migrate --apply PLAN_ID` 执行。原任务或状态目录发生变化后必须重新预览。
 
+### 诊断与修复
+
+`doctor --json` 的 `dependencies` 标明能否找到 GitHub CLI，以及 Windows 的 Microsoft 365 授权组件能否加载。文件存在不代表账户已授权。缺少 GitHub CLI 时，可在「供应商连接」点击官方安装页，安装后选择「重新检测」。若当前服务来自旧终端或自定义 PATH，需从正确的环境重新启动服务。
+
+若独立服务副本损坏，先安全停止服务，再从可信安装版运行 `service repair --plan`。核对目标版本后用 `service repair --apply PLAN_ID` 重建副本。修复会复核内置 Node 和启动器，保留原文件、数据、端口和停止状态；确认后再运行 `start`。目录绑定或状态格式无法确认时不要手动删除目录。如果损坏的是 App 本身的文件，先重新安装 App。
+
 ## 总览和系统信息
 
 `overview` 列出当前工作台、供应商、客户端数量、健康建议和近期请求；`health` 仅返回健康分析。`system info` 显示当前运行时、平台能力、限制和路径，`service status` 查看服务与登录启动状态。离线时无法从服务核实的登录启动状态标记为未知。`status` 仅查询轻量摘要，不刷新账户或客户端。

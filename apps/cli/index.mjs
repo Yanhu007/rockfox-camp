@@ -7,8 +7,9 @@ import { openDefaultBrowser } from '../../githubAccounts.mjs';
 import { CONTROL_VERSION, PORTAL_PAGES } from '../../packages/contracts/operations.mjs';
 import { callCamp } from '../../packages/control-client/index.mjs';
 import { restartService, serviceStatus, startService, stopService } from '../../packages/bootstrap/service.mjs';
-import { applyRuntimeChange, planRuntimeChange } from '../../packages/bootstrap/transition.mjs';
+import { applyRuntimeChange, planRuntimeChange, planRuntimeRepair, repairRuntime } from '../../packages/bootstrap/transition.mjs';
 import { migrateStartup, planMigration, setServiceStartup, startupStatus } from '../../packages/bootstrap/migration.mjs';
+import { brokerInstalled, findGitHubCli } from '../../packages/bootstrap/dependencies.mjs';
 import { ERROR_LABELS } from '../../admin/modules/format.js';
 import { overviewCommands } from './overview.mjs';
 import { accountCommands } from './accounts.mjs';
@@ -29,6 +30,8 @@ const labels = {
   RUNTIME_DIRECTORY_UNSAFE: '服务运行目录或权限不符合要求，未启动。请检查当前用户的安装位置和权限。',
   RUNTIME_INCOMPATIBLE: '已安装服务与当前版本不兼容，请先核对升级或回退方案。',
   RUNTIME_DAMAGED: '服务运行文件校验未通过。请保留用户数据并从可信安装包修复。',
+  RUNTIME_REPAIR_REQUIRES_STOP: '修复前请先安全停止本机服务，并保留原端口。',
+  RUNTIME_REPAIR_FAILED: '新副本未通过启动器检查，原有文件和数据已保留。',
   RUNTIME_IDENTITY_INVALID: '服务运行目录与预期配置不匹配。请核对当前用户和数据目录。',
   RUNTIME_NO_ROLLBACK: '没有可回退的已验证版本。',
   RUNTIME_PLAN_CHANGED: '服务或待切换的版本已变化，请重新预览。',
@@ -73,6 +76,7 @@ async function setup({ options, confirm }) {
 
 async function changeService({ name, options, confirm }) {
   const info = await serviceStatus(options);
+  if (options.expectedInstance !== undefined && info.instanceId !== options.expectedInstance) throw new ProxyError('SERVER_INSTANCE_CHANGED', 409);
   if (name === 'stop' && info.status === 'stopped') return info;
   if (info.status !== 'running') throw new ProxyError('SERVER_NOT_RUNNING', 503);
   await confirm(`${name === 'restart' ? '重启' : '停止'}本机服务？当前 ${info.active} 个活跃请求。外部客户端将暂时无法调用模型。`);
@@ -86,6 +90,8 @@ function changeLabel(plan) {
 }
 
 function formatChange(result) {
+  if (result.outcome === 'repaired') return `已修复 ${result.version} · 端口 ${result.port}。本机服务仍为停止状态。`;
+  if (result.action === 'repair') return `${changeLabel(result)}\n计划 ID：${result.planId}\n从当前安装包重建服务副本，不启动服务或修改用户数据。`;
   if (result.unchanged || result.outcome === 'unchanged') return '当前服务已经使用该版本。';
   if (result.outcome === 'activated') return `已切换到 ${result.version} · 端口 ${result.port} · 私有备份 ${result.backupId}`;
   return `${changeLabel(result)}\n计划 ID：${result.planId}\n将暂时停止服务、备份私有状态并校验模型目录，不发送推理。`;
@@ -93,14 +99,16 @@ function formatChange(result) {
 
 async function changeRuntime({ name, options, values, confirm, interactive }) {
   const rollback = name === 'service rollback';
+  const repair = name === 'service repair';
   if (values.apply !== undefined && (!values.apply || values.plan)) throw new ProxyError('INVALID_ARGUMENT', 400);
-  if (values.apply) return applyRuntimeChange(options, values.apply, rollback);
-  const plan = await planRuntimeChange(options, rollback);
+  const apply = id => repair ? repairRuntime(options, id) : applyRuntimeChange(options, id, rollback);
+  if (values.apply) return apply(values.apply);
+  const plan = repair ? await planRuntimeRepair(options) : await planRuntimeChange(options, rollback);
   if (values.plan || plan.unchanged) return plan;
   if (!interactive) throw Object.assign(new ProxyError('CONFIRMATION_REQUIRED', 409),
     { next: `rockfox-camp ${name} --plan，核对后使用 --apply PLAN_ID` });
-  await confirm(`${changeLabel(plan)}\n服务将暂时停止，备份私有状态并校验模型目录，不发送推理。确认切换？`);
-  return applyRuntimeChange(options, plan.planId, rollback);
+  await confirm(`${formatChange(plan)}\n确认执行？`);
+  return apply(plan.planId);
 }
 
 function migrationLabel(plan) {
@@ -129,7 +137,8 @@ async function startup({ options, values, confirm }) {
 }
 
 async function doctor({ options }) {
-  const base = { platform: process.platform, arch: process.arch, node: process.version, cli: manifest.version };
+  const base = { platform: process.platform, arch: process.arch, node: process.version, cli: manifest.version,
+    dependencies: { githubCli: await findGitHubCli(), m365Broker: brokerInstalled() } };
   try {
     const server = await serviceStatus(options);
     return { ...base, server, next: server.status === 'stopped' ? 'rockfox-camp setup' : 'rockfox-camp health' };
@@ -145,9 +154,10 @@ export const commands = {
   status: { help: '只读检查本机服务', run: ({ options }) => serviceStatus(options) },
   doctor: { help: '诊断服务连接和运行环境', run: doctor },
   start: { help: '启动或连接后台服务', run: ({ options }) => startService(options) },
-  stop: { help: '安全停止服务', flags: 'confirm', run: changeService },
+  stop: { help: '安全停止服务，可绑定已核对的实例', flags: 'confirm instance', run: changeService },
   restart: { help: '沿用当前端口重启服务', flags: 'confirm', run: changeService },
   'service update': { help: '切换到当前安装包的服务版本', flags: 'plan apply', run: changeRuntime, format: formatChange },
+  'service repair': { help: '从当前安装包重建已停用的服务副本', flags: 'plan apply', run: changeRuntime, format: formatChange },
   'service rollback': { help: '切回上一兼容版本', flags: 'plan apply', run: changeRuntime, format: formatChange },
   'service migrate': { help: '核对并迁移旧版登录启动项', flags: 'plan apply', run: migrate, format: migrationLabel },
   'service startup': {
@@ -201,7 +211,7 @@ function parse(args) {
   }
   const port = values.port === undefined ? undefined : Number(values.port);
   if (port !== undefined && (!/^\d+$/.test(values.port) || port < 1 || port > 65535)) throw new ProxyError('INVALID_PORT', 400);
-  return { name, spec, values, positionals, options: { directory: stateDirectory(), port } };
+  return { name, spec, values, positionals, options: { directory: stateDirectory(), port, expectedInstance: values.instance } };
 }
 
 function exitCode(error) {

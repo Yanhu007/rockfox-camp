@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { channel } from 'node:diagnostics_channel';
 import { once } from 'node:events';
-import { access, copyFile, cp, mkdir, realpath, rm } from 'node:fs/promises';
+import { access, copyFile, cp, mkdir, readFile, realpath, rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
@@ -55,7 +55,7 @@ async function installCandidate(home, install) {
   assert.equal(record.payloadSha256, receipt.payloadSha256);
 }
 
-async function verifyWindow(home, install) {
+async function verifyWindow(home, install, reuse = false) {
   const env = desktopEnvironment(home);
   const directory = env.COPILOT_PROXY_HOME;
   const { binary, runtime, node } = desktopPaths(install);
@@ -69,7 +69,7 @@ async function verifyWindow(home, install) {
     execFileSync(node, ['-e', "require('node:assert').equal(typeof require('@azure/msal-node-extensions').NativeBrokerPlugin, 'function')"],
       { cwd: runtime, env, stdio: 'inherit' });
   }
-  await assert.rejects(access(directory), { code: 'ENOENT' });
+  if (!reuse) await assert.rejects(access(directory), { code: 'ENOENT' });
   const { startCampServer } = await import(pathToFileURL(join(runtime, 'packages', 'server', 'runtime.mjs')));
   const { serviceStatus } = await import(pathToFileURL(join(runtime, 'packages', 'bootstrap', 'service.mjs')));
   const server = await startCampServer({
@@ -120,6 +120,7 @@ for (const first of mixed ? ['cli', 'app'] : ['app']) {
     if (mixed && first === 'cli') cli.install(archive);
     await installCandidate(home, install);
     await verifyWindow(home, install);
+    const key = await readFile(join(directory, 'proxy.key'));
     if (mixed) {
       if (first === 'app') cli.install(archive);
       execFileSync(process.execPath, [resolve('test', 'verify-desktop.mjs'),
@@ -127,7 +128,7 @@ for (const first of mixed ? ['cli', 'app'] : ['app']) {
       { env: githubEnvironment(), stdio: 'inherit', timeout: 210_000 });
       if (first === 'app') {
         cli.uninstall();
-        await access(desktopPaths(install).binary);
+        await verifyWindow(home, install, true);
       }
     }
     if (!unpacked && windows) {
@@ -137,11 +138,18 @@ for (const first of mixed ? ['cli', 'app'] : ['app']) {
       await rm(install, { recursive: true, force: true, maxRetries: 5 });
     }
     await assert.rejects(access(desktopPaths(install).binary), { code: 'ENOENT' });
-    await access(join(directory, 'proxy.key'));
     if (mixed && first === 'cli') {
       assert.equal((await cli.command('status')).status, 'stopped');
+      const { startCampServer } = await import(pathToFileURL(join(cli.root, 'packages', 'server', 'runtime.mjs')));
+      const server = await startCampServer({
+        directory, home, env: {}, port: 0, notify: async () => {},
+        providers: { setCatalogChangeListener() {}, startCatalogRefresh() {}, close() {}, providerDefinitions: () => [] },
+      });
+      try { assert.equal((await cli.command('clients', 'catalog', '--all')).entries.length, 6); }
+      finally { await server.close(); }
       cli.uninstall();
     }
+    assert((await readFile(join(directory, 'proxy.key'))).equals(key), 'Uninstall must preserve the original gateway identity');
     console.log(`${target}: ${unpacked ? 'unpacked release' : 'installed candidate'} verified against the common payload.`);
   } finally {
     await rm(home, { recursive: true, force: true, maxRetries: 8, retryDelay: 200 });

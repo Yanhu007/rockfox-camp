@@ -8,6 +8,7 @@ use tauri::{
 };
 
 mod menu;
+mod preferences;
 pub use menu::{handle_menu, notify};
 
 struct Endpoint {
@@ -33,7 +34,7 @@ fn recovery(url: &Url) -> bool {
 }
 
 fn allowed(url: &Url, portal: &Portal) -> bool {
-    if recovery(url) {
+    if recovery(url) || preferences::local(url) {
         return true;
     }
     let mut page = url.clone();
@@ -46,15 +47,6 @@ fn allowed(url: &Url, portal: &Portal) -> bool {
 }
 
 fn portal_url(reply: &Value) -> Result<Endpoint, String> {
-    if reply["version"] != 1 {
-        return Err("CONTROL_VERSION_MISMATCH".into());
-    }
-    if reply["ok"] != true {
-        return Err(reply["error"]["code"]
-            .as_str()
-            .unwrap_or("CONTROL_CONNECTION_FAILED")
-            .into());
-    }
     let data = &reply["data"];
     match data["status"].as_str() {
         Some("running") => (),
@@ -108,22 +100,24 @@ fn node(runtime: &Path) -> Command {
     command
 }
 
-fn service(runtime: &Path, start: bool) -> Result<Endpoint, String> {
+fn cli(runtime: &Path, args: &[&str]) -> Result<Value, String> {
     let output = node(runtime)
         .arg(runtime.join("cli.mjs"))
-        .args([
-            if start { "start" } else { "status" },
-            "--no-input",
-            "--json",
-        ])
+        .args(args)
+        .args(["--no-input", "--json"])
         .output()
         .map_err(|_| "RUNTIME_UNAVAILABLE")?;
-    let reply = serde_json::from_slice(&output.stdout).map_err(|_| "RUNTIME_UNAVAILABLE")?;
-    let url = portal_url(&reply)?;
-    if !output.status.success() {
-        return Err("CONTROL_CONNECTION_FAILED".into());
+    let reply: Value = serde_json::from_slice(&output.stdout).map_err(|_| "RUNTIME_UNAVAILABLE")?;
+    if reply["version"] != 1 {
+        return Err("CONTROL_VERSION_MISMATCH".into());
     }
-    Ok(url)
+    if reply["ok"] != true || !output.status.success() {
+        return Err(reply["error"]["code"]
+            .as_str()
+            .unwrap_or("CONTROL_CONNECTION_FAILED")
+            .into());
+    }
+    Ok(reply)
 }
 
 // Only the embedded recovery page can request a start. Portal pages get no native commands.
@@ -137,9 +131,11 @@ async fn connect(window: WebviewWindow, start: bool) -> Result<(), String> {
         .resource_dir()
         .map_err(|_| "RUNTIME_UNAVAILABLE")?
         .join("runtime");
-    let endpoint = tauri::async_runtime::spawn_blocking(move || service(&runtime, start))
-        .await
-        .map_err(|_| "RUNTIME_UNAVAILABLE")??;
+    let endpoint = tauri::async_runtime::spawn_blocking(move || {
+        portal_url(&cli(&runtime, &[if start { "start" } else { "status" }])?)
+    })
+    .await
+    .map_err(|_| "RUNTIME_UNAVAILABLE")??;
     let url = endpoint.url.clone();
     *window
         .state::<Portal>()
@@ -155,6 +151,9 @@ fn show_main(app: &AppHandle) -> tauri::Result<()> {
     #[cfg(target_os = "macos")]
     app.show()?;
     if let Some(window) = app.get_webview_window("main") {
+        if !window.is_visible()? && recovery(&window.url()?) {
+            window.navigate(Url::parse(RECOVERY).unwrap())?;
+        }
         if window.is_minimized()? {
             window.unminimize()?;
         }
@@ -187,8 +186,7 @@ fn install_tray(app: &tauri::App) -> tauri::Result<()> {
     app.manage(Mutex::new(menu.clone()));
     TrayIconBuilder::with_id("camp")
         .tooltip("Rockfox Camp")
-        .icon(tray_icon())
-        .icon_as_template(cfg!(target_os = "macos"))
+        .icon_templated(tray_icon())
         .menu(&menu)
         .show_menu_on_left_click(cfg!(target_os = "macos"))
         .on_menu_event(|app, event| handle_menu(app, event.id().as_ref()))
@@ -225,13 +223,24 @@ pub fn build(
     send: fn(&AppHandle, &str),
 ) -> tauri::Result<tauri::App> {
     tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
-            activate(app)
+        .plugin(tauri_plugin_single_instance::init(|app, args, _| {
+            if !args.iter().any(|arg| arg == "--menu-only") {
+                activate(app)
+            }
         }))
+        .plugin(
+            tauri_plugin_autostart::Builder::new()
+                .app_name("Rockfox Camp Menu")
+                .arg("--menu-only")
+                .build(),
+        )
         .plugin(tauri_plugin_notification::init())
         .manage(menu::Feedback(send))
         .manage(Portal::default())
-        .invoke_handler(tauri::generate_handler![connect])
+        .invoke_handler(tauri::generate_handler![
+            connect,
+            preferences::settings_action
+        ])
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
@@ -245,8 +254,11 @@ pub fn build(
             let handle = app.handle().clone();
             let links: Vec<String> = serde_json::from_str(include_str!("../gen/links.json"))?;
             let browser = handle.clone();
+            let menu_only = std::env::args_os().skip(1).any(|arg| arg == "--menu-only");
             WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title("Rockfox Camp")
+                .visible(!menu_only)
+                .focused(!menu_only)
                 .inner_size(1160.0, 780.0)
                 .min_inner_size(390.0, 480.0)
                 .center()

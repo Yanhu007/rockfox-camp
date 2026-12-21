@@ -54,7 +54,7 @@
 - [x] **M3.1** [原生入口](../apps/desktop/src/lib.rs)共用托盘和菜单栏实现，Windows 用彩色 Camp 图标，macOS 用单色模板。不开放网页文件、Shell 或进程权限。[原生测试](../apps/desktop/examples/webview.rs)在 Windows 验证托盘注册、关闭隐藏、重复启动恢复同一页面、退出保留 Server；双平台 CI 已配置，macOS 真机与交互验收见 M0.5、M3.4。
 - [x] **M3.1a** 固定桌面构建使用的 [Rust 与 Cargo](../rust-toolchain.toml)。托管构建曾把运行资源复制到额外的 `build/` 层级；验收从可执行文件旁的 `runtime/` 加载，不回退到源码或构建暂存目录。
 - [x] **M3.2** [系统菜单](../apps/desktop/src/menu.rs)使用[个人列表摘要](cli.md#客户端和任务)，提供客户端快捷操作、任务定位、账户异常入口、页面导航、系统浏览器、通知和离线恢复。Windows [原生驱动](../test/verify-desktop.mjs)核对 50% 进度、单次会话、通知事件和重连；重启确认在双引擎验证。系统通知展示及真实授权另验。
-- [ ] **M3.3** 登录启动与显示菜单分别设置；独立 Node、无预装 npm 场景和依赖修复；混装、卸载不破坏另一入口。
+- [x] **M3.3** [桌面设置](deployment.md#桌面设置)分别控制服务与菜单自启，内置 Node 可独立运行，提供 GitHub CLI 安装复检和服务副本修复。Windows [双顺序演练](../test/verify-desktop-package.mjs)在隔离 PATH 中验证卸载后另一入口仍可用；[CLI 回归](../test/verify-cli-package.mjs)验证受损副本重建、原文件保留且服务保持停止。登录开关使用替代接口，不代表已更改个人系统设置。
 - [ ] **M3.4** Windows 与 macOS 分别实测窗口、输入法、键盘、缩放、无障碍、通知和恢复；记录热态菜单反馈与窗口恢复 P95。
 - [x] **M3.5** [两种顺序与跨端演练](ci-and-release.md#混装与跨入口任务)在 Windows x64 用隔离 npm 全局安装和 Release 程序目录部署通过。CLI 发起 Codex CLI 接入，App 观察同一任务，独立浏览器确认结果，退出 App 后 CLI 仍可查询相同实例和任务。模拟客户端仅下载和新建会话各一次；系统安装包见 M4.2、M4.3。
 

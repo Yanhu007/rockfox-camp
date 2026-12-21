@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>桌面设置 · Rockfox Camp</title>
+  <link rel="stylesheet" href="recovery.css">
+  <script src="settings.js" defer></script>
+</head>
+<body>
+  <main class="settings">
+    <header><img src="camp.svg" width="36" height="36" alt="">Rockfox Camp</header>
+    <h1>桌面设置</h1>
+    <p id="message" role="status" aria-live="polite">正在检查本机设置…</p>
+    <section>
+      <h2>登录时</h2>
+      <label><input type="checkbox" id="service" disabled> 启动本机服务</label>
+      <p id="serviceHint"></p>
+      <label><input type="checkbox" id="menu" disabled> 显示系统菜单</label>
+      <p id="menuHint"></p>
+    </section>
+    <section>
+      <h2>本机服务</h2>
+      <p id="state"></p>
+      <div class="actions">
+        <button id="migrate" hidden>预览迁移</button>
+        <button id="update" hidden>检查版本切换</button>
+        <button id="rollback" hidden>预览回退</button>
+        <button id="repair" hidden>修复服务副本</button>
+        <button id="stop" hidden>停止服务</button>
+      </div>
+      <div id="plan" hidden>
+        <p id="impact"></p>
+        <div class="actions">
+          <button id="cancel">取消</button>
+          <button id="apply" class="primary">确认执行</button>
+        </div>
+      </div>
+    </section>
+    <section>
+      <h2>运行依赖</h2>
+      <p id="runtime"></p>
+      <p id="github"></p>
+      <a id="getCli" href="https://cli.github.com/" target="_blank" rel="noopener noreferrer" hidden>前往 GitHub CLI 官方安装页 ↗</a>
+      <p id="broker"></p>
+    </section>
+    <div class="actions">
+      <a href="index.html" id="back">返回工作台</a>
+      <button id="refresh">重新检测</button>
+    </div>
+  </main>
+</body>
+</html>

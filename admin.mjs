@@ -898,6 +898,7 @@ export function createAdminConsole({
       host: definition.host || null,
       copilotApiOrigin: definition.copilotApiOrigin || null,
       loginUrl: definition.loginUrl || null,
+      hostError: accounts?.hostError === 'GITHUB_CLI_NOT_FOUND' ? accounts.hostError : null,
       supported: available,
       status,
       healthState,

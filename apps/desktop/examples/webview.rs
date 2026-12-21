@@ -79,7 +79,16 @@ fn wait_menu(window: &WebviewWindow, prefix: &str, label: &str) -> Result<String
 }
 
 fn check(window: &WebviewWindow) -> Result<()> {
+    if std::env::args_os().any(|arg| arg == "--menu-only") {
+        wait_visible(window, false)?;
+        rockfox_camp::handle_menu(window.app_handle(), "camp.open");
+        wait_visible(window, true)?;
+    }
     let offline = "document.querySelector('h1')?.textContent === '本机服务已停止' && !document.querySelector('#start').hidden";
+    wait_for(window, offline)?;
+    rockfox_camp::handle_menu(window.app_handle(), "camp.preferences");
+    wait_for(window, "document.querySelector('#runtime')?.textContent.includes('Node.js') && document.querySelector('#service')?.disabled")?;
+    window.eval("document.querySelector('#back').click()")?;
     wait_for(window, offline)?;
     checkpoint("offline")?;
     window.eval("document.querySelector('#retry').click()")?;

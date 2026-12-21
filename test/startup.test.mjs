@@ -7,6 +7,14 @@ import { join, win32 } from 'node:path';
 import { SERVICE_LABEL } from '../clients.mjs';
 import { runPowerShell } from '../windows.mjs';
 import { classifyAgent, classifyTask, startupAdapter } from '../packages/bootstrap/startup.mjs';
+import { servicePath } from '../packages/bootstrap/dependencies.mjs';
+
+test('GUI service paths keep an explicit CLI first and include system installation locations', () => {
+  assert.equal(servicePath({ Path: 'C:\\Tools', ProgramFiles: 'C:\\Programs' }, 'win32'),
+    'C:\\Tools;C:\\Programs\\GitHub CLI');
+  assert.equal(servicePath({ PATH: '/opt/homebrew/bin:/usr/bin' }, 'darwin'),
+    '/opt/homebrew/bin:/usr/bin:/usr/local/bin');
+});
 
 test('only the current user’s known Windows startup actions can be migrated', () => {
   const options = { directory: 'C:\\Camp Data', root: 'C:\\Apps\\CampServer', systemRoot: 'C:\\Windows' };

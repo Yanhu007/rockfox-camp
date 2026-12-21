@@ -15,6 +15,7 @@ export const ERROR_LABELS = {
   INVALID_ADMIN_ORIGIN: '仅允许来自本机控制台的请求。',
   ADMIN_CSRF_ORIGIN_REQUIRED: '管理操作缺少同源请求标识。',
   GITHUB_LOGIN_REQUIRED: 'GitHub 尚未通过 gh 登录。',
+  GITHUB_CLI_NOT_FOUND: '未找到 GitHub CLI。请安装后回到供应商连接页面重新检测。',
   GITHUB_LOGIN_IN_PROGRESS: '该 GitHub 域已有登录流程正在进行。',
   GITHUB_LOGIN_ACCOUNT_MISMATCH: '本次授权身份与所选账户不一致，请核对 gh 的实际登录账户。',
   GITHUB_LOGIN_VERIFICATION_FAILED: '未能确认授权身份，请核对实际登录账户后重试。',

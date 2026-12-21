@@ -54,6 +54,44 @@ const fixture = {
     openSession: async () => { sessions++; },
   },
 };
+
+async function checkPreferences(browser) {
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  try {
+    await page.addInitScript(() => {
+      const state = { menu: false, service: true };
+      window.writes = [];
+      window.__TAURI__ = { core: { invoke: async (name, { action, proof }) => {
+        if (name !== 'settings_action') throw new Error(name);
+        if (action === 'doctor') return { status: 'running', active: 0, instance: 'original', dependencies: { githubCli: false } };
+        if (action === 'service' || action === 'menu') return { enabled: state[action], managed: true };
+        window.writes.push([action, proof]);
+        if (action === 'stop') throw 'SERVER_INSTANCE_CHANGED';
+        const [item, value] = action.split('-');
+        state[item] = value === 'on';
+        return { enabled: state[item] };
+      } } };
+    });
+    await page.goto(pathToFileURL(resolve('apps', 'desktop', 'gen', 'ui', 'settings.html')).href);
+    await page.locator('#menu:enabled').waitFor();
+    assert.equal(await page.locator('#getCli').getAttribute('href'), 'https://cli.github.com/');
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await page.locator('#menu').check();
+    await page.locator('#service:enabled').waitFor();
+    assert(await page.locator('#service').isChecked());
+    await page.locator('#service').uncheck();
+    await page.locator('#menu:enabled').waitFor();
+    assert(await page.locator('#menu').isChecked());
+    await page.locator('#stop').click();
+    await page.locator('#cancel').click();
+    assert.deepEqual(await page.evaluate(() => window.writes), [['menu-on', null], ['service-off', null]]);
+    await page.locator('#stop').click();
+    await page.locator('#apply').click();
+    await page.getByText('服务实例已变化，请重新检测。').waitFor();
+    assert.deepEqual(await page.evaluate(() => window.writes.at(-1)), ['stop', 'original']);
+  } finally { await page.close(); }
+}
+
 let app;
 let server;
 let browser;
@@ -68,10 +106,11 @@ try {
     await cp(runtime, windows ? join(driver, 'runtime') : join(home, 'Resources', 'runtime'), { recursive: true });
     const { chromium } = await import('playwright');
     browser = await chromium.launch();
+    await checkPreferences(browser);
   }
   const page = await browser?.newPage();
   await copyFile(join(build, 'examples', `webview${suffix}`), exe);
-  app = spawn(exe, [], { cwd: home, env, stdio: ['pipe', 'pipe', 'inherit'], timeout: 150_000 });
+  app = spawn(exe, mixed ? [] : ['--menu-only'], { cwd: home, env, stdio: ['pipe', 'pipe', 'inherit'], timeout: 150_000 });
   const exit = once(app, 'exit');
   const stages = [];
   const notices = [];

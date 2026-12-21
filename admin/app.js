@@ -551,6 +551,7 @@ async function loadGithubAccounts(force = false) {
       const id = provider.providerId || provider.id;
       const existing = store.snapshot?.providers?.find(item => item.id === id);
       if (existing) Object.assign(existing, {
+        hostError: provider.hostError || null,
         accounts: provider.accounts || [],
         unassignedAccounts: provider.unassignedAccounts || [],
         defaultAccount: provider.defaultAccount || null,
@@ -733,8 +734,12 @@ function renderOverview() {
 function renderConnections() {
   const providers = store.snapshot.providers;
   const connected = providers.filter(provider => provider.accounts?.length);
-  const options = providers.map(provider =>
-    `<option value="${esc(provider.id)}" ${provider.supported ? '' : 'disabled'}>${esc(provider.shortName || provider.name)}${provider.host ? ` · ${esc(provider.host)}` : ''}${provider.supported ? '' : '（当前平台不支持）'}</option>`).join('');
+  const missingCli = providers.some(provider => provider.kind === 'github' && provider.hostError === 'GITHUB_CLI_NOT_FOUND');
+  const options = providers.map(provider => {
+    const reason = !provider.supported ? '（当前平台不支持）'
+      : provider.kind === 'github' && missingCli ? '（需安装 GitHub CLI）' : '';
+    return `<option value="${esc(provider.id)}" ${reason ? 'disabled' : ''}>${esc(provider.shortName || provider.name)}${provider.host ? ` · ${esc(provider.host)}` : ''}${reason}</option>`;
+  }).join('');
   return `${pageHeader(VIEW_META.connections, `
     <label class="button add-account-picker">添加账户${icon('chevron')}
       <select id="addAccountProvider" aria-label="添加账户，选择供应商">
@@ -742,6 +747,10 @@ function renderConnections() {
       </select>
     </label>
   `)}
+    ${missingCli ? `<div class="callout" role="status">
+      <span>连接 GitHub 需要 GitHub CLI。安装完成后，回到这里重新检测。</span>
+      <a href="https://cli.github.com/" target="_blank" rel="noopener noreferrer">前往官方安装页 ↗</a>
+      <button class="button secondary small" data-action="check-github-cli">重新检测</button></div>` : ''}
     ${renderProviderAccountsView({
       providers: connected,
       unassigned: providerState('github-personal')?.unassignedAccounts || [],
@@ -2444,6 +2453,7 @@ function handlePageClick(event) {
   if (!button || button.disabled) return;
   const action = button.dataset.action;
   if (action === 'refresh-state') loadState();
+  if (action === 'check-github-cli') return loadGithubAccounts(true);
   if (action === 'usage-tab' && store.usageTab !== button.dataset.tab) {
     store.usageTab = button.dataset.tab;
     if (store.usageTab === 'billing') {

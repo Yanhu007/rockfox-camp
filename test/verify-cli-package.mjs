@@ -112,7 +112,8 @@ try {
   await cp(root, candidate, { recursive: true });
   const nextVersion = '0.0.0-fixture';
   await writeFile(join(candidate, 'package.json'), JSON.stringify({ ...pkg, version: nextVersion }));
-  const { planRuntimeChange, applyRuntimeChange } = await import(pathToFileURL(join(candidate, 'packages', 'bootstrap', 'transition.mjs')));
+  const { planRuntimeChange, applyRuntimeChange, planRuntimeRepair, repairRuntime } = await import(
+    pathToFileURL(join(candidate, 'packages', 'bootstrap', 'transition.mjs')));
   const plan = await planRuntimeChange(options);
   await assert.rejects(applyRuntimeChange(options, 'stale'), { code: 'RUNTIME_PLAN_CHANGED' });
   authorizing = true;
@@ -144,10 +145,19 @@ try {
   assert.equal(restarted.url, first.url);
   assert.equal(starts, beforeRestart + 1);
   await writeFile(join(current.slot, 'admin', 'app.js'), 'changed');
+  await assert.rejects(planRuntimeRepair(options), { code: 'RUNTIME_REPAIR_REQUIRES_STOP' });
   await assert.rejects(restartService({ ...options, instanceId: restarted.instanceId, confirm: true }), { code: 'RUNTIME_DAMAGED' });
   assert.equal((await startService(options)).instanceId, restarted.instanceId);
   await instance.close();
   await assert.rejects(startService(options), { code: 'RUNTIME_DAMAGED' });
+  assert.equal(starts, beforeRestart + 1);
+  const repair = await planRuntimeRepair(options);
+  await assert.rejects(repairRuntime(options, 'old'), { code: 'RUNTIME_PLAN_CHANGED' });
+  const repaired = await repairRuntime(options, repair.planId);
+  assert.equal(repaired.port, port);
+  assert.equal((await activeRuntime(store, directory)).version, nextVersion);
+  assert.equal(await readFile(join(current.slot, 'admin', 'app.js'), 'utf8'), 'changed');
+  await assert.rejects(repairRuntime(options, repair.planId), { code: 'RUNTIME_PLAN_CHANGED' });
   assert.equal(starts, beforeRestart + 1);
   assert.equal(await readFile(join(directory, 'proxy.key'), 'utf8'), key);
   console.log('CLI candidate: global install, shared server, versioned runtime, launcher, uninstall and integrity checks passed.');

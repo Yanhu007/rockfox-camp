@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { chmod, copyFile, cp, lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, unlink } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
@@ -62,6 +62,7 @@ async function optionalInfo(path) {
 function slotName(meta) {
   return createHash('sha256').update(JSON.stringify([
     meta.version, meta.revision, meta.payloadSha256, meta.nodeSha256, meta.platform, meta.arch, meta.port,
+    ...(meta.repairId ? [meta.repairId] : []),
   ])).digest('hex').slice(0, 32);
 }
 
@@ -82,7 +83,7 @@ function verifyBroker(slot) {
   if (isAbsolute(path) || path.startsWith('..')) throw new ProxyError('M365_BROKER_NOT_INSTALLED', 503);
 }
 
-export async function inspectRuntime(slot, directory) {
+export async function inspectRuntime(slot, directory, { metadataOnly = false } = {}) {
   try {
     const meta = JSON.parse(await readFile(join(slot, 'camp-runtime.json'), 'utf8'));
     if (meta.format !== 1 || meta.platform !== process.platform || meta.arch !== process.arch
@@ -94,6 +95,7 @@ export async function inspectRuntime(slot, directory) {
       || (directory && await stateId(directory) !== await stateId(meta.directory))) {
       throw new ProxyError('RUNTIME_IDENTITY_INVALID', 409);
     }
+    if (metadataOnly) return { ...meta, slot };
     const payload = await verifyPayload(slot, meta.version, meta.revision);
     const paths = launcherPaths(slot);
     if (payload.payloadSha256 !== meta.payloadSha256 || await sha256(paths.node) !== meta.nodeSha256) {
@@ -107,7 +109,7 @@ export async function inspectRuntime(slot, directory) {
   }
 }
 
-export async function activeRuntime(root, directory) {
+export async function activeRuntime(root, directory, options) {
   const link = join(root, 'current');
   const info = await optionalInfo(link);
   if (!info && await optionalInfo(join(root, 'switch-back'))) throw new ProxyError('RUNTIME_SWITCH_INTERRUPTED', 409);
@@ -123,10 +125,10 @@ export async function activeRuntime(root, directory) {
   if (!/^[a-f0-9]{32}$/.test(basename(slot)) || relative(await realpath(root), dirname(slot)) !== 'versions') {
     throw new ProxyError('RUNTIME_DIRECTORY_UNSAFE', 403);
   }
-  return inspectRuntime(slot, directory);
+  return inspectRuntime(slot, directory, options);
 }
 
-export async function stageRuntime(root, directory, port) {
+export async function stageRuntime(root, directory, port, { repair = false } = {}) {
   if (!packaged || process.release.name !== 'node' || process.versions.electron || process.config.variables.node_shared) {
     throw new ProxyError('STANDALONE_RUNTIME_REQUIRED', 409);
   }
@@ -136,6 +138,7 @@ export async function stageRuntime(root, directory, port) {
   if (!(await lstat(versions)).isDirectory()) throw new ProxyError('RUNTIME_DIRECTORY_UNSAFE', 403);
   const { revision, protocol, stateFormat, payloadSha256, files } = await verifyPayload(source, manifest.version);
   const meta = { format: 1, directory: await realpath(directory), port, platform: process.platform, arch: process.arch,
+    ...(repair ? { repairId: randomUUID() } : {}),
     version: manifest.version, revision, protocol, stateFormat, payloadSha256, nodeSha256: await sha256(process.execPath) };
   const slot = join(versions, slotName(meta));
   const existing = await optionalInfo(slot);
@@ -189,12 +192,12 @@ export async function previousRuntime(root, active) {
   return previous;
 }
 
-export async function switchRuntime(root, active, candidate, accept) {
+export async function switchRuntime(root, active, candidate, accept, { repair = false } = {}) {
   const current = join(root, 'current');
   const undo = join(root, 'switch-back');
   if (await optionalInfo(undo)) throw new ProxyError('RUNTIME_SWITCH_INTERRUPTED', 409);
   if (await realpath(current) !== await realpath(active.slot)) throw new ProxyError('SERVER_INSTANCE_CHANGED', 409);
-  await writePrivate(join(root, `previous-${basename(candidate.slot)}`), basename(active.slot));
+  if (!repair) await writePrivate(join(root, `previous-${basename(candidate.slot)}`), basename(active.slot));
   // Windows cannot rename a junction over an existing junction. Retain the verified old link until activation.
   await rename(current, undo);
   let linked = false;

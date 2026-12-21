@@ -41,7 +41,7 @@ try {
   if (!windows) await chmod(join(stage, node), 0o755);
   await cp(join(desktop, 'ui'), join(gen, 'ui'), { recursive: true });
   await copyFile(join(stage, 'admin', 'camp.svg'), join(gen, 'ui', 'camp.svg'));
-  const links = [...CLIENT_REGISTRY.map(client => client.url), ...PROVIDER_DEFINITIONS
+  const links = ['https://cli.github.com/', ...CLIENT_REGISTRY.map(client => client.url), ...PROVIDER_DEFINITIONS
     .filter(provider => provider.kind === 'github')
     .flatMap(provider => [provider.loginUrl, `https://${provider.host}/login/device`])];
   await writeFile(join(gen, 'links.json'), JSON.stringify([...new Set(links)]));

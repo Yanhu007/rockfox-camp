@@ -252,19 +252,19 @@ async function check(browser, viewport) {
             if (id === 'codex') {
               // Stop following the job before its isolated launcher reports failure.
               await page.locator('#drawerFooter [data-action="close-drawer"]').click();
-              const stateFile = join(directory, 'client-hub.json');
-              let complete = false;
+              let finished;
               for (const deadline = Date.now() + 15_000; Date.now() < deadline;) {
-                try {
-                  const { job } = JSON.parse(await readFile(stateFile, 'utf8'));
-                  complete = job?.client === 'codex' && ['completed', 'failed'].includes(job.phase);
-                  if (complete) break;
-                } catch (error) {
-                  if (error.code !== 'ENOENT') throw error;
+                const [job] = (await gateway.invoke('jobs.list')).data;
+                if (job?.client === 'codex' && ['completed', 'failed'].includes(job.phase)) {
+                  finished = job;
+                  break;
                 }
                 await delay(50);
               }
-              assert(complete, 'Codex installation did not finish');
+              assert(finished, 'Codex installation did not finish');
+              const persisted = JSON.parse(await readFile(join(directory, 'client-hub.json'), 'utf8'));
+              assert.equal(persisted.job.id, finished.id);
+              assert.equal(persisted.job.outcome, 'launch_failed');
               await reload();
               const row = page.locator('.client-quick-row[data-client="codex"]');
               await row.getByText('启动失败', { exact: true }).waitFor();
@@ -560,6 +560,33 @@ base_url = "${gateway.url}/providers/github-personal/accounts/bob/v1"
   await page.close();
 }
 
+async function checkGitHubRepair(browser) {
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  const list = providers.providerAccountList;
+  let missing = true;
+  providers.providerAccountList = async (provider, signal, force) => {
+    if (force) missing = false;
+    return missing ? { providerId: provider, accounts: [], hostError: 'GITHUB_CLI_NOT_FOUND' }
+      : list(provider, signal, force);
+  };
+  try {
+    await page.goto(`${gateway.url}/admin#connections`);
+    const link = page.getByRole('link', { name: /前往官方安装页/ });
+    await link.waitFor();
+    const github = page.locator('#addAccountProvider option[value="github-personal"]');
+    assert(await github.evaluate(option => option.matches(':disabled')));
+    assert.equal(await link.getAttribute('href'), 'https://cli.github.com/');
+    await page.locator('[data-action="check-github-cli"]').click();
+    await link.waitFor({ state: 'detached' });
+    assert.equal(missing, false);
+    assert(await github.evaluate(option => option.matches(':enabled')));
+    await page.locator('.github-accounts-actions').first().waitFor();
+  } finally {
+    providers.providerAccountList = list;
+    await page.close();
+  }
+}
+
 async function checkWindows(browser) {
   const engine = browser.browserType().name();
   const state = join(root, `windows '${engine} state`);
@@ -696,6 +723,7 @@ try {
         await check(browser, viewport);
       }
       await checkWindows(browser);
+      await checkGitHubRepair(browser);
     } finally { await browser.close(); }
   }
 } finally {
