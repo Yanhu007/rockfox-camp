@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { channel } from 'node:diagnostics_channel';
 import { EventEmitter } from 'node:events';
 import { mkdtemp, mkdir, readFile, writeFile, stat, rm } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -50,6 +51,45 @@ test('private initialization is stable and corruption is never silently reset', 
   await writePrivate(join(path, 'm365-account.json'), '{}');
   await assert.rejects(readAccount(path), { code: 'INVALID_M365_ACCOUNT' });
 });
+
+test('Windows PowerShell worker reuses a private process and clears request variables after failure',
+  { skip: process.platform !== 'win32' }, async t => {
+    const root = await directory(t);
+    const stage = join(root, 'stage');
+    const vars = { CAMP_TEST_STAGE: stage, CAMP_TEST_TEXT: 'fixture \u4e2d\u6587' };
+    const workers = channel('child_process');
+    const events = new Set();
+    const observe = ({ process: child }) => child.once('spawn', () => {
+      if (!child.spawnargs.includes('-EncodedCommand')) return;
+      events.add('spawned');
+      child.stdout.once('data', chunk => {
+        events.add('output');
+        if (String(chunk).startsWith('\uFEFF')) events.add('bom');
+        if (String(chunk).includes('__ROCKFOX_RES_')) events.add('response');
+      });
+    });
+    workers.subscribe(observe);
+    try {
+      const reply = await runPowerShell(`
+        [IO.File]::WriteAllText($env:CAMP_TEST_STAGE, 'entered')
+        $acl = Get-Acl -LiteralPath $env:CAMP_TEST_STAGE
+        [IO.File]::WriteAllText($env:CAMP_TEST_STAGE, 'checked')
+        @{ pid = $PID; owner = [bool]$acl.Owner; text = $env:CAMP_TEST_TEXT } | ConvertTo-Json -Compress
+      `, { vars });
+      const first = JSON.parse(reply);
+      assert.equal(first.owner, true);
+      assert.equal(first.text, vars.CAMP_TEST_TEXT);
+      await assert.rejects(runPowerShell(`throw 'fixture-failure'`, { vars }), /fixture-failure/);
+      assert.equal(await runPowerShell(`if ($env:CAMP_TEST_TEXT) { throw 'retained' }; $PID`), String(first.pid));
+    } catch (error) {
+      const phase = await readFile(stage, 'utf8').catch(cause => {
+        if (cause.code !== 'ENOENT') throw cause;
+        return 'not-entered';
+      });
+      t.diagnostic(`Worker probe: ${[...events].join(', ')}; ACL stage: ${phase}`);
+      throw error;
+    } finally { workers.unsubscribe(observe); }
+  });
 
 test('Windows first writes are private and replacing a file preserves its existing ACL', { skip: process.platform !== 'win32' }, async t => {
   const root = await directory(t);

@@ -88,6 +88,9 @@ jobs:
       - name: Check the native architecture
         run: node -e "require('node:assert/strict').equal(process.arch, '${{ matrix.arch }}')"
       - run: npm ci --no-audit --no-fund
+      - name: Check the native PowerShell worker and private file ACLs
+        if: runner.os == 'Windows'
+        run: node --test --test-reporter=spec --test-name-pattern="Windows PowerShell worker|Windows first writes" test/auth-state-clients.test.mjs
       - run: npm run stage:desktop:from-cli
       - run: cargo build --locked --manifest-path apps/desktop/Cargo.toml
       - run: cargo test --locked --manifest-path apps/desktop/Cargo.toml

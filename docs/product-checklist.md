@@ -87,4 +87,6 @@
 - [x] **M4.5a** Windows x64 [双归档演练](ci-and-release.md#跨版本升级演练)：已实装 `8b6340a` → `7b154cd`、`7b154cd` → `e2cc626`，验证共享实例、失败恢复、兼容回退、损坏副本修复、依次卸载两个 CLI 后用户数据及私有备份字节不变。三个提交均为 `0.1.0`，以不同的源码提交和载荷摘要区分；使用模拟上游和启动登记。Windows/macOS Node 24 CI 增设固定基线，不代表签名 App 已完成升级。
 - [x] **M4.5a.1** [归档读取回归](../test/release.test.mjs)覆盖清单读取和 App 实际解包。Windows 系统 tar 与 Git Bash 的 GNU tar 均从本地文件句柄读取，避免将盘符解析为主机。
 - [x] **M4.5b** [跨产品版本切换](../test/verify-desktop-package.mjs)在 Windows x64 隔离目录通过：`7b154cd` CLI 启动，`b4ffe4e` 未注册的 Release App 复用并切换共享服务，WebView2 前后均进入工作台，旧 CLI 回退。移除两份来源后新 CLI 仍能访问同一回退实例。四个安装目标接入 CI，签名安装器覆盖升级另验。
+- [x] **M4.5b.1** [Windows 运行前检查](../test/auth-state-clients.test.mjs)在 x64 上验证常驻 PowerShell 管道的 Unicode 回传、进程复用、失败后环境清理及私有文件 ACL。两个 Windows 架构都在构建前执行，不将 x64 结果视为 ARM64 已通过。
+- [ ] **M4.5b.2** 排查 Windows ARM64 旧 CLI 在首次准备托管目录时的 PowerShell 超时，使用原生安装包重验共享服务升级，不能跳过目录权限核对。
 - [ ] **M4.5** 全新安装、双端混装、升级、兼容回退、卸载和用户数据保留演练。稳定发布须另行审批，本清单不授权直接发布。
