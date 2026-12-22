@@ -108,9 +108,14 @@ async function waitForService(directory, target, child, occupied, validate) {
   const deadline = started + (occupied ? 2500 : validate ? 90_000 : 20_000);
   do {
     await delay(100);
-    const next = await serviceStatus({ directory, port: target });
-    if (next.status === 'running' || (validate && next.status === 'validating')) {
-      return { ...next, reused: next.pid !== child?.pid };
+    try {
+      const next = await serviceStatus({ directory, port: target });
+      if (next.status === 'running' || (validate && next.status === 'validating')) {
+        return { ...next, reused: next.pid !== child?.pid };
+      }
+    } catch (error) {
+      // The control descriptor can be visible before its private writer exits and publish() finishes.
+      if (!child || !(error instanceof ProxyError) || error.code !== 'SERVER_NOT_READY') throw error;
     }
     if (child?.exitCode != null && Date.now() - started > 3000) break;
   } while (Date.now() < deadline);

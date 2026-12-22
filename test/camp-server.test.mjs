@@ -5,9 +5,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startCampServer } from '../packages/server/runtime.mjs';
 import { configureCodex } from '../clients.mjs';
-import { readGatewayKey } from '../state.mjs';
+import { ProxyError, readGatewayKey } from '../state.mjs';
 import { clientKey } from '../clientIdentity.mjs';
 import { callCamp, CONTROL_FILE } from '../packages/control-client/index.mjs';
+import { acquireControl } from '../packages/server/control.mjs';
 import { runPowerShell } from '../windows.mjs';
 import { createServer } from 'node:net';
 import { once } from 'node:events';
@@ -234,6 +235,35 @@ test('service lifecycle never starts on status, reuses an instance and rejects b
   await assert.rejects(stopService(request), { code: 'SERVER_INSTANCE_CHANGED' });
   assert.deepEqual(await stopService({ ...request, instanceId: restarted.instanceId }), { status: 'stopped' });
   assert.equal(f.providers.stops, 2);
+});
+
+test('startup waits for the launched control endpoint to become ready without spawning twice', async t => {
+  const f = await fixture(t);
+  const first = await startCampServer(f);
+  const port = Number(new URL(first.url).port);
+  await first.close();
+  let launches = 0;
+  let checks = 0;
+  const info = await startService({
+    directory: f.directory, port,
+    async launchServer() {
+      launches++;
+      const control = await acquireControl(f.directory);
+      t.after(control.close);
+      await control.publish({
+        url: first.url,
+        activity() {
+          if (++checks === 1) throw new ProxyError('SERVER_NOT_READY', 503);
+          return {};
+        },
+      });
+      return { pid: process.pid };
+    },
+  });
+  assert.equal(info.status, 'running');
+  assert.equal(info.reused, false);
+  assert.equal(launches, 1);
+  assert.equal(checks, 2);
 });
 
 test('an unknown listener receives no credentials and is not replaced or adopted', async t => {
