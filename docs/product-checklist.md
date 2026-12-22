@@ -10,7 +10,8 @@
 - [x] **M0.2** 恢复 Windows 环境继承和六客户端目录回归基线。`test/auth-state-clients.test.mjs` 覆盖 `Path`/`PATH` 及凭据过滤；`test/browser.mjs` 在 Chromium、WebKit 的 1280/390 视口和模拟 Windows 场景通过，区分两个 Codex 条目及六个受支持入口。
 - [x] **M0.3** [Tauri 原生壳](../apps/desktop/src/lib.rs)在 Windows x64 构建；[WebView2 隔离验收](../test/verify-desktop.mjs)验证服务未启动、协议冲突和重新检测，用内置 Node 复用已核验的 Server 并打开总览和客户端页。命令见[桌面开发版](ci-and-release.md#桌面开发版)。不含真实授权、签名及 macOS 实机结论。
 - [x] **M0.4a** Windows x64 的 [CLI](../test/verify-cli-package.mjs) 和[解包的 Release App](../test/verify-desktop-package.mjs)通过独立 Node 核验 MSAL 原生插件。隔离副本移走原生模块后 `doctor` 报不可用，恢复后可加载，不能用 JS 导出存在代替原生加载。未读取账户、请求令牌或登录。
-- [ ] **M0.4** Windows 实机验证 WebView2、系统浏览器授权回调、独立 Node 及 MSAL Broker 打包与登录。
+- [x] **M0.4b** Windows x64 [候选 `0e574c5`](https://github.com/Yanhu007/rockfox-camp/commit/0e574c5f58cc1563751373eae995e31a18ce39aa) 真实账户验收。通过 App 内置 Node 和 CLI 发起 [MSAL Broker 登录](../auth.mjs)，新绑定与原账户一致；重建 Server 实例后静默授权成功，未使用缓存即读到完整的 M365 目录。Release App 的 WebView2 成功加载工作台；解包 CLI 和 Edge 工作台分别复用 `gh` 当前个人账户，实时目录的模型 ID 与协议逐项一致，页面显示「已连接」「推理未验证」。使用临时主目录、状态目录和独立端口，未发起推理。
+- [ ] **M0.4** Windows 实机验证 WebView2、系统浏览器授权回调、独立 Node 及 MSAL Broker 打包与登录。尚需通过系统浏览器完成 GitHub 设备授权，核对 Camp 收到的登录结果和目标账户；复用已有凭据不替代此项。
 - [ ] **M0.5** macOS 实机验证 WKWebView、系统浏览器授权回调、独立 Node、菜单栏、签名依赖；M365 按现有平台策略提示不可用。复核工作量与正式选型。
 
 ### 七页对照基线
