@@ -587,6 +587,31 @@ base_url = "${gateway.url}/providers/github-personal/accounts/bob/v1"
       await page.getByRole('button', { name: '完成', exact: true }).click();
       await cliRow.waitFor();
       await waitForIdle();
+
+      const log = join(directory, 'gateway.log');
+      const heading = page.locator('.client-workspace-head');
+      const call = hours => JSON.stringify({ timestamp: new Date(Date.now() - hours * 3_600_000).toISOString(),
+        action: 'chat', requestSource: 'client', clientId: 'codex', outcome: 'success' });
+      const recent = `${JSON.stringify({ timestamp: new Date().toISOString(), action: 'models' })}\n`.repeat(10_000);
+      const refreshLog = async prefix => {
+        await writeFile(log, `${prefix}\n${recent}`);
+        const response = page.waitForResponse(r => r.url().endsWith('/clients/insights'));
+        await refresh.click();
+        assert.equal((await (await response).json()).historyWindow.truncated, true);
+        await waitForIdle();
+        return heading.innerText();
+      };
+      try {
+        assert.doesNotMatch(await refreshLog(call(48)), /日志|未计入/);
+        const limited = await refreshLog(call(2));
+        assert.match(limited, /1 次调用未计入/);
+        assert.doesNotMatch(limited, /损坏|无法解析/);
+        const malformed = await refreshLog(`${call(48)}\n{`);
+        assert.match(malformed, /1 条无法解析的日志/);
+        assert.doesNotMatch(malformed, /未计入|损坏/);
+      } finally {
+        await rm(log, { force: true });
+      }
     }
     if (view !== 'models') continue;
     const groups = page.locator('.catalog-group');

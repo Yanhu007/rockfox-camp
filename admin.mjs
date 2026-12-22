@@ -31,13 +31,13 @@ import { ProxyError } from './state.mjs';
 import { controlOperation, portalOperation } from './packages/contracts/operations.mjs';
 import { createConnectionPlans } from './packages/core/connection-plans.mjs';
 import { WINDOWS_LOGIN_TASK, windowsLoginTask } from './windows.mjs';
-import { summarizeInferenceUsage } from './usage.mjs';
+import { isInferenceInRange, summarizeInferenceUsage } from './usage.mjs';
 import {
   clearUsageHistory,
   syncAndReadUsageHistory,
   updateUsageHistorySettings,
 } from './usageHistory.mjs';
-import { analyzeRuntimeHealth, clientHealth } from './healthAnalysis.mjs';
+import { analyzeRuntimeHealth, clientHealth, isClientInference } from './healthAnalysis.mjs';
 import { catalogPageError } from './clientSync.mjs';
 import { validateGithubAccount } from './githubAccounts.mjs';
 import {
@@ -525,7 +525,7 @@ function diagnosticRecord(record) {
 
 async function readAuditRecords(directory, limit) {
   if (!directory) {
-    return { records: [], ids: new Set(), totalAvailable: 0, malformed: 0, source: 'memory' };
+    return { records: [], ids: new Set(), malformed: 0, source: 'memory' };
   }
   const records = [];
   let malformed = 0;
@@ -560,9 +560,8 @@ async function readAuditRecords(directory, limit) {
     return true;
   }).reverse();
   return {
-    records: unique.slice(-limit),
+    records: limit === undefined ? unique : unique.slice(-limit),
     ids: seen,
-    totalAvailable: unique.length,
     malformed,
     source: 'audit',
   };
@@ -739,27 +738,37 @@ export function createAdminConsole({
   };
 
   const mergedAudit = async limit => {
-    const { records: disk, ids, totalAvailable, malformed, source } = await readAuditRecords(directory, limit);
+    const { records: disk, ids, malformed, source } = await readAuditRecords(directory, limit);
     // Exclude IDs from the entire log, not just the window, to preserve append order on timestamp ties.
     const pending = records.filter(record => record.id && !ids.has(record.id));
-    const merged = disk.concat(pending)
-      .sort((left, right) => String(left.timestamp).localeCompare(String(right.timestamp)));
-    return { records: merged, totalAvailable: totalAvailable + pending.length, malformed, source };
+    if (pending.length) {
+      disk.push(...pending);
+      disk.sort((left, right) => String(left.timestamp).localeCompare(String(right.timestamp)));
+    }
+    return { records: disk, malformed, source };
   };
 
   const usageRecords = async () => {
-    const history = await mergedAudit(MAX_USAGE_RECORDS);
-    const limited = history.records.slice(-MAX_USAGE_RECORDS);
+    const { records: all, malformed } = await mergedAudit();
+    const limited = all.slice(-MAX_USAGE_RECORDS);
     return {
       records: limited,
-      historyWindow: {
-        limit: MAX_USAGE_RECORDS,
-        loadedRecords: limited.length,
-        totalAvailable: history.totalAvailable,
-        truncated: history.totalAvailable > MAX_USAGE_RECORDS,
-        malformed: history.malformed,
-        earliestRecordAt: limited[0]?.timestamp || null,
-        latestRecordAt: limited.at(-1)?.timestamp || null,
+      windowFor(matches) {
+        // The oldest retained timestamp cannot distinguish a gap from an omitted call.
+        let omittedRequests = 0;
+        for (let i = 0; i < all.length - limited.length; i++) {
+          if (matches(all[i])) omittedRequests++;
+        }
+        return {
+          limit: MAX_USAGE_RECORDS,
+          loadedRecords: limited.length,
+          totalAvailable: all.length,
+          truncated: all.length > limited.length,
+          omittedRequests,
+          malformed,
+          earliestRecordAt: limited[0]?.timestamp || null,
+          latestRecordAt: limited.at(-1)?.timestamp || null,
+        };
       },
     };
   };
@@ -1647,9 +1656,11 @@ export function createAdminConsole({
     const models = clientCatalogs(runtime);
     const results = [];
     const now = Date.now();
+    const clientIds = new Set([undefined]); // Include the separate unattributed count.
     for (const member of hub.members()) {
       const { id, installation } = member;
       const keyId = configClientId(id);
+      clientIds.add(keyId);
       const info = inspection.clients.find(row => row.id === keyId);
       const saved = sessions.find(row => `antigravity-${row.client}` === id)?.saved;
       const health = clientHealth(history.records, keyId, now);
@@ -1673,7 +1684,8 @@ export function createAdminConsole({
         result.issue = error instanceof ProxyError ? error.code : 'PROVIDER_CHECK_FAILED';
       }
     }
-    return { results, historyWindow: history.historyWindow, unattributed: clientHealth(history.records, undefined, now).requests };
+    const historyWindow = history.windowFor(row => clientIds.has(row.clientId) && isClientInference(row, now));
+    return { results, historyWindow, unattributed: clientHealth(history.records, undefined, now).requests };
   }
   const state = async runtime => {
     await hydrateHistory();
@@ -1870,15 +1882,16 @@ export function createAdminConsole({
       if (!['1h', '24h', '7d', '30d'].includes(range)) throwAdmin('INVALID_USAGE_RANGE');
       const { account, provider } = body;
       const loaded = await usageRecords();
-      let all = loaded.records;
-      if (provider) all = all.filter(record => record.provider === provider);
-      if (account) all = all.filter(record =>
-        (record.providerAccount || record.githubAccount) === account);
+      const selected = record => (!provider || record.provider === provider)
+        && (!account || (record.providerAccount || record.githubAccount) === account);
       const trendModel = body.trendModel || '';
       if (trendModel.length > 200) throwAdmin('INVALID_MODEL');
+      const now = Date.now();
+      const summary = summarizeInferenceUsage(loaded.records.filter(selected), range, now, trendModel);
+      const since = Date.parse(summary.since);
       return {
-        ...summarizeInferenceUsage(all, range, Date.now(), trendModel),
-        historyWindow: loaded.historyWindow,
+        ...summary,
+        historyWindow: loaded.windowFor(row => selected(row) && isInferenceInRange(row, since, now)),
       };
     }
     if (id === 'usage.history') {

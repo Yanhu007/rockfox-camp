@@ -1,5 +1,5 @@
 import { ProxyError } from '../../state.mjs';
-import { formatTokens } from '../../admin/modules/format.js';
+import { formatHistoryNotice, formatTokens } from '../../admin/modules/format.js';
 
 function accountTarget(values) {
   if (!values.provider || !values.account || values.provider === 'unified') {
@@ -28,7 +28,7 @@ export const usageCommands = {
       `本机网关 · ${s.totalRequests} 次请求 · 成功 ${s.successfulRequests} · 失败 ${s.failedRequests}`,
       `总计 ${formatTokens(s.totalTokens)} Token · 缓存 ${formatTokens(s.cachedTokens)} · 覆盖率 ${s.coveragePercent == null ? '未知' : `${s.coveragePercent}%`}`,
       ...(s.byModel || []).map(m => `${m.model} · ${formatTokens(m.totalTokens)} Token`),
-      s.historyWindow.truncated && '超出本地审计窗口，仅显示可读取的记录。',
+      formatHistoryNotice(s.historyWindow, Date.parse(s.since)),
     ].filter(Boolean).join('\n'),
   },
   'usage history': {

@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { githubEnvironment } from '../auth.mjs';
+import { usageCommands } from '../apps/cli/usage.mjs';
 import { startCampServer } from '../packages/server/runtime.mjs';
 import { PORTAL_PAGES } from '../packages/contracts/operations.mjs';
 
@@ -223,6 +224,17 @@ test('CLI reports usage coverage, keeps quota unknown, separates billing identit
   assert.equal(bill.account, 'demo-org');
   assert.equal(bill.month, 7);
   assert.equal(bill.aiCredits.status, 'forbidden');
+});
+
+test('CLI distinguishes omitted calls from unreadable logs and supports older servers', () => {
+  const report = fields => usageCommands['usage summary'].format({
+    since: '2026-01-02T00:00:00Z', totalRequests: 1, successfulRequests: 1, failedRequests: 0,
+    historyWindow: { loadedRecords: 10_000, truncated: true, earliestRecordAt: '2026-01-02T01:00:00Z', ...fields },
+  });
+  assert.doesNotMatch(report({ omittedRequests: 0 }), /日志|未计入/);
+  assert.match(report({ omittedRequests: 2, malformed: 1 }), /2 次调用未计入.*1 条无法解析的日志/);
+  assert.doesNotMatch(report({ earliestRecordAt: '2026-01-01T12:00:00Z' }), /日志|未计入/);
+  assert.match(report({}), /可能未计入/);
 });
 
 test('CLI diagnostics filter by source and account, resolve rotated IDs and omit non-diagnostic data', async t => {

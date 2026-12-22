@@ -1,3 +1,5 @@
+import { isInferenceInRange } from './usage.mjs';
+
 const INFERENCE_ACTIONS = new Set(['chat', 'messages', 'responses']);
 
 function isLocalLimit(record) {
@@ -18,9 +20,12 @@ function isPolicyRecord(record) {
   return record.status === 403 || /HTTP_403|NOT_AUTHORIZED/i.test(String(record.code || ''));
 }
 
+export function isClientInference(record, now) {
+  return record.requestSource === 'client' && isInferenceInRange(record, now - 86_400_000, now);
+}
+
 export function clientHealth(records, client, now = Date.now()) {
-  const rows = records.filter(r => r.clientId === client && r.requestSource === 'client'
-    && INFERENCE_ACTIONS.has(r.action) && Date.parse(r.timestamp) >= now - 86400000 && Date.parse(r.timestamp) <= now);
+  const rows = records.filter(r => r.clientId === client && isClientInference(r, now));
   const successful = rows.filter(r => r.outcome === 'success').length;
   const failures = {};
   for (const r of rows) {

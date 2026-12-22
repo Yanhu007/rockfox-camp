@@ -9,6 +9,7 @@ import {
   formatAmount,
   formatBytes,
   formatDuration,
+  formatHistoryNotice,
   formatPercent,
   formatQuantity,
   formatTime,
@@ -1042,6 +1043,7 @@ function renderClients() {
   const members = store.snapshot.clientHub.members;
   const rows = members.map(item => ({ ...item, ...clients.get(item.id), installationLabel: installationLabel(item) }));
   const { historyWindow, unattributed } = store.snapshot.clientHub;
+  const notice = formatHistoryNotice(historyWindow);
   const hubError = store.snapshot.clientHub.error;
   const add = '<button class="button" data-action="hub-catalog">＋ 添加客户端</button>';
   return `${pageHeader(VIEW_META.clients, !hubError && members.length ? add : '')}
@@ -1049,7 +1051,7 @@ function renderClients() {
     <section class="client-workspace">
       <header class="client-workspace-head">
         <div><h2>我的客户端（${members.length}）</h2><p>已配置不代表调用成功。仅统计近 24 小时可归属的调用。${unattributed ? `另有 ${unattributed} 次未归属。` : ''}</p>
-          ${historyWindow?.truncated || historyWindow?.malformed ? '<p>日志有截断或损坏，统计仅含可读取的样本。</p>' : ''}</div>
+          ${notice ? `<p>${esc(notice)}</p>` : ''}</div>
         ${members.length ? `<button class="button small secondary" data-action="hub-refresh">${icon('refresh')}重新检测</button>` : ''}
       </header>
       ${hubError ? emptyState('无法读取我的客户端', errorMessage({ code: hubError }))
@@ -1204,6 +1206,7 @@ function renderUsage() {
   const key = `${store.selectedProvider === 'unified' ? 'all' : store.selectedProvider}:${selectedProviderAccount() || 'default'}:${store.usageRange}`;
   const current = store.usageRequest?.key === key && store.usageRequest.cache === store.usageByRange;
   const summary = current && store.usageByRange[key];
+  const notice = summary && formatHistoryNotice(summary.historyWindow, Date.parse(summary.since));
   const tab = store.usageTab;
   const accountOptions = ['quota', 'history'].includes(tab) ? '' : accountModelOptions();
   const tabs = [['gateway', '网关用量'], ['history', '长期趋势'], ['quota', '账户额度'], ['billing', '官方账单']].map(([id, label]) =>
@@ -1248,7 +1251,7 @@ function renderUsage() {
           </div>
           ${summary.unknownUsageRequests ? `<div class="usage-coverage-note">${icon('info')}<span>${summary.unknownUsageRequests} 个成功请求没有报告 usage，不参与 Token 与缓存汇总。</span></div>` : ''}
           ${summary.unattributedRequests ? `<div class="usage-coverage-note">${icon('info')}<span>${summary.unattributedRequests} 个请求在解析模型 ID 前已终止，已计入总请求但不归入单个模型。</span></div>` : ''}
-          ${summary.historyWindow?.truncated ? `<div class="callout warning">${icon('alert')}<span>审计日志仅加载最近 ${summary.historyWindow.loadedRecords.toLocaleString('zh-CN')} 条记录（最早 ${esc(formatTime(summary.historyWindow.earliestRecordAt, true))}），较长时间窗口可能不包含更早历史。</span></div>` : ''}
+          ${notice ? `<div class="callout warning">${icon('alert')}<span>${esc(notice)}</span></div>` : ''}
           <div class="usage-analytics-grid">
             <section class="usage-chart-panel">
               <header class="section-header"><div><h2>Token 趋势</h2><p>${esc(rangeLabel(summary.range))} · 按终态请求聚合</p></div></header>

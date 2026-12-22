@@ -208,14 +208,17 @@ function timeline(records, range, now) {
   });
 }
 
+export function isInferenceInRange(record, since, until) {
+  if (!INFERENCE_ACTIONS.has(record.action)) return false;
+  const timestamp = Date.parse(record.timestamp);
+  return timestamp >= since && timestamp <= until;
+}
+
 export function summarizeInferenceUsage(records, range = '24h', now = Date.now(), trendModel = '') {
   const hours = rangeHours(range);
   if (!hours) throw new TypeError('Unsupported usage range');
   const cutoff = now - hours * 60 * 60_000;
-  const all = records.filter(record =>
-    INFERENCE_ACTIONS.has(record.action)
-    && Number.isFinite(Date.parse(record.timestamp))
-    && Date.parse(record.timestamp) >= cutoff && Date.parse(record.timestamp) <= now);
+  const all = records.filter(record => isInferenceInRange(record, cutoff, now));
   const successful = all.filter(record => record.outcome === 'success');
   const measured = successful.filter(hasMeasuredUsage);
   const trendAll = trendModel ? all.filter(record => record.model === trendModel) : all;

@@ -95,7 +95,9 @@ rockfox-camp billing scopes --provider github-personal --account octocat
 rockfox-camp billing show --provider github-personal --account octocat --organization example-org
 ```
 
-`usage summary` 按本机可读审计窗口统计，支持 `--range 1h|24h|7d|30d`、`--provider`、`--account`、`--model`（模型趋势）。`usage settings` 不带修改参数时查看设置，`--max-bytes` 控制容量。`usage clear` 只清空长期汇总，保留策略及审计日志。修改、清空均需确认。`quota` 和 `billing` 使用指定 GitHub 账户；`--refresh` 强制刷新，`billing show` 可指定 `--year`、`--month`，未指定组织时查询个人账单。
+`usage summary` 按本机可读审计窗口统计，支持 `--range 1h|24h|7d|30d`、`--provider`、`--account`、`--model`（模型趋势）。与网关用量页一样，分别提示当前时段、供应商和账户因条数上限未计入的调用次数，以及无法解析的日志条数。连接旧版服务时只能根据最早载入时间提示可能的缺口。
+
+`usage settings` 不带修改参数时查看设置，`--max-bytes` 控制容量。`usage clear` 只清空长期汇总，保留策略及审计日志。修改、清空均需确认。`quota` 和 `billing` 使用指定 GitHub 账户；`--refresh` 强制刷新，`billing show` 可指定 `--year`、`--month`，未指定组织时查询个人账单。
 
 ## 请求诊断
 

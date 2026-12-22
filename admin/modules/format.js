@@ -254,6 +254,20 @@ export function formatQuantity(value) {
     : '—';
 }
 
+export function formatHistoryNotice(history, since = Date.now() - 86_400_000) {
+  if (!history) return '';
+  const { omittedRequests, malformed, truncated, loadedRecords, earliestRecordAt } = history;
+  const notes = [];
+  if (omittedRequests > 0) {
+    notes.push(`仅统计最近 ${formatQuantity(loadedRecords)} 条日志，本时段有 ${formatQuantity(omittedRequests)} 次调用未计入。`);
+  } else if (omittedRequests === undefined && truncated && !(Date.parse(earliestRecordAt) <= since)) {
+    // Older servers report only the unfiltered audit window.
+    notes.push(`仅统计最近 ${formatQuantity(loadedRecords)} 条日志，较早的调用可能未计入。`);
+  }
+  if (malformed > 0) notes.push(`已跳过 ${formatQuantity(malformed)} 条无法解析的日志。`);
+  return notes.join('');
+}
+
 export function formatAmount(value) {
   return Number.isFinite(value)
     ? value.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 3 })

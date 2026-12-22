@@ -921,6 +921,41 @@ test('rotated and current logs count the newest terminal once without collapsing
   assert.equal(logs.data.filter(record => record.id === first.id).length, 1);
 });
 
+test('audit limits report only omitted calls in the selected time, client and account scope', async t => {
+  const f = await fixture(t);
+  await writeFile(join(f.directory, 'antigravity-cli.json'), JSON.stringify({ provider: 'unified', account: null, model: null }));
+  const now = Date.now();
+  const line = (hours, fields = {}) => JSON.stringify({
+    timestamp: new Date(now - hours * 3_600_000).toISOString(), action: 'chat', outcome: 'success',
+    requestSource: 'client', clientId: 'antigravity-cli', provider: 'github', providerAccount: 'octocat', ...fields,
+  });
+  const rotated = join(f.directory, 'gateway.log.1');
+  await writeFile(rotated, [
+    line(48), line(2, { id: 'duplicate' }), line(2, { action: 'models' }),
+    line(2, { requestSource: 'admin', providerAccount: 'work_account' }),
+  ].join('\n'));
+  await writeFile(join(f.directory, 'gateway.log'),
+    `${line(0.5, { action: 'models' })}\n`.repeat(9_999) + `${line(0.5, { id: 'duplicate' })}\n`);
+  const insights = () => f.gateway.invoke('clients.insights');
+  const usage = async (range, account) => (await f.gateway.invoke('usage.summary', { range, account })).historyWindow;
+  const covered = await insights();
+  assert.equal(covered.historyWindow.truncated, true);
+  assert.equal(covered.historyWindow.omittedRequests, 0);
+  assert.equal(covered.historyWindow.malformed, 0);
+  assert.equal(covered.results[0].health.requests, 1);
+  assert.equal((await usage('1h')).omittedRequests, 0);
+  assert.equal((await usage('24h')).omittedRequests, 1);
+  assert.equal((await usage('24h', 'octocat')).omittedRequests, 0);
+  assert.equal((await usage('7d', 'octocat')).omittedRequests, 1);
+
+  await writeFile(rotated, [line(2), line(2, { clientId: undefined }), line(2, { clientId: 'claude' }), '{'].join('\n'));
+  const partial = await insights();
+  assert.equal(partial.historyWindow.omittedRequests, 2);
+  assert.equal(partial.historyWindow.malformed, 1);
+  assert.equal(partial.results[0].health.requests, 1);
+  assert.equal(partial.unattributed, 0);
+});
+
 test('a short log window preserves append order for same-millisecond requests after hydration', async t => {
   const f = await fixture(t);
   const timestamp = new Date().toISOString();
