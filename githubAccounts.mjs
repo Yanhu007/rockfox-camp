@@ -224,6 +224,7 @@ export function createProviderAccountManager(directory, options = {}) {
       if (useNoRefresh) args.push('--no-refresh');
       return run('gh', args, {
         env: githubEnvironment(),
+        windowsHide: true,
         signal,
         timeout: 15_000,
         maxBuffer: 256 * 1024,
@@ -523,6 +524,7 @@ export function createProviderAccountManager(directory, options = {}) {
         GH_BROWSER: 'true',
         GH_PROMPT_DISABLED: '1',
       },
+      windowsHide: true,
       stdio: ['pipe', 'pipe', 'pipe'],
     });
     const useProviderLoginUrl = providerId === 'github-emu' && typeof provider.loginUrl === 'string' && provider.loginUrl;
@@ -694,6 +696,7 @@ export function createProviderAccountManager(directory, options = {}) {
     try {
       await run('gh', ['auth', 'logout', '--hostname', provider.host, '--user', match.login], {
         env: { ...githubEnvironment(), GH_PROMPT_DISABLED: '1' },
+        windowsHide: true,
         signal,
         timeout: 15_000,
         maxBuffer: 64 * 1024,

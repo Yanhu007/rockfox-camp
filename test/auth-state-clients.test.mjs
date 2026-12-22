@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { ChildProcess } from 'node:child_process';
 import { channel } from 'node:diagnostics_channel';
 import { EventEmitter } from 'node:events';
 import { mkdtemp, mkdir, readFile, writeFile, stat, rm } from 'node:fs/promises';
@@ -9,7 +10,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { initialize, readAccount, writePrivate, createAudit, stateDirectory } from '../state.mjs';
 import { runPowerShell } from '../windows.mjs';
 import {
-  assertM365Supported, brokerRequest, githubEnvironment, isM365Supported,
+  assertM365Supported, brokerRequest, githubEnvironment, githubToken, isM365Supported,
   loginMicrosoft, M365_CLIENT_ID, microsoftTokenProvider,
 } from '../auth.mjs';
 import {
@@ -157,6 +158,18 @@ test('injected GitHub credentials are removed without changing process environme
   assert(!Object.keys(inherited).some(key => /^(GH_TOKEN|GITHUB_TOKEN)$/i.test(key)));
 });
 
+test('Windows credential lookup and Broker workers do not open consoles', { skip: process.platform !== 'win32' }, async t => {
+  const launches = [];
+  const intercepted = new Error('Intercepted before process creation');
+  t.mock.method(ChildProcess.prototype, 'spawn', ({ file, windowsHide }) => {
+    launches.push([file, windowsHide]);
+    throw intercepted;
+  });
+  await assert.rejects(githubToken(undefined, 'fixture'), { code: 'GITHUB_LOGIN_REQUIRED' });
+  await assert.rejects(brokerRequest('accounts'), intercepted);
+  assert.deepEqual(launches, [['gh', true], [process.execPath, true]]);
+});
+
 test('GitHub account manager enumerates keyring accounts and persists only the default login', async t => {
   const path = await directory(t);
   const status = { stdout: JSON.stringify({
@@ -222,6 +235,7 @@ test('GitHub device login exposes only the one-time code and refreshes keyring a
   const flow = await manager.startLogin();
   assert.equal(flow.status, 'starting');
   assert.equal(flow.verificationUrl, 'https://github.com/login/device');
+  assert.equal(spawnOptions.windowsHide, true);
   assert.equal(spawnOptions.env.GH_BROWSER, 'true');
   assert.equal(spawnOptions.env.GH_PROMPT_DISABLED, '1');
   child.stderr.emit('data', '! One-time code (ABCD-EFGH) copied to clipboard\n');

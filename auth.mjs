@@ -34,7 +34,7 @@ export async function githubToken(signal, account, hostname = 'github.com') {
     const args = ['auth', 'token', '--hostname', hostname];
     if (account) args.push('--user', account);
     const { stdout } = await execute('gh', args, {
-      env: githubEnvironment(), signal, timeout: 15_000, maxBuffer: 64 * 1024,
+      env: githubEnvironment(), windowsHide: true, signal, timeout: 15_000, maxBuffer: 64 * 1024,
     });
     const token = stdout.trim();
     if (!token || /[\r\n\s]/.test(token)) throw new ProxyError('GITHUB_LOGIN_REQUIRED', 401);
@@ -58,6 +58,7 @@ export async function brokerRequest(operation, accountId, signal, platform = pro
   return new Promise((resolve, reject) => {
     const child = fork(fileURLToPath(new URL('./broker-worker.mjs', import.meta.url)), [modulePath], {
       execPath: process.execPath, execArgv: [], env: githubEnvironment(),
+      windowsHide: true,
       stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
     });
     let response;

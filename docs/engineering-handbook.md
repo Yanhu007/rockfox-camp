@@ -52,6 +52,7 @@ flowchart LR
 - **调用归属：** [客户端凭据](../clientIdentity.mjs)仅允许模型查询和各自支持的推理端点。网关验证后移除本地认证头；Antigravity 由受信转发记录来源。共享密钥、请求头自报、模型名或时间关联均不能证明客户端身份。统计按请求终态去重，保留未知值和样本范围，不能通过主动发送推理来补齐证据。
 - 账户身份是 `(providerId, account)`，模型实例还要加上原始模型 ID。目录、缓存、用量和诊断使用相同身份。显式目标不存在或与请求头冲突时拒绝请求，不切换到账户默认值或其他供应商。
 - [供应商注册表](../providerRegistry.mjs)定义身份来源和上游地址。[GitHub 账户管理](../githubAccounts.mjs)负责发现、分类和默认值；[认证层](../auth.mjs)按目标取凭据。调用 `gh` 时清除注入的 `GH_TOKEN`、`GITHUB_TOKEN`；M365 只在 Windows 实验性支持，其他平台拒绝，不使用替代登录方式。
+- **Windows 后台认证：** 独立 Server 隐藏自身窗口不代表子进程也会隐藏。每次调用 `gh` 或派生 Broker Worker 都要设置 `windowsHide: true`。保留系统浏览器和 Broker 的授权界面，以及用户主动新建的 CLI 终端。验收时从脱离终端的 Server 观察实际可见窗口，不能只看父进程。
 - [网关](../server.mjs)只监听 `127.0.0.1`。健康、模型和推理接口要求本机密钥；[控制台](../admin.mjs)使用独立的 HttpOnly 会话和同源校验。后台目录读取和合成推理经 `fetchGateway` / `fetchGatewayWithMeta` 走正式路由，标记 `X-Rockfox-Source: admin`。预检与推理分别归因，诊断按实际请求的 `x-request-id` 匹配，查不到不拿最近一条替代。
 - 保留 Responses、Chat Completions、Messages 的原生语义和流式字节。不要静默删参数、换模型、跨协议转换或重放已开始输出的请求。例外必须限定路由、记录变化并验证其他路径不变，例如 [M365 Desktop 的显式缓存 TTL 适配](../claudeCompatibility.mjs)。
 

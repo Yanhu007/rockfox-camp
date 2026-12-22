@@ -664,9 +664,11 @@ test('provider account manager supports removing an account, clearing its catalo
   const path = await directory(t);
   let accounts = [{ login: 'alice' }, { login: 'bob' }];
   const logoutCalls = [];
+  const visibleCommands = [];
   const providers = createProviders(path, {
     platform: 'darwin',
-    run: async (_cmd, args) => {
+    run: async (_cmd, args, options) => {
+      if (!options.windowsHide) visibleCommands.push(args[1]);
       if (args[0] === 'auth' && args[1] === 'logout') {
         logoutCalls.push([...args]);
         const user = args[args.indexOf('--user') + 1];
@@ -699,6 +701,7 @@ test('provider account manager supports removing an account, clearing its catalo
   const after = await providers.providerAccountList('github-personal', new AbortController().signal, true);
   assert.deepEqual(after.accounts.map(a => a.login), ['alice']);
   assert.equal(after.defaultAccount, 'alice');
+  assert.deepEqual(visibleCommands, []);
 });
 
 test('device login copies one-time code to clipboard BEFORE launching browser, isolates target accounts, and records updatedAccount', async t => {
