@@ -1,0 +1,215 @@
+:root {
+  --camp-caption: 48px;
+  --camp-rail: var(--sidebar-width, 0px);
+  --camp-brand: var(--camp-rail);
+  --camp-curve: 8px;
+  min-width: 0;
+}
+
+/* WebView2 owns caption gestures, including touch, double-click and the system menu. */
+#campTitlebar, #pageContent .page-header h1 {
+  -webkit-app-region: drag;
+  app-region: drag;
+  user-select: none;
+}
+#campTitlebar :is(button, a, input, select, label, textarea, summary, [contenteditable], [role="button"]),
+#campWindowControls, #pageContent .page-actions {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+#campTitlebar {
+  position: fixed;
+  inset: 0 0 auto;
+  z-index: 50;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  height: var(--camp-caption);
+  padding: 0 4px 0 16px;
+  gap: 8px;
+  border: 0;
+  background: #f3f0e8;
+  color: #222820;
+  font: 600 13px/17px "Segoe UI", "Microsoft YaHei", sans-serif;
+  white-space: nowrap;
+}
+#campTitlebar img { width: 24px; height: 24px; pointer-events: none; }
+#campWindowControls {
+  display: flex;
+  align-items: center;
+  flex: none;
+  margin-left: auto;
+}
+#campWindowControls::before {
+  content: "";
+  width: 1px;
+  height: 16px;
+  margin: 0 8px;
+  background: #c7c4b9;
+}
+#campWindowControls [data-caption="menu"] { order: -1; }
+#campWindowControls button, #campTitlebar :is(#refreshButton, #mobileMenu) {
+  display: inline-grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  box-shadow: none;
+  color: inherit;
+  cursor: default;
+}
+#campWindowControls svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.1; }
+#campWindowControls button:not([data-maximized="true"]) .restore,
+#campWindowControls [data-maximized="true"] .maximize { display: none; }
+#campWindowControls button:hover, #campTitlebar :is(#refreshButton, #mobileMenu):hover {
+  background: rgb(25 27 22 / 8%);
+}
+#campWindowControls button:active { background: rgb(25 27 22 / 14%); }
+#campWindowControls [data-caption="close"]:hover { background: #c42b1c; color: white; }
+#campTitlebar button:focus-visible { outline: 2px solid #a03c16; outline-offset: -2px; }
+#campWindowError:not(:empty) {
+  position: fixed;
+  top: var(--camp-caption);
+  right: 8px;
+  z-index: 130;
+  padding: 8px 12px;
+  color: #962619;
+  background: #fff0ef;
+}
+body:has(main > #campTitlebar) { padding-top: var(--camp-caption); box-sizing: border-box; }
+
+/* Continue the navigation rail through the top edge, without a second page heading. */
+.app-shell { background: var(--sidebar); }
+.app-column {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  padding-top: var(--camp-caption);
+  margin-left: var(--camp-rail);
+  background: var(--canvas);
+  border-bottom-left-radius: var(--camp-curve);
+}
+#campTitlebar.topbar { background: var(--sidebar); padding-left: 0; gap: 4px; }
+#campTitlebar.topbar::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 0 var(--camp-rail);
+  z-index: -1;
+  background: var(--canvas);
+  border-top-left-radius: var(--camp-curve);
+}
+#campTitlebar .console-host {
+  display: flex;
+  order: -1;
+  width: var(--camp-brand);
+  gap: 8px;
+  padding: 0 16px;
+  color: white;
+  font: inherit;
+  letter-spacing: normal;
+}
+#campTitlebar #mobileMenu { margin: 0 0 0 10px; }
+#campTitlebar .topbar-actions { margin-left: auto; gap: 10px; }
+#campTitlebar .topbar-actions + #campWindowControls { margin-left: 0; }
+.sidebar, .sidebar-overlay, .drawer-layer { top: var(--camp-caption); }
+.sidebar { padding-top: 0; overflow-y: auto; scrollbar-width: thin; }
+.sidebar .brand { display: none; }
+.app-column > #gatewayOffline:not([hidden]) { position: static; }
+#pageContent {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  max-width: none;
+  padding-top: 12px;
+  padding-inline: max(clamp(16px, 3vw, 40px), (100% - 1180px) / 2);
+}
+body:has(#drawerLayer:not([hidden])) #pageContent { overflow: hidden; }
+body:has(#drawerLayer:not([hidden])) :is(.page-actions, .topbar-actions, #mobileMenu) {
+  opacity: .5;
+  pointer-events: none;
+}
+#pageContent .page-header h1 {
+  font: 600 14px/var(--camp-caption) "Segoe UI", "Microsoft YaHei", sans-serif;
+  letter-spacing: normal;
+  margin: 0;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+#pageContent .page-header {
+  margin: 0;
+  gap: 8px;
+}
+#pageContent .page-actions { gap: 6px; }
+/* The Portal's refresh button already dispatches to the current page. */
+#pageContent .page-actions :is([data-action="refresh-usage"], [data-action="refresh-logs"], [data-action="refresh-provider"]) {
+  display: none;
+}
+#pageContent .page-actions :is(.button, .header-select) {
+  height: 32px;
+  min-height: 0;
+  padding-block: 0;
+  border-radius: 7px;
+}
+#pageContent .page-actions .button { padding-inline: 10px; white-space: nowrap; }
+#pageContent .page-actions .header-select {
+  min-width: 0;
+  max-width: 100%;
+  padding-right: 6px;
+  text-overflow: ellipsis;
+}
+@media (min-width: 820px) {
+  #pageContent .page-header {
+    position: fixed;
+    top: 0;
+    left: var(--camp-heading-left);
+    right: var(--camp-heading-right);
+    z-index: 51;
+    height: var(--camp-caption);
+    flex-wrap: nowrap;
+    -webkit-app-region: drag;
+    app-region: drag;
+    user-select: none;
+  }
+  #pageContent .page-actions { flex-wrap: nowrap; min-width: 0; }
+  #pageContent .page-actions .header-select { max-width: 16vw; }
+}
+@media (width < 820px) {
+  #pageContent .page-header h1 {
+    position: fixed;
+    top: 0;
+    left: var(--camp-heading-left);
+    right: var(--camp-heading-right);
+    z-index: 51;
+  }
+  #pageContent .page-actions { margin-bottom: 12px; }
+  #pageContent .page-actions .header-select { flex: 1 1 160px; }
+}
+@media (width > 900px) {
+  :root[data-camp-collapsed] .sidebar { display: none; }
+}
+:root[data-camp-collapsed] { --camp-rail: 0px; --camp-brand: 140px; --camp-curve: 0px; }
+:root[data-camp-collapsed] #campTitlebar .console-host { color: inherit; }
+:root[data-camp-collapsed] .environment-tag { display: none; }
+@media (max-width: 1100px) {
+  #campTitlebar :is(.privacy-chip, .last-updated) { display: none; }
+}
+@media (max-width: 900px) {
+  :root { --camp-rail: 0px; --camp-brand: 140px; --camp-curve: 0px; }
+  body:not(.sidebar-open) .sidebar { visibility: hidden; transition: none; }
+  #campTitlebar .console-host { color: inherit; }
+  #campTitlebar .environment-tag { display: none; }
+}
+@media (max-width: 540px) {
+  #campTitlebar .console-host { width: 40px; padding: 0 0 0 12px; font-size: 0; }
+  #campTitlebar #mobileMenu { margin-left: 0; }
+}
+@media (max-width: 355px) {
+  #campTitlebar .console-host { display: none; }
+  #campTitlebar #mobileMenu { margin-left: 6px; }
+}

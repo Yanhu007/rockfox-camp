@@ -9,6 +9,8 @@ use tauri::{
 
 mod menu;
 mod preferences;
+#[cfg(windows)]
+mod titlebar;
 pub use menu::{handle_menu, notify};
 
 struct Endpoint {
@@ -120,7 +122,7 @@ fn cli(runtime: &Path, args: &[&str]) -> Result<Value, String> {
     Ok(reply)
 }
 
-// Only the embedded recovery page can request a start. Portal pages get no native commands.
+// Only the embedded recovery page can request a start.
 #[tauri::command]
 async fn connect(window: WebviewWindow, start: bool) -> Result<(), String> {
     if window.label() != "main" || !window.url().is_ok_and(|url| recovery(&url)) {
@@ -137,6 +139,8 @@ async fn connect(window: WebviewWindow, start: bool) -> Result<(), String> {
     .await
     .map_err(|_| "RUNTIME_UNAVAILABLE")??;
     let url = endpoint.url.clone();
+    #[cfg(windows)]
+    titlebar::authorize(&window, &url)?;
     *window
         .state::<Portal>()
         .0
@@ -246,7 +250,9 @@ pub fn build(
         .manage(Portal::default())
         .invoke_handler(tauri::generate_handler![
             connect,
-            preferences::settings_action
+            preferences::settings_action,
+            #[cfg(windows)]
+            titlebar::window_action
         ])
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
@@ -262,7 +268,20 @@ pub fn build(
             let links: Vec<String> = serde_json::from_str(include_str!("../gen/links.json"))?;
             let browser = handle.clone();
             let menu_only = std::env::args_os().skip(1).any(|arg| arg == "--menu-only");
-            WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+            let url = WebviewUrl::App("index.html".into());
+            let builder = WebviewWindowBuilder::new(app, "main", url);
+            #[cfg(windows)]
+            let builder = if titlebar::supported() {
+                app.manage(titlebar::Origins::default());
+                builder
+                    .decorations(false)
+                    .shadow(true)
+                    .initialization_script(titlebar::script()?)
+            } else {
+                eprintln!("CAMP_NATIVE_TITLEBAR_FALLBACK");
+                builder
+            };
+            builder
                 .title("Rockfox Camp")
                 .visible(!menu_only)
                 .focused(!menu_only)

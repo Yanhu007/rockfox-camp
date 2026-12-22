@@ -41,6 +41,8 @@ flowchart LR
 
 [服务生命周期](../packages/bootstrap/service.mjs)通过 `server.info` 读取当前实例和活动摘要，不触发账户刷新或客户端探测。停止和重启确认绑定 `instanceId`。有未结束请求、授权、同步或安装时返回 `SERVER_BUSY`，由调用者稍后重试；不强杀或切换端口。新生成的 macOS LaunchAgent 仅在异常退出时重启，已有的常驻启动项须单独核对。
 
+[Windows 标题栏](../apps/desktop/src/titlebar.rs)由桌面壳装入主窗口，不由 Server 下发。WebView2 123 起用原生 `app-region` 处理拖动、双击和右键系统菜单；版本过低或无法确认时保留系统标题栏。握手后只向核验过的工作台来源授予 `window_action`，执行时再次检查当前窗口与页面。`connect` 和 `settings_action` 仍限本地页面，不向工作台开放通用窗口、文件或进程接口。
+
 | 入口 | 模型 ID | 账户选择 |
 |---|---|---|
 | `/v1` | `github-personal/alice/model-a` | 统一目录中的完整 ID 固定供应商和账户 |

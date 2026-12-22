@@ -61,6 +61,78 @@ fn wait_visible(window: &WebviewWindow, visible: bool) -> Result<()> {
     Ok(())
 }
 
+fn check_caption(window: &WebviewWindow) -> Result<()> {
+    #[cfg(not(windows))]
+    return wait_for(window, "!document.querySelector('#campTitlebar')");
+    #[cfg(windows)]
+    {
+        assert!(!window.is_decorated()?);
+        wait_for(
+            window,
+            r#"(() => {
+          const bar = document.querySelector('#campTitlebar');
+          const buttons = document.querySelectorAll('#campWindowControls button');
+          const region = el => getComputedStyle(el).getPropertyValue('app-region')
+            || getComputedStyle(el).getPropertyValue('-webkit-app-region');
+          return bar?.offsetHeight === 48 && region(bar) === 'drag'
+            && buttons.length === 4 && [...buttons].every(button => {
+              const r = button.getBoundingClientRect();
+              return button.ariaLabel && region(button) === 'no-drag' && r.right <= innerWidth
+                && button.contains(document.elementFromPoint(r.x + r.width/2, r.y + r.height/2));
+            }) && buttons[2].dataset.maximized === 'false';
+        })()"#,
+        )
+    }
+}
+
+#[cfg(windows)]
+fn check_portal_caption(window: &WebviewWindow) -> Result<()> {
+    check_caption(window)?;
+    window.eval(
+        r#"Promise.allSettled([
+          window.__TAURI__.core.invoke('connect', { start: false }),
+          window.__TAURI__.core.invoke('settings_action', { action: 'doctor' })
+        ]).then(results => {
+          window.localCommandsBlocked = results.every(r =>
+            r.status === 'rejected' && String(r.reason).includes('not allowed'));
+        })"#,
+    )?;
+    wait_for(window, "window.localCommandsBlocked === true")?;
+    let layout = r#"(() => {
+      const title = document.querySelector('#pageContent h1').getBoundingClientRect();
+      const refresh = document.querySelector('#refreshButton');
+      const r = refresh.getBoundingClientRect();
+      return title.top === 0 && title.bottom <= 48 && title.width > 0 && title.right <= r.left
+        && refresh.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+    })()"#;
+    wait_for(window, layout)?;
+    let toggle = "document.querySelector('[data-caption=toggle-maximize]').click()";
+    window.eval(toggle)?;
+    wait_for(
+        window,
+        "document.querySelector('[data-maximized=true]')?.ariaLabel === '还原'",
+    )?;
+    assert!(window.is_maximized()?);
+    window.eval(toggle)?;
+    wait_for(
+        window,
+        "document.querySelector('[data-maximized=false]')?.ariaLabel === '最大化'",
+    )?;
+    assert!(!window.is_maximized()?);
+    window.maximize()?;
+    wait_for(window, "!!document.querySelector('[data-maximized=true]')")?;
+    window.unmaximize()?;
+    wait_for(window, "!!document.querySelector('[data-maximized=false]')")?;
+    let size = window.inner_size()?;
+    window.set_size(tauri::LogicalSize::new(390.0, 640.0))?;
+    wait_for(window, "innerWidth <= 392")?;
+    check_caption(window)?;
+    wait_for(window, layout)?;
+    window.set_size(size)?;
+    wait_for(window, "innerWidth > 392")?;
+    Ok(())
+}
+
 fn wait_menu(window: &WebviewWindow, prefix: &str, label: &str) -> Result<String> {
     let deadline = Instant::now() + Duration::from_secs(15);
     while Instant::now() < deadline {
@@ -148,8 +220,10 @@ fn check(window: &WebviewWindow) -> Result<()> {
     }
     let offline = "document.querySelector('h1')?.textContent === '本机服务已停止' && !document.querySelector('#start').hidden";
     wait_for(window, offline)?;
+    check_caption(window)?;
     rockfox_camp::handle_menu(window.app_handle(), "camp.preferences");
     wait_for(window, "document.querySelector('#runtime')?.textContent.includes('Node.js') && document.querySelector('#service')?.disabled")?;
+    check_caption(window)?;
     window.eval("document.querySelector('#back').click()")?;
     wait_for(window, offline)?;
     checkpoint("offline")?;
@@ -161,6 +235,8 @@ fn check(window: &WebviewWindow) -> Result<()> {
     checkpoint("ready")?;
     window.eval("document.querySelector('#start').click()")?;
     wait_for(window, "location.pathname === '/admin' && document.querySelector('h1')?.textContent.trim() === '总览'")?;
+    #[cfg(windows)]
+    check_portal_caption(window)?;
     window.eval("document.querySelector('[data-view=\"clients\"]').click()")?;
     wait_for(
         window,
@@ -169,6 +245,9 @@ fn check(window: &WebviewWindow) -> Result<()> {
     if window.app_handle().tray_by_id("camp").is_none() {
         return Err("Missing system menu".into());
     }
+    #[cfg(windows)]
+    window.eval("document.querySelector('[data-caption=close]').click()")?;
+    #[cfg(not(windows))]
     window.close()?;
     wait_visible(window, false)?;
     checkpoint("hidden")?;
@@ -178,6 +257,9 @@ fn check(window: &WebviewWindow) -> Result<()> {
     }
     checkpoint(window.url()?.as_str())?;
     let app = window.app_handle();
+    #[cfg(windows)]
+    window.eval("document.querySelector('[data-caption=minimize]').click()")?;
+    #[cfg(not(windows))]
     window.minimize()?;
     let deadline = Instant::now() + Duration::from_secs(5);
     while !window.is_minimized()? {
@@ -215,6 +297,7 @@ fn check(window: &WebviewWindow) -> Result<()> {
     checkpoint("stopped")?;
     window.eval("document.querySelector('#retry').click()")?;
     wait_for(window, "location.pathname === '/admin' && document.querySelector('h1')?.textContent.trim() === '总览'")?;
+    check_caption(window)?;
     wait_menu(window, "camp.add", "添加客户端")?;
     checkpoint("install")?;
     let job = wait_menu(window, "job:", "50%")?;

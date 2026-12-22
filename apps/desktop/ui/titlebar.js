@@ -1,0 +1,119 @@
+// Installed by the Windows shell at document start, including on an older Server's Portal.
+function installTitlebar(css) {
+  if (window !== window.top) return;
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync(css);
+  document.adoptedStyleSheets.push(sheet);
+
+  document.addEventListener('DOMContentLoaded', () => {
+    let bar = document.querySelector('.topbar, main > header');
+    if (!bar) {
+      bar = document.createElement('header');
+      bar.textContent = 'Rockfox Camp';
+      document.body.prepend(bar);
+    }
+    bar.id = 'campTitlebar';
+    const controls = document.createElement('div');
+    controls.id = 'campWindowControls';
+    controls.setAttribute('role', 'group');
+    controls.setAttribute('aria-label', '窗口控制');
+    bar.append(controls);
+
+    const invoke = action => window.__TAURI__.core.invoke('window_action', { action });
+    const error = document.createElement('div');
+    error.id = 'campWindowError';
+    error.setAttribute('role', 'alert');
+    bar.after(error);
+    function failed() {
+      error.textContent = '窗口操作失败，请通过系统托盘重新打开工作台。';
+    }
+    function label(button, text) {
+      button.title = text;
+      button.setAttribute('aria-label', text);
+    }
+    function button(action, text, icon) {
+      const el = document.createElement('button');
+      el.type = 'button';
+      el.dataset.caption = action;
+      label(el, text);
+      el.innerHTML = `<svg viewBox="0 0 16 16" aria-hidden="true">${icon}</svg>`;
+      el.addEventListener('click', async () => {
+        error.textContent = '';
+        try { await invoke(action); }
+        catch { failed(); }
+      });
+      controls.append(el);
+      return el;
+    }
+    button('menu', '应用菜单', '<path d="M3 8h.1m4.9 0h.1m4.9 0h.1" stroke-width="2.4" stroke-linecap="round"/>')
+      .setAttribute('aria-haspopup', 'menu');
+    button('minimize', '最小化', '<path d="M3 8.5h10"/>');
+    const maximize = button('toggle-maximize', '最大化',
+      '<path class="maximize" d="M3.5 3.5h9v9h-9z"/><path class="restore" d="M5.5 5.5v-2h7v7h-2m-7-5h7v7h-7z"/>');
+    button('close', '关闭窗口（隐藏到托盘）', '<path d="M3.5 3.5l9 9m0-9-9 9"/>');
+
+    let revision = 0;
+    async function syncWindow() {
+      const request = ++revision;
+      try {
+        const maximized = await invoke('maximized');
+        if (revision !== request) return;
+        maximize.dataset.maximized = String(maximized);
+        label(maximize, maximized ? '还原' : '最大化');
+      } catch { failed(); }
+    }
+    window.addEventListener('resize', syncWindow);
+    window.addEventListener('focus', syncWindow);
+    void syncWindow();
+
+    const page = document.querySelector('#pageContent');
+    if (!page) return;
+    const root = document.documentElement;
+    const wide = matchMedia('(width > 900px)');
+    const toggle = document.querySelector('#mobileMenu');
+    const left = bar.querySelector('.topbar-left');
+    const tools = bar.querySelector('.topbar-actions');
+    const refresh = document.querySelector('#refreshButton');
+    if (!toggle || !left || !tools || !refresh) return;
+    const tag = document.querySelector('.sidebar .environment-tag');
+    if (tag) left.querySelector('.console-host')?.append(tag);
+    toggle.setAttribute('aria-controls', 'sidebar');
+    function syncNavigation() {
+      const open = wide.matches ? !root.hasAttribute('data-camp-collapsed')
+        : document.body.classList.contains('sidebar-open');
+      label(toggle, open ? '收起导航' : '展开导航');
+      toggle.setAttribute('aria-expanded', String(open));
+    }
+    toggle.addEventListener('click', event => {
+      event.stopImmediatePropagation();
+      if (wide.matches) root.toggleAttribute('data-camp-collapsed');
+      else document.body.classList.toggle('sidebar-open');
+      syncNavigation();
+    }, true);
+    wide.addEventListener('change', () => {
+      document.body.classList.remove('sidebar-open');
+      syncNavigation();
+    });
+    new MutationObserver(syncNavigation).observe(document.body, { attributes: true, attributeFilter: ['class'] });
+    syncNavigation();
+
+    // Keep the real heading and actions in the page's event and focus delegation tree.
+    const bounds = new ResizeObserver(() => {
+      root.style.setProperty('--camp-heading-left', `${left.getBoundingClientRect().right + 8}px`);
+      root.style.setProperty('--camp-heading-right', `${innerWidth - tools.getBoundingClientRect().left + 8}px`);
+    });
+    bounds.observe(left);
+    bounds.observe(tools);
+    bounds.observe(bar);
+    const defaultRefresh = refresh.title;
+    function syncPage() {
+      page.scrollTop = 0;
+      const name = page.querySelector('.page-actions [data-action^="refresh-"]')?.textContent.trim();
+      label(refresh, name || defaultRefresh);
+    }
+    new MutationObserver(changes => {
+      if (changes.some(change => change.oldValue !== page.dataset.view)) syncPage();
+    }).observe(page, { attributeOldValue: true, attributeFilter: ['data-view'] });
+    syncPage();
+  }, { once: true });
+}

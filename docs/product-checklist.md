@@ -73,6 +73,7 @@
 - [x] **M3.4b.1** 添加客户端时立即聚焦搜索框，返回目录时还原所选项。[焦点回归](../test/browser.mjs)验证快速切换到其他控件不会被下一帧抢回，键盘测试从实际自动焦点开始。
 - [x] **M3.4c** 工作台抽屉的 Tab 和 Shift+Tab 在对话框内循环，不进入遮罩。[桌面设置](../apps/desktop/ui/settings.js)关联开关及操作影响说明，确认时先聚焦取消，Esc 取消不写入，操作后恢复焦点。Windows 上用 Chromium 和 WebKit 演练，使用替代系统接口，不代替读屏软件验收。
 - [x] **M3.4d** [原生窗口](../apps/desktop/src/lib.rs)已在前台时不重复显示和抢焦。Windows x64 实测隐藏、最小化、125% 缩放和恢复原页，派发与页面反馈分别计时。[较早的 macOS Intel 样本](https://github.com/Yanhu007/rockfox-camp/actions/runs/50865790688/job/156999600398)菜单 P95 为 137.8 ms，高于建议的 100 ms；[ARM64 样本](https://github.com/Yanhu007/rockfox-camp/actions/runs/50865790688/job/156999600470)为 59.8 ms。两者都不是本次优化后的结论。
+- [x] **M3.4e** [Windows 沉浸式标题栏](deployment.md#桌面设置)将品牌、页名、操作与窗控合并为 48 px 顶栏。Windows x64 [WebView2 驱动](../apps/desktop/examples/webview.rs)验证恢复页、设置、工作台、390 px 窄窗、最大化状态同步、最小化、关闭隐藏、重连与本地命令隔离。另用 Chromium 模拟桌面壳，检查七页在 312–1160 px 的 11 档宽度。未将拖动区域样式检查视为跨显示器拖动或 Windows 11 悬停贴靠验收。
 - [ ] **M3.4** Windows 与 macOS 分别实测窗口、输入法、键盘、缩放、无障碍、通知和恢复；记录热态菜单反馈与窗口恢复 P95。
 - [x] **M3.5** [两种顺序与跨端演练](ci-and-release.md#混装与跨入口任务)在 Windows x64 用隔离 npm 全局安装和 Release 程序目录部署通过。CLI 发起 Codex CLI 接入，App 观察同一任务，独立浏览器确认结果，退出 App 后 CLI 仍可查询相同实例和任务。模拟客户端仅下载和新建会话各一次；系统安装包见 M4.2、M4.3。
 

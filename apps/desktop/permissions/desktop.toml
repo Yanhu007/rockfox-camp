@@ -1,0 +1,9 @@
+[[permission]]
+identifier = "local-pages"
+description = "Connect from recovery or manage settings from the bundled settings page."
+commands.allow = ["connect", "settings_action"]
+
+[[permission]]
+identifier = "window-caption"
+description = "Operate the main window and show its existing native menu."
+commands.allow = ["window_action"]
