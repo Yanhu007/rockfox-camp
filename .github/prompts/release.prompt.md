@@ -47,7 +47,7 @@ npm.cmd run release:check
 node .\scripts\production\cdn.mjs --dry-run
 ```
 
-预检有缺项则停止。不要自行打开发布开关或更改仓库保护。预检通过后在维护者可见的交互终端运行一次：
+预检有缺项则停止。首次接入或轮换时，按[授权表](../../docs/release-and-updates.md#infisical-与-r2)核对 Rockfox 的两个项目和 Camp 对应的两个只读身份，不查看密钥值。预检只校验配置，不能证明云端读取成功。不要自行打开发布开关或更改仓库保护。预检通过后在维护者可见的交互终端运行一次：
 
 ```powershell
 npm.cmd run release:production -- vX.Y.Z

@@ -35,9 +35,13 @@ export async function preflight({ api, gh, git, revision, remote, email, registr
   if (!/^[a-fA-F0-9]{64}$/.test(cert)) issues.push('缺少或无效的 CAMP_WINDOWS_CERT_SHA256');
   if (!variable('TAURI_SIGNING_PUBLIC_KEY')) issues.push('缺少 TAURI_SIGNING_PUBLIC_KEY');
   try {
-    checkReleaseIdentities({ INFISICAL_PROJECT_ID: variable('INFISICAL_PROJECT_ID'),
+    checkReleaseIdentities({
+      INFISICAL_CDN_PROJECT_ID: variable('INFISICAL_CDN_PROJECT_ID'),
+      INFISICAL_CDN_IDENTITY_ID: variable('INFISICAL_CDN_IDENTITY_ID'),
+      INFISICAL_MACOS_PROJECT_ID: variable('INFISICAL_MACOS_PROJECT_ID'),
       INFISICAL_MACOS_IDENTITY_ID: variable('INFISICAL_MACOS_IDENTITY_ID'),
-      INFISICAL_IDENTITY_ID: variable('INFISICAL_IDENTITY_ID'), INFISICAL_REGION: variable('INFISICAL_REGION') || 'us' });
+      INFISICAL_REGION: variable('INFISICAL_REGION') || 'us',
+    });
   } catch (error) {
     issues.push(`Infisical：${error.message}`);
   }

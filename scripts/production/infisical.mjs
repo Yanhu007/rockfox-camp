@@ -1,29 +1,39 @@
 import { devNull } from 'node:os';
 import { owner } from './identity.mjs';
 
-const r2Keys = ['CLOUDFLARE_R2_ACCESS_KEY_ID', 'CLOUDFLARE_R2_SECRET_ACCESS_KEY', 'CLOUDFLARE_ACCOUNT_ID',
-  'CLOUDFLARE_R2_DEFAULT_ENDPOINT', 'CLOUDFLARE_R2_REGION'];
-const appleKeys = ['CSC_LINK', 'CSC_KEY_PASSWORD', 'APPLE_ID', 'APPLE_TEAM_ID', 'APPLE_APP_SPECIFIC_PASSWORD'];
+const cdn = {
+  project: 'INFISICAL_CDN_PROJECT_ID', identity: 'INFISICAL_CDN_IDENTITY_ID', secretPath: '/',
+  keys: ['CLOUDFLARE_R2_ACCESS_KEY_ID', 'CLOUDFLARE_R2_SECRET_ACCESS_KEY', 'CLOUDFLARE_ACCOUNT_ID',
+    'CLOUDFLARE_R2_DEFAULT_ENDPOINT', 'CLOUDFLARE_R2_REGION'],
+};
+const macos = {
+  project: 'INFISICAL_MACOS_PROJECT_ID', identity: 'INFISICAL_MACOS_IDENTITY_ID', secretPath: '/macos-signing',
+  keys: ['CSC_LINK', 'CSC_KEY_PASSWORD', 'APPLE_ID', 'APPLE_TEAM_ID', 'APPLE_APP_SPECIFIC_PASSWORD'],
+};
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 
-function settings(env, identities) {
-  const { INFISICAL_PROJECT_ID: projectId, INFISICAL_REGION: region = 'us' } = env;
-  const invalid = ['INFISICAL_PROJECT_ID', ...identities].filter(name => !uuid.test(env[name]));
+function apiBase(env, ...sources) {
+  const { INFISICAL_REGION: region = 'us' } = env;
+  const invalid = sources.flatMap(({ project, identity }) => [project, identity]).filter(name => !uuid.test(env[name]));
   if (invalid.length) throw new Error(`Missing or invalid: ${invalid.join(', ')}`);
   if (!['us', 'eu'].includes(region)) throw new Error('INFISICAL_REGION must be us or eu');
-  if (env.INFISICAL_IDENTITY_ID?.toLowerCase() === env.INFISICAL_MACOS_IDENTITY_ID?.toLowerCase()) {
+  if (env[cdn.project]?.toLowerCase() === env[macos.project]?.toLowerCase()) {
+    throw new Error('Apple signing and CDN publishing require different Infisical projects');
+  }
+  if (env[cdn.identity]?.toLowerCase() === env[macos.identity]?.toLowerCase()) {
     throw new Error('Apple signing and CDN publishing require different Infisical identities');
   }
-  return { projectId, base: `https://${region}.infisical.com/api` };
+  return `https://${region}.infisical.com/api`;
 }
 
 export function checkReleaseIdentities(env = process.env) {
-  settings(env, ['INFISICAL_IDENTITY_ID', 'INFISICAL_MACOS_IDENTITY_ID']);
+  apiBase(env, cdn, macos);
 }
 
-// Fetch by name, not by folder: other products and Cloudflare management credentials share this project.
-async function readSecrets(core, env, request, identity, secretPath, keys) {
-  const { projectId, base } = settings(env, [identity]);
+async function readSecrets(core, env, request, source) {
+  const base = apiBase(env, source);
+  const { identity, secretPath, keys } = source;
+  const projectId = env[source.project];
   const signal = AbortSignal.timeout(30_000);
   async function json(path, options, label, limit = 65536) {
     let response;
@@ -73,8 +83,7 @@ async function readSecrets(core, env, request, identity, secretPath, keys) {
 }
 
 export async function loadMacOSCredentials(core, env = process.env, request = fetch) {
-  const [p12, password, appleId, team, appPassword] = await readSecrets(
-    core, env, request, 'INFISICAL_MACOS_IDENTITY_ID', '/macos-signing', appleKeys);
+  const [p12, password, appleId, team, appPassword] = await readSecrets(core, env, request, macos);
   const certificate = p12.replace(/\s/g, '');
   if (!certificate || Buffer.from(certificate, 'base64').toString('base64') !== certificate
     || !/^[A-Z0-9]{10}$/.test(team) || !appleId.trim() || !appPassword.trim()) {
@@ -86,8 +95,7 @@ export async function loadMacOSCredentials(core, env = process.env, request = fe
 }
 
 export async function loadR2Credentials(core, env = process.env, request = fetch) {
-  const [accessKey, secretKey, account, endpoint, region] = await readSecrets(
-    core, env, request, 'INFISICAL_IDENTITY_ID', '/', r2Keys);
+  const [accessKey, secretKey, account, endpoint, region] = await readSecrets(core, env, request, cdn);
   if (!/^[a-f0-9]{32}$/i.test(account) || endpoint.replace(/\/$/, '') !== `https://${account}.r2.cloudflarestorage.com`
     || region !== 'auto' || ![accessKey, secretKey].every(value => /^[a-z0-9/+_=.-]+$/i.test(value))) {
     throw new Error('Invalid R2 credentials, account, endpoint or region in Infisical prod');
