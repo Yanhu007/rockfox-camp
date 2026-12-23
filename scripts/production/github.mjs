@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url';
 import { reconcileRelease } from '../reconcile-release.mjs';
 import { checkMainCI, checkVersions, compareVersion, installer, marker, owner, releaseRun,
   repository, required, tag, version, windows } from './identity.mjs';
-import { infisicalSettings } from './infisical.mjs';
+import { checkReleaseIdentities } from './infisical.mjs';
 import { checkPackage, describe, githubFiles, installers, integrity, primary } from './package.mjs';
 import { checkNpm, npmObservation, registryPackage } from './registry.mjs';
 
@@ -53,7 +53,7 @@ async function checkTag(revision) {
 async function guard() {
   const { revision } = releaseRun();
   await checkVersions(tag);
-  infisicalSettings();
+  checkReleaseIdentities();
   if (!/^[\da-f]{64}$/i.test(required('CAMP_WINDOWS_CERT_SHA256')) || required('CAMP_CREDENTIALS_READY') !== 'true') {
     throw new Error('Provision production signing and publishing credentials before tagging');
   }

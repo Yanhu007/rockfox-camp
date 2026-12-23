@@ -43,8 +43,9 @@ jobs:
           CAMP_API_TOKEN: ${{ github.token }}
           INFISICAL_PROJECT_ID: ${{ vars.INFISICAL_PROJECT_ID }}
           INFISICAL_IDENTITY_ID: ${{ vars.INFISICAL_IDENTITY_ID }}
+          INFISICAL_MACOS_IDENTITY_ID: ${{ vars.INFISICAL_MACOS_IDENTITY_ID }}
           INFISICAL_REGION: ${{ vars.INFISICAL_REGION || 'us' }}
-          CAMP_CREDENTIALS_READY: ${{ secrets.CSC_LINK != '' && secrets.CSC_KEY_PASSWORD != '' && secrets.APPLE_TEAM_ID != '' && secrets.APPLE_ID != '' && secrets.APPLE_APP_SPECIFIC_PASSWORD != '' && secrets.TAURI_SIGNING_PRIVATE_KEY != '' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD != '' && vars.TAURI_SIGNING_PUBLIC_KEY != '' }}
+          CAMP_CREDENTIALS_READY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD != '' && vars.TAURI_SIGNING_PUBLIC_KEY != '' }}
           CAMP_FIRST_READY: ${{ secrets.CAMP_FIRST_PUBLISH_TOKEN != '' }}
         run: |
           test "$(env -u GH_TOKEN -u GITHUB_TOKEN git rev-parse HEAD)" = "$GITHUB_SHA"
@@ -133,7 +134,10 @@ jobs:
           - { os: macos-26-intel, arch: x64 }
           - { os: macos-latest, arch: arm64 }
     runs-on: ${{ matrix.os }}
-    environment: production
+    environment: production-macos
+    permissions:
+      contents: read
+      id-token: write
     timeout-minutes: 90
     steps:
       - *checkout
@@ -148,20 +152,24 @@ jobs:
       - run: npm run verify:cli
       - run: npm run stage:desktop:from-cli
       - *compile
-      - name: Sign, notarize and staple the application and disk image
-        run: bash scripts/production/sign-macos.sh
-        env:
-          CSC_LINK: ${{ secrets.CSC_LINK }}
-          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
       - run: cargo build --locked --manifest-path apps/desktop/Cargo.toml --example webview
       - run: node node_modules/playwright/cli.js install --only-shell chromium
-      - run: npm run verify:bundle -- --signed --upgrade-from dist/upgrade-from/rockfox-camp-cli-*.tgz
+      - name: Sign with the macOS Infisical identity, notarize and verify the installed app
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
         env:
           CAMP_TEST_HOST: ${{ runner.environment }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          INFISICAL_PROJECT_ID: ${{ vars.INFISICAL_PROJECT_ID }}
+          INFISICAL_MACOS_IDENTITY_ID: ${{ vars.INFISICAL_MACOS_IDENTITY_ID }}
+          INFISICAL_REGION: ${{ vars.INFISICAL_REGION || 'us' }}
+        with:
+          script: |
+            const { loadMacOSCredentials } = await import(`${process.env.GITHUB_WORKSPACE}/scripts/production/infisical.mjs`);
+            const signing = await loadMacOSCredentials(core);
+            const env = { ...process.env };
+            for (const key of ['INPUT_GITHUB-TOKEN', 'ACTIONS_ID_TOKEN_REQUEST_TOKEN', 'ACTIONS_ID_TOKEN_REQUEST_URL']) delete env[key];
+            await exec.exec('bash', ['scripts/production/sign-macos.sh'], { env: { ...env, ...signing } });
+            await exec.exec('bash', ['-eo', 'pipefail', '-c', 'npm run verify:bundle -- --signed --upgrade-from dist/upgrade-from/rockfox-camp-cli-*.tgz'],
+              { env: { ...env, APPLE_TEAM_ID: signing.APPLE_TEAM_ID } });
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: release-part-macos-${{ matrix.arch }}

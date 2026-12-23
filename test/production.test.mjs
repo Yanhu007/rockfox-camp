@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { publishCDN, r2, verifyDownload } from '../scripts/production/cdn.mjs';
 import { latestKey, marker, tag, version } from '../scripts/production/identity.mjs';
-import { loadR2Credentials } from '../scripts/production/infisical.mjs';
+import { checkReleaseIdentities, loadMacOSCredentials, loadR2Credentials } from '../scripts/production/infisical.mjs';
 import { verifyAsset, verifyDraft } from '../scripts/production/github.mjs';
 import { checkNpm } from '../scripts/production/registry.mjs';
 import { preflight } from '../scripts/production/preflight.mjs';
@@ -25,7 +25,9 @@ test('first release preflight reports missing protections and provisioning toget
     },
   });
   const report = issues.join('\n');
-  for (const field of ['CERTUM_EMAIL', 'CAMP_WINDOWS_CERT_SHA256', 'production-cdn', 'release.yml', 'CSC_LINK',
+  assert(!report.includes('CSC_LINK'));
+  for (const field of ['CERTUM_EMAIL', 'CAMP_WINDOWS_CERT_SHA256', 'production-cdn', 'production-macos', 'release.yml',
+    'INFISICAL_MACOS_IDENTITY_ID',
     'CAMP_FIRST_VERSION', 'CAMP_FIRST_PUBLISH_TOKEN', 'INFISICAL_IDENTITY_ID', 'CAMP_RELEASE_ENABLED']) {
     assert(report.includes(field), field);
   }
@@ -114,10 +116,11 @@ test('CDN dry-run lists only Camp objects, without signing credentials, a runner
   assert(plan.urls.includes(`${base}${version}/Rockfox-Camp-${version}-macos-arm64.app.tar.gz`));
 });
 
-function infisical() {
+function infisical(path = '/', identity = 'INFISICAL_IDENTITY_ID') {
   const account = 'a'.repeat(32);
   const env = { INFISICAL_PROJECT_ID: '11111111-1111-1111-1111-111111111111',
-    INFISICAL_IDENTITY_ID: '22222222-2222-2222-2222-222222222222', AWS_ACCESS_KEY_ID: 'ambient',
+    INFISICAL_IDENTITY_ID: '22222222-2222-2222-2222-222222222222',
+    INFISICAL_MACOS_IDENTITY_ID: '33333333-3333-3333-3333-333333333333', AWS_ACCESS_KEY_ID: 'ambient',
     AWS_SESSION_TOKEN: 'ambient', CLOUDFLARE_R2_API_TOKEN: 'ambient', CLOUDFLARE_R2_DEFAULT_ENDPOINT: 'https://other.invalid' };
   const values = { CLOUDFLARE_ACCOUNT_ID: account, CLOUDFLARE_R2_ACCESS_KEY_ID: 'test-id',
     CLOUDFLARE_R2_SECRET_ACCESS_KEY: 'test-secret', CLOUDFLARE_R2_REGION: 'auto',
@@ -134,19 +137,37 @@ function infisical() {
     assert.equal(options.redirect, 'error');
     if (options.method === 'POST') {
       assert.equal(url.pathname, '/api/v1/auth/oidc-auth/login');
-      assert.deepEqual(JSON.parse(options.body), { identityId: env.INFISICAL_IDENTITY_ID, jwt: 'fixture-jwt' });
+      assert.deepEqual(JSON.parse(options.body), { identityId: env[identity], jwt: 'fixture-jwt' });
       return Response.json({ accessToken: 'fixture-access' });
     }
     assert.equal(options.headers.Authorization, 'Bearer fixture-access');
     assert.deepEqual(Object.fromEntries(url.searchParams), { projectId: env.INFISICAL_PROJECT_ID,
-      environment: 'prod', secretPath: '/', type: 'shared', includeImports: 'false', expandSecretReferences: 'false' });
+      environment: 'prod', secretPath: path, type: 'shared', includeImports: 'false', expandSecretReferences: 'false' });
     const name = url.pathname.split('/').at(-1);
     calls.push(name);
     return Response.json({ secret: { secretKey: name, secretValue: values[name], type: 'shared',
-      environment: 'prod', workspace: env.INFISICAL_PROJECT_ID, secretPath: '/', secretValueHidden: false } });
+      environment: 'prod', workspace: env.INFISICAL_PROJECT_ID, secretPath: path, secretValueHidden: false } });
   }
   return { env, core, request, values, calls, masked };
 }
+
+test('macOS signing uses its own prod identity and folder without exposing R2 settings', async () => {
+  const { core, env, request, calls, values, masked } = infisical('/macos-signing', 'INFISICAL_MACOS_IDENTITY_ID');
+  const apple = { CSC_LINK: Buffer.alloc(6000, 1).toString('base64'), CSC_KEY_PASSWORD: 'fixture-password',
+    APPLE_TEAM_ID: 'TESTTEAM01', APPLE_ID: 'test@example.invalid', APPLE_APP_SPECIFIC_PASSWORD: 'fixture-app-password' };
+  Object.assign(values, apple);
+  checkReleaseIdentities(env);
+  assert.throws(() => checkReleaseIdentities({ ...env, INFISICAL_MACOS_IDENTITY_ID: env.INFISICAL_IDENTITY_ID }), /different/);
+  delete env.INFISICAL_IDENTITY_ID;
+  const result = await loadMacOSCredentials(core, env, request);
+  assert.deepEqual(calls.sort(), Object.keys(apple).sort());
+  assert.equal(result.APPLE_PASSWORD, apple.APPLE_APP_SPECIFIC_PASSWORD);
+  assert.equal(result.CSC_LINK, apple.CSC_LINK);
+  assert(!Object.keys(result).some(key => key.includes('CLOUDFLARE') || key.startsWith('AWS_')));
+  assert(Object.values(apple).every(value => masked.includes(value)));
+  values.CSC_LINK = 'https://untrusted.invalid/private.p12';
+  await assert.rejects(loadMacOSCredentials(core, env, request), /Invalid Apple signing configuration/);
+});
 
 test('only the five named prod settings reach the R2 adapter; other bucket prefixes are refused', async () => {
   const { core, env, request, calls, values, masked } = infisical();

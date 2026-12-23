@@ -24,23 +24,23 @@ npm.cmd run release:production -- v0.2.0
 
 ### 一次性配置
 
-在仓库 **Settings → Rules** 保护 `main`，对 `v*` 限制创建者并禁止修改和删除；开启 [不可变 Release](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases)。在 **Settings → Environments** 为 `production` 和 `production-cdn` 配置仅允许受保护的正式标签部署，不增加重复的人工批准步骤。现有组织审批策略仍须遵守。签名机不注册为公开仓库运行器。
+在仓库 **Settings → Rules** 保护 `main`，对 `v*` 限制创建者并禁止修改和删除；开启 [不可变 Release](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases)。在 **Settings → Environments** 为 `production`、`production-macos` 和 `production-cdn` 分别配置仅允许 `v*.*.*` 标签部署，作业再严格校验正式版本。不增加重复的人工批准步骤。现有组织审批策略仍须遵守。签名机不注册为公开仓库运行器。
 
 | 位置 | 所需配置 |
 |---|---|
 | Windows 签名机 | PowerShell 7、Git for Windows、已由仓库所有者登录的 `gh`（支持 `gh attestation verify`）、Windows SDK SignTool、仓库锁定的 Rust/Cargo、独立 Node 和 `npm ci` 安装的 Tauri CLI。仅本机配置 `CERTUM_EMAIL`。 |
 | Actions 仓库变量 | `CAMP_WINDOWS_CERT_SHA256` 为预期签名证书的 64 位十六进制 SHA-256 指纹；`TAURI_SIGNING_PUBLIC_KEY` 为 Tauri 公钥文件内容。CDN 桶、域名和目录由[发布代码](../scripts/production/identity.mjs)固定，不需要再填。 |
-| `production` 环境 Secrets | `CSC_LINK` 为 Base64 编码的 P12 内容，不是下载地址。`CSC_KEY_PASSWORD`、`APPLE_ID`、`APPLE_TEAM_ID`、`APPLE_APP_SPECIFIC_PASSWORD` 沿用同一授权身份。另配 Camp 的 `TAURI_SIGNING_PRIVATE_KEY` 及 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`，不共用其他产品的更新密钥。 |
+| `production` 环境 Secrets | Camp 的 `TAURI_SIGNING_PRIVATE_KEY` 及 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`，不共用其他产品的更新密钥。Apple 资料只从 Infisical 读取。 |
 | npm 官方 Registry | 已登记包使用 [Trusted Publisher](https://docs.npmjs.com/trusted-publishers/)：`Yanhu007/rockfox-camp`、`release.yml`、环境 `production`，允许直接 `npm publish`。不授权自动移动历史标签。 |
 | 仅首包未登记时 | 先确认所有权与 npm 发布策略。只为首次正式版设置仓库变量 `CAMP_FIRST_VERSION`（如 `0.2.0`）和环境 Secret `CAMP_FIRST_PUBLISH_TOKEN`（获授权的短期、最小权限发布凭据）。首包成功后立即撤销并删除两项，登记 OIDC。若账户策略不允许无人值守首发，须先由包所有者完成首次登记，不能用预发布包占位。 |
-| Infisical 与 R2 | 在 Actions 仓库变量中设置 `INFISICAL_PROJECT_ID` 和 `INFISICAL_IDENTITY_ID`，对应 `rockfox` 项目和 Camp 发布专用机器身份。`INFISICAL_REGION` 默认 `us`，欧洲区填 `eu`。只在 [CDN 作业](#infisical-与-r2)获取 R2 凭据。 |
+| Infisical | 仓库变量 `INFISICAL_PROJECT_ID` 对应 `rockfox` 项目。`INFISICAL_MACOS_IDENTITY_ID` 用于 Apple 签名，`INFISICAL_IDENTITY_ID` 用于 CDN，必须是两个不同的机器身份。`INFISICAL_REGION` 默认 `us`，欧洲区填 `eu`。 |
 
 完成[首发放行条件](#首发放行条件)并确认以上权限后，最后将仓库变量 `CAMP_RELEASE_ENABLED` 设为 `true`。未启用时不执行发布。此开关只控制新运行，不撤回已有发布。
 
 ### Infisical 与 R2
 
-1. 在 Infisical 的 **Access Control → Machine Identities** 创建发布专用身份，配置 [GitHub OIDC](https://infisical.com/docs/documentation/platform/identities/oidc-auth/github)。Issuer 和 Discovery URL 均为 `https://token.actions.githubusercontent.com`，Audience 为 `https://github.com/Yanhu007`。Subject 精确限定本仓库的 `environment:production-cdn`，按仓库实际使用的传统或带数字 ID 的不可变格式填写。限制 `workflow_ref` 为本仓库 `release.yml` 的 `refs/tags/v*`，不要信任所有工作流。该身份只启用 OIDC。
-2. 只授予该身份读取 `rockfox` 项目 `prod` 环境根路径下表中五个共享值的权限。`prepare` 只核对配置格式。GitHub 和 npm 一致后，`cdn` 作业才用短期身份[逐项读取](../scripts/production/infisical.mjs)，不导入其他目录、不展开引用、不读取 `CLOUDFLARE_R2_API_TOKEN`，也不要求在 Windows 本机登录 Infisical。
+1. 在 Infisical 的 **Access Control → Machine Identities** 创建两个独立身份，只启用 [GitHub OIDC](https://infisical.com/docs/documentation/platform/identities/oidc-auth/github)。Issuer 和 Discovery URL 均为 `https://token.actions.githubusercontent.com`，Audience 为 `https://github.com/Yanhu007`。本仓库使用[不可变 Subject](https://docs.github.com/en/actions/reference/security/oidc#immutable-subject-claims)，分别绑定 `environment:production-macos` 和 `environment:production-cdn`。两者都限制 `workflow_ref` 为 `Yanhu007/rockfox-camp/.github/workflows/release.yml@refs/tags/v*`，不信任普通分支、PR 或其他工作流。
+2. [读取器](../scripts/production/infisical.mjs)只从 `rockfox` 的 `prod` 环境逐项读取共享值，不展开引用、不导入其他目录。`prepare` 仅核对配置格式。macOS 身份只读 `/macos-signing` 下的 `CSC_LINK`（Base64 编码的 P12，不能是 URL）、`CSC_KEY_PASSWORD`、`APPLE_ID`、`APPLE_TEAM_ID` 和 `APPLE_APP_SPECIFIC_PASSWORD`。仅签名子进程接收完整五项，验收进程仅接收 Team ID。CDN 身份只读根目录下表中的五项，GitHub 和 npm 一致后才请求。不读取 `CLOUDFLARE_R2_API_TOKEN`，Windows 本机不需要登录 Infisical。
 3. R2 凭据至少要能读取和写入 `rockfoxai-cdn` 中的 Camp 对象，不授予账户管理权限。**共享桶的目录不是权限边界。** 脚本仅允许操作本次版本清单列出的对象和正式更新指针，不列桶、不删除其他产品文件。若要求存储端也强制限制前缀，需另外部署[按前缀授权的临时凭据](https://developers.cloudflare.com/r2/api/s3/temporary-credentials/#paths)等控制。
 
 | Infisical 名称 | 用途 |

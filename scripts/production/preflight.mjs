@@ -1,5 +1,5 @@
 import { owner, repository, version } from './identity.mjs';
-import { infisicalSettings } from './infisical.mjs';
+import { checkReleaseIdentities } from './infisical.mjs';
 import { npmObservation, registryPackage } from './registry.mjs';
 
 export async function preflight({ api, gh, git, revision, remote, email, registry = registryPackage }) {
@@ -22,7 +22,7 @@ export async function preflight({ api, gh, git, revision, remote, email, registr
   }
 
   const environments = api('environments').environments;
-  for (const name of ['production', 'production-cdn']) {
+  for (const name of ['production', 'production-macos', 'production-cdn']) {
     const found = environments.find(item => item.name === name);
     if (!found) issues.push(`缺少发布环境 ${name}`);
     else if (!found.deployment_branch_policy?.custom_branch_policies) issues.push(`${name} 未限制为指定标签部署`);
@@ -35,15 +35,15 @@ export async function preflight({ api, gh, git, revision, remote, email, registr
   if (!/^[a-fA-F0-9]{64}$/.test(cert)) issues.push('缺少或无效的 CAMP_WINDOWS_CERT_SHA256');
   if (!variable('TAURI_SIGNING_PUBLIC_KEY')) issues.push('缺少 TAURI_SIGNING_PUBLIC_KEY');
   try {
-    infisicalSettings({ INFISICAL_PROJECT_ID: variable('INFISICAL_PROJECT_ID'),
+    checkReleaseIdentities({ INFISICAL_PROJECT_ID: variable('INFISICAL_PROJECT_ID'),
+      INFISICAL_MACOS_IDENTITY_ID: variable('INFISICAL_MACOS_IDENTITY_ID'),
       INFISICAL_IDENTITY_ID: variable('INFISICAL_IDENTITY_ID'), INFISICAL_REGION: variable('INFISICAL_REGION') || 'us' });
   } catch (error) {
-    issues.push(`请核对 INFISICAL_PROJECT_ID、INFISICAL_IDENTITY_ID 和可选的 INFISICAL_REGION：${error.message}`);
+    issues.push(`Infisical：${error.message}`);
   }
   const secrets = names('secret');
   if (environments.some(item => item.name === 'production')) secrets.push(...names('secret', '--env', 'production'));
-  const wanted = ['CSC_LINK', 'CSC_KEY_PASSWORD', 'APPLE_ID', 'APPLE_TEAM_ID', 'APPLE_APP_SPECIFIC_PASSWORD',
-    'TAURI_SIGNING_PRIVATE_KEY', 'TAURI_SIGNING_PRIVATE_KEY_PASSWORD'];
+  const wanted = ['TAURI_SIGNING_PRIVATE_KEY', 'TAURI_SIGNING_PRIVATE_KEY_PASSWORD'];
   const pkg = await registry();
   if (!pkg) {
     if (variable('CAMP_FIRST_VERSION') !== version) issues.push(`npm 首发需设置 CAMP_FIRST_VERSION=${version}`);
