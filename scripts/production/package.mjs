@@ -3,10 +3,11 @@ import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { sha256 } from '../../packages/bootstrap/payload.mjs';
 import { releaseManifest } from '../release.mjs';
 import { cdnOrigin, installer, releaseRun, required, tag, updateFile, version, versionKey, windows } from './identity.mjs';
+import { loadTauriCredentials } from './infisical.mjs';
 
 export const primary = join('dist', 'primary');
 export const attachments = join('dist', 'attachments');
@@ -67,7 +68,7 @@ export async function verifySignature(file, signature, expectedName, expectedVer
 async function sign(file, credentials) {
   const tool = fileURLToPath(import.meta.resolve('@tauri-apps/cli/tauri.js'));
   execFileSync(process.execPath, [tool, 'signer', 'sign', '--app-version', version, resolve(file)], {
-    env: { ...process.env, ...credentials }, timeout: 120_000, stdio: ['ignore', 'ignore', 'inherit'],
+    env: { PATH: process.env.PATH, HOME: process.env.HOME, ...credentials }, timeout: 120_000, stdio: ['ignore', 'ignore', 'inherit'],
   });
   const signature = (await readFile(`${file}.sig`, 'utf8')).trim();
   await verifySignature(file, signature, basename(file), version);
@@ -91,12 +92,8 @@ async function inventory(manifest) {
   return reports;
 }
 
-async function assemble() {
+export async function assemble(core) {
   const { revision, runId } = releaseRun();
-  const credentials = { TAURI_SIGNING_PRIVATE_KEY: required('TAURI_SIGNING_PRIVATE_KEY'),
-    TAURI_SIGNING_PRIVATE_KEY_PASSWORD: required('TAURI_SIGNING_PRIVATE_KEY_PASSWORD') };
-  delete process.env.TAURI_SIGNING_PRIVATE_KEY;
-  delete process.env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD;
   const expected = new Set(['inventories', 'updates']);
   for (const file of [cli, ...installers]) {
     expected.add(basename(file));
@@ -117,6 +114,7 @@ async function assemble() {
   await writeFile(manifestFile, JSON.stringify(manifest, null, 2) + '\n');
   await writeFile(dependencyFile, JSON.stringify(await inventory(manifest), null, 2) + '\n');
   const updater = { version, notes: `Rockfox Camp ${tag}`, pub_date: new Date().toISOString(), platforms: {} };
+  const credentials = await loadTauriCredentials(core);
   for (const [index, target] of Object.keys(platforms).entries()) {
     const path = updatePaths[index];
     const { name, size, sha256: digest } = await describe(path);
@@ -152,5 +150,3 @@ export async function readPointer(bytes) {
   } finally { await rm(work, { recursive: true, force: true }); }
   return meta;
 }
-
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await assemble();

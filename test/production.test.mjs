@@ -1,14 +1,30 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { join } from 'node:path';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { publishCDN, r2, verifyDownload } from '../scripts/production/cdn.mjs';
 import { latestKey, marker, tag, version } from '../scripts/production/identity.mjs';
-import { checkReleaseIdentities, loadMacOSCredentials, loadR2Credentials } from '../scripts/production/infisical.mjs';
+import { checkReleaseIdentities, loadMacOSCredentials, loadR2Credentials, loadTauriCredentials,
+  workstationEmail } from '../scripts/production/infisical.mjs';
 import { verifyAsset, verifyDraft } from '../scripts/production/github.mjs';
 import { checkNpm } from '../scripts/production/registry.mjs';
 import { preflight } from '../scripts/production/preflight.mjs';
+
+test('Windows bootstrap installs missing tools, authenticates and recovers without touching a dirty checkout',
+  { skip: process.platform !== 'win32' }, async t => {
+    const home = await mkdtemp(join(tmpdir(), 'camp-release-station-'));
+    t.after(() => rm(home, { recursive: true, force: true }));
+    const { SystemRoot, ComSpec } = process.env;
+    const powershell = join(SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    execFileSync(powershell, ['-NoProfile', '-NonInteractive', '-File', resolve('test', 'restore-windows.ps1'), home], {
+      env: { SystemRoot, ComSpec, OS: 'Windows_NT', HOME: home, USERPROFILE: home, APPDATA: home, LOCALAPPDATA: home,
+        TEMP: home, TMP: home, 'ProgramFiles(x86)': home, PATH: join(SystemRoot, 'System32') },
+      timeout: 30_000,
+    });
+  });
 
 test('first release preflight reports missing protections and provisioning together without reading secret values', async () => {
   const revision = 'a'.repeat(40);
@@ -25,12 +41,44 @@ test('first release preflight reports missing protections and provisioning toget
     },
   });
   const report = issues.join('\n');
-  assert(!report.includes('CSC_LINK'));
+  assert(!report.includes('CSC_LINK') && !report.includes('TAURI_SIGNING_PRIVATE_KEY'));
   for (const field of ['CERTUM_EMAIL', 'CAMP_WINDOWS_CERT_SHA256', 'production-cdn', 'production-macos', 'release.yml',
     'INFISICAL_MACOS_PROJECT_ID', 'INFISICAL_MACOS_IDENTITY_ID', 'INFISICAL_CDN_PROJECT_ID', 'INFISICAL_CDN_IDENTITY_ID',
+    'production-tauri', 'INFISICAL_TAURI_PROJECT_ID', 'INFISICAL_TAURI_IDENTITY_ID', 'INFISICAL_WINDOWS_PROJECT_ID',
     'CAMP_FIRST_VERSION', 'CAMP_FIRST_PUBLISH_TOKEN', 'CAMP_RELEASE_ENABLED']) {
     assert(report.includes(field), field);
   }
+});
+
+test('a recovered workstation is not publication approval; a branch rule cannot substitute for a tag', async () => {
+  const revision = '1'.repeat(40);
+  const env = { ...infisical().env, CAMP_WINDOWS_CERT_SHA256: 'b'.repeat(64), CAMP_FIRST_VERSION: version };
+  const policy = { type: 'tag', name: 'v*.*.*' };
+  const resources = { 'branches/main': { commit: { sha: revision }, protected: true },
+    rulesets: [{ target: 'tag', enforcement: 'active' }], 'immutable-releases': { enabled: true },
+    'actions/workflows': { workflows: [{ path: '.github/workflows/release.yml', state: 'active' }] },
+    environments: { environments: ['production', 'production-macos', 'production-cdn', 'production-tauri']
+      .map(name => ({ name, deployment_branch_policy: { custom_branch_policies: true } })) } };
+  const options = {
+    revision, registry: async () => null,
+    api: path => resources[path] ?? { total_count: 1, branch_policies: [policy] },
+    git: command => command === 'remote' ? 'https://github.com/Yanhu007/rockfox-camp.git' : '',
+    gh(command, action, key, ...args) {
+      if (command === 'api') return 'Yanhu007';
+      if (command === 'secret') {
+        assert.deepEqual(args.slice(-2), ['--env', 'production']);
+        return '[]';
+      }
+      assert.equal(command, 'variable');
+      return action === 'list' ? JSON.stringify(Object.keys(env).map(name => ({ name }))) : env[key];
+    },
+  };
+  const restored = await preflight({ ...options, restoring: true });
+  assert.deepEqual(restored.issues, []);
+  assert.match(restored.publishIssues.join(' '), /CAMP_FIRST_PUBLISH_TOKEN.*CAMP_RELEASE_ENABLED/);
+  assert.match((await preflight(options)).issues.join(' '), /CERTUM_EMAIL.*CAMP_FIRST_PUBLISH_TOKEN/);
+  policy.type = 'branch';
+  assert.match((await preflight({ ...options, restoring: true })).issues.join(' '), /production-tauri/);
 });
 
 test('the signing draft must belong to this exact run; an existing asset cannot be silently replaced', () => {
@@ -121,11 +169,16 @@ function infisical(target = 'cdn') {
   const env = { INFISICAL_CDN_PROJECT_ID: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
     INFISICAL_CDN_IDENTITY_ID: '22222222-2222-2222-2222-222222222222',
     INFISICAL_MACOS_PROJECT_ID: 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb',
+    INFISICAL_WINDOWS_PROJECT_ID: 'cccccccc-cccc-cccc-cccc-cccccccccccc',
+    INFISICAL_TAURI_PROJECT_ID: 'dddddddd-dddd-dddd-dddd-dddddddddddd',
+    INFISICAL_TAURI_IDENTITY_ID: '44444444-4444-4444-4444-444444444444', TAURI_SIGNING_PUBLIC_KEY: 'fixture-public',
     INFISICAL_MACOS_IDENTITY_ID: '33333333-3333-3333-3333-333333333333', AWS_ACCESS_KEY_ID: 'ambient',
     AWS_SESSION_TOKEN: 'ambient', CLOUDFLARE_R2_API_TOKEN: 'ambient', CLOUDFLARE_R2_DEFAULT_ENDPOINT: 'https://other.invalid' };
-  const [projectId, identityId, path] = target === 'macos'
-    ? [env.INFISICAL_MACOS_PROJECT_ID, env.INFISICAL_MACOS_IDENTITY_ID, '/macos-signing']
-    : [env.INFISICAL_CDN_PROJECT_ID, env.INFISICAL_CDN_IDENTITY_ID, '/'];
+  const [projectId, identityId, path] = {
+    macos: [env.INFISICAL_MACOS_PROJECT_ID, env.INFISICAL_MACOS_IDENTITY_ID, '/macos-signing'],
+    cdn: [env.INFISICAL_CDN_PROJECT_ID, env.INFISICAL_CDN_IDENTITY_ID, '/'],
+    tauri: [env.INFISICAL_TAURI_PROJECT_ID, env.INFISICAL_TAURI_IDENTITY_ID, '/tauri-signing'],
+  }[target];
   const values = { CLOUDFLARE_ACCOUNT_ID: account, CLOUDFLARE_R2_ACCESS_KEY_ID: 'test-id',
     CLOUDFLARE_R2_SECRET_ACCESS_KEY: 'test-secret', CLOUDFLARE_R2_REGION: 'auto',
     CLOUDFLARE_R2_DEFAULT_ENDPOINT: `https://${account}.r2.cloudflarestorage.com/` };
@@ -159,6 +212,8 @@ test('release requires distinct projects and identities and cannot fall back to 
   const { core, env, request, masked } = infisical();
   checkReleaseIdentities(env);
   assert.throws(() => checkReleaseIdentities({ ...env, INFISICAL_MACOS_IDENTITY_ID: env.INFISICAL_CDN_IDENTITY_ID }), /different Infisical identities/);
+  assert.throws(() => checkReleaseIdentities({ ...env, INFISICAL_TAURI_IDENTITY_ID: env.INFISICAL_MACOS_IDENTITY_ID }), /different Infisical identities/);
+  assert.throws(() => checkReleaseIdentities({ ...env, INFISICAL_WINDOWS_PROJECT_ID: env.INFISICAL_TAURI_PROJECT_ID }), /different Infisical projects/);
   const shared = { ...env, INFISICAL_MACOS_PROJECT_ID: env.INFISICAL_CDN_PROJECT_ID.toUpperCase() };
   assert.throws(() => checkReleaseIdentities(shared), /different Infisical projects/);
   await assert.rejects(loadMacOSCredentials(core, shared, request), /different Infisical projects/);
@@ -166,6 +221,45 @@ test('release requires distinct projects and identities and cannot fall back to 
   delete env.INFISICAL_CDN_PROJECT_ID;
   await assert.rejects(loadR2Credentials(core, env, request), /INFISICAL_CDN_PROJECT_ID/);
   assert.deepEqual(masked, []);
+});
+
+test('recovery reads only the two Windows fields and updater public key and refuses mismatches', () => {
+  const { env: settings } = infisical();
+  const options = { settings, cert: 'a'.repeat(64), publicKey: settings.TAURI_SIGNING_PUBLIC_KEY };
+  const login = domain => assert.equal(domain, 'https://app.infisical.com/api');
+  const values = { CERTUM_EMAIL: 'test@example.invalid', CERTUM_CERT_SHA256: options.cert.toUpperCase(),
+    TAURI_SIGNING_PUBLIC_KEY: options.publicKey };
+  const requests = [];
+  const run = args => {
+    const i = args.indexOf('--projectId');
+    const keys = args.slice(3, i);
+    requests.push([args.slice(0, 3).join(' '), args[i + 1], args[args.indexOf('--path') + 1], keys]);
+    assert.equal(args[args.indexOf('--env') + 1], 'prod');
+    for (const flag of ['--include-imports=false', '--secret-overriding=false', '--expand=false']) assert(args.includes(flag));
+    return JSON.stringify(keys.toReversed().map(secretKey => ({ secretKey, secretValue: values[secretKey] })));
+  };
+  assert.equal(workstationEmail(options, login, run), values.CERTUM_EMAIL);
+  assert.deepEqual(requests, [
+    ['secrets-manager secrets get', settings.INFISICAL_WINDOWS_PROJECT_ID, '/', ['CERTUM_EMAIL', 'CERTUM_CERT_SHA256']],
+    ['secrets-manager secrets get', settings.INFISICAL_TAURI_PROJECT_ID, '/tauri-signing', ['TAURI_SIGNING_PUBLIC_KEY']],
+  ]);
+  assert.throws(() => workstationEmail({ ...options, cert: 'b'.repeat(64) }, login, run), /fingerprint mismatch/);
+  assert.throws(() => workstationEmail({ ...options, publicKey: 'wrong' }, login, run), /public key mismatch/);
+  assert.throws(() => workstationEmail(options, login, () => { throw new Error(values.CERTUM_EMAIL); }),
+    error => error.message.includes('Infisical') && !error.message.includes(values.CERTUM_EMAIL));
+});
+
+test('only the update signer requests the three Camp fields and it pins the public key', async () => {
+  const { core, env, request, calls, values, masked } = infisical('tauri');
+  const signer = { INFISICAL_TAURI_PROJECT_ID: env.INFISICAL_TAURI_PROJECT_ID,
+    INFISICAL_TAURI_IDENTITY_ID: env.INFISICAL_TAURI_IDENTITY_ID, TAURI_SIGNING_PUBLIC_KEY: env.TAURI_SIGNING_PUBLIC_KEY };
+  const credentials = { TAURI_SIGNING_PRIVATE_KEY: 'fixture-private', TAURI_SIGNING_PRIVATE_KEY_PASSWORD: 'fixture-pass' };
+  Object.assign(values, credentials, { TAURI_SIGNING_PUBLIC_KEY: signer.TAURI_SIGNING_PUBLIC_KEY });
+  assert.deepEqual(await loadTauriCredentials(core, signer, request), credentials);
+  assert.deepEqual(calls.sort(), [...Object.keys(credentials), 'TAURI_SIGNING_PUBLIC_KEY'].sort());
+  assert(Object.values(credentials).every(value => masked.includes(value)));
+  values.TAURI_SIGNING_PUBLIC_KEY = 'different-public-key';
+  await assert.rejects(loadTauriCredentials(core, signer, request), /public key mismatch/);
 });
 
 test('macOS signing uses its own prod project, identity and folder without exposing R2 settings', async () => {

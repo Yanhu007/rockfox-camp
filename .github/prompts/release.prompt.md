@@ -1,6 +1,6 @@
 ---
 description: "准备并发布 Rockfox Camp 正式版，跟踪 GitHub、npm 和 CDN 交付结果"
-argument-hint: "check | current | patch | minor | major | vX.Y.Z"
+argument-hint: "restore | check | current | patch | minor | major | vX.Y.Z"
 ---
 
 # 发布 Rockfox Camp
@@ -10,6 +10,8 @@ argument-hint: "check | current | patch | minor | major | vX.Y.Z"
 和 [M4 清单](../../docs/product-checklist.md)。以实际执行结果为准，遇到阻塞明确停在哪一步、缺什么、怎样继续。
 
 ## 1. 核对工作区和版本
+
+`restore` 只用于[重建 Windows 发布环境](../../docs/release-and-updates.md#新电脑恢复发布环境)。在干净的专用 `main` 检出运行 `npm.cmd run release:restore`；全新电脑使用手册中的独立入口。在可交互终端让维护者完成系统授权和登录。区分环境已恢复、发布仍被阻止（退出码 2）和恢复失败；报告后停止，不执行下面的发版步骤，不生成或轮换密钥。
 
 所有 Git 和 GitHub 命令都用 `env -u GH_TOKEN -u GITHUB_TOKEN` 前缀。仅使用本机 `gh`，不要读取、打印或复制凭据。
 Windows 若找不到 `env`，先在当前 PowerShell 会话执行 `$env:Path += ";$env:ProgramFiles\Git\usr\bin"`。

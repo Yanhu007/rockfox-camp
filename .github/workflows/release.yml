@@ -45,8 +45,11 @@ jobs:
           INFISICAL_CDN_IDENTITY_ID: ${{ vars.INFISICAL_CDN_IDENTITY_ID }}
           INFISICAL_MACOS_PROJECT_ID: ${{ vars.INFISICAL_MACOS_PROJECT_ID }}
           INFISICAL_MACOS_IDENTITY_ID: ${{ vars.INFISICAL_MACOS_IDENTITY_ID }}
+          INFISICAL_TAURI_PROJECT_ID: ${{ vars.INFISICAL_TAURI_PROJECT_ID }}
+          INFISICAL_TAURI_IDENTITY_ID: ${{ vars.INFISICAL_TAURI_IDENTITY_ID }}
+          INFISICAL_WINDOWS_PROJECT_ID: ${{ vars.INFISICAL_WINDOWS_PROJECT_ID }}
           INFISICAL_REGION: ${{ vars.INFISICAL_REGION || 'us' }}
-          CAMP_CREDENTIALS_READY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD != '' && vars.TAURI_SIGNING_PUBLIC_KEY != '' }}
+          TAURI_SIGNING_PUBLIC_KEY: ${{ vars.TAURI_SIGNING_PUBLIC_KEY }}
           CAMP_FIRST_READY: ${{ secrets.CAMP_FIRST_PUBLISH_TOKEN != '' }}
         run: |
           test "$(env -u GH_TOKEN -u GITHUB_TOKEN git rev-parse HEAD)" = "$GITHUB_SHA"
@@ -239,7 +242,7 @@ jobs:
   assemble:
     needs: verify-windows
     runs-on: ubuntu-latest
-    environment: production
+    environment: production-tauri
     timeout-minutes: 20
     permissions:
       contents: read
@@ -257,11 +260,16 @@ jobs:
         run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends minisign
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Assemble five receipts and sign and verify all updates
-        run: node scripts/production/package.mjs
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
         env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          INFISICAL_TAURI_PROJECT_ID: ${{ vars.INFISICAL_TAURI_PROJECT_ID }}
+          INFISICAL_TAURI_IDENTITY_ID: ${{ vars.INFISICAL_TAURI_IDENTITY_ID }}
+          INFISICAL_REGION: ${{ vars.INFISICAL_REGION || 'us' }}
           TAURI_SIGNING_PUBLIC_KEY: ${{ vars.TAURI_SIGNING_PUBLIC_KEY }}
+        with:
+          script: |
+            const { assemble } = await import(`${process.env.GITHUB_WORKSPACE}/scripts/production/package.mjs`);
+            await assemble(core);
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         id: proof
         with:

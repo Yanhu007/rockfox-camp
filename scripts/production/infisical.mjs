@@ -10,28 +10,33 @@ const macos = {
   project: 'INFISICAL_MACOS_PROJECT_ID', identity: 'INFISICAL_MACOS_IDENTITY_ID', secretPath: '/macos-signing',
   keys: ['CSC_LINK', 'CSC_KEY_PASSWORD', 'APPLE_ID', 'APPLE_TEAM_ID', 'APPLE_APP_SPECIFIC_PASSWORD'],
 };
+const tauri = {
+  project: 'INFISICAL_TAURI_PROJECT_ID', identity: 'INFISICAL_TAURI_IDENTITY_ID', secretPath: '/tauri-signing',
+  keys: ['TAURI_SIGNING_PUBLIC_KEY', 'TAURI_SIGNING_PRIVATE_KEY', 'TAURI_SIGNING_PRIVATE_KEY_PASSWORD'],
+};
+const projects = [cdn.project, macos.project, tauri.project, 'INFISICAL_WINDOWS_PROJECT_ID'];
+const identities = [cdn.identity, macos.identity, tauri.identity];
+export const releaseIds = [...projects, ...identities];
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 
-function apiBase(env, ...sources) {
+function apiBase(env, requiredIds) {
   const { INFISICAL_REGION: region = 'us' } = env;
-  const invalid = sources.flatMap(({ project, identity }) => [project, identity]).filter(name => !uuid.test(env[name]));
+  const invalid = requiredIds.filter(name => !uuid.test(env[name]));
   if (invalid.length) throw new Error(`Missing or invalid: ${invalid.join(', ')}`);
   if (!['us', 'eu'].includes(region)) throw new Error('INFISICAL_REGION must be us or eu');
-  if (env[cdn.project]?.toLowerCase() === env[macos.project]?.toLowerCase()) {
-    throw new Error('Apple signing and CDN publishing require different Infisical projects');
-  }
-  if (env[cdn.identity]?.toLowerCase() === env[macos.identity]?.toLowerCase()) {
-    throw new Error('Apple signing and CDN publishing require different Infisical identities');
+  for (const [kind, names] of Object.entries({ projects, identities })) {
+    const ids = names.map(name => env[name]?.toLowerCase()).filter(Boolean);
+    if (new Set(ids).size !== ids.length) throw new Error(`Release roles require different Infisical ${kind}`);
   }
   return `https://${region}.infisical.com/api`;
 }
 
 export function checkReleaseIdentities(env = process.env) {
-  apiBase(env, cdn, macos);
+  apiBase(env, releaseIds);
 }
 
 async function readSecrets(core, env, request, source) {
-  const base = apiBase(env, source);
+  const base = apiBase(env, [source.project, source.identity]);
   const { identity, secretPath, keys } = source;
   const projectId = env[source.project];
   const signal = AbortSignal.timeout(30_000);
@@ -80,6 +85,43 @@ async function readSecrets(core, env, request, source) {
     if (name !== 'CLOUDFLARE_R2_REGION') core.setSecret(secret.secretValue);
     return secret.secretValue;
   }));
+}
+
+export async function loadTauriCredentials(core, env = process.env, request = fetch) {
+  const [publicKey, privateKey, password] = await readSecrets(core, env, request, tauri);
+  if (publicKey !== env.TAURI_SIGNING_PUBLIC_KEY) throw new Error('Camp updater public key mismatch');
+  return { TAURI_SIGNING_PRIVATE_KEY: privateKey, TAURI_SIGNING_PRIVATE_KEY_PASSWORD: password };
+}
+
+// The signing workstation uses a human login, never a CI identity or a folder export.
+export function workstationEmail({ settings, cert, publicKey }, login, run) {
+  checkReleaseIdentities(settings);
+  const domain = settings.INFISICAL_REGION === 'eu' ? 'https://eu.infisical.com/api' : 'https://app.infisical.com/api';
+  login(domain);
+  function read(project, path, ...keys) {
+    let rows;
+    try {
+      rows = JSON.parse(run(['secrets-manager', 'secrets', 'get', ...keys, '--projectId', project, '--env', 'prod',
+        '--path', path, '--domain', domain, '--output', 'json', '--include-imports=false', '--expand=false',
+        '--secret-overriding=false', '--silent']));
+    } catch {
+      throw new Error(`Infisical: cannot read ${keys.join(', ')}. Check your Rockfox login and project access.`);
+    }
+    if (!Array.isArray(rows) || rows.length !== keys.length) throw new Error('Unexpected Infisical result count');
+    return keys.map(key => {
+      const value = rows.find(row => row?.secretKey === key)?.secretValue;
+      if (typeof value !== 'string' || !value.trim() || value.includes('\0')) throw new Error(`Invalid ${key}`);
+      return value;
+    });
+  }
+  const [email, fingerprint] = read(settings.INFISICAL_WINDOWS_PROJECT_ID, '/', 'CERTUM_EMAIL', 'CERTUM_CERT_SHA256');
+  if (!/^[^@\s<>]+@[^@\s<>]+\.[^@\s<>]+$/.test(email)) throw new Error('Invalid CERTUM_EMAIL in Infisical');
+  if (!/^[\da-f]{64}$/i.test(fingerprint) || fingerprint.toLowerCase() !== cert.toLowerCase()) {
+    throw new Error('Certum certificate fingerprint mismatch');
+  }
+  const [key] = read(settings[tauri.project], tauri.secretPath, 'TAURI_SIGNING_PUBLIC_KEY');
+  if (key !== publicKey) throw new Error('Camp updater public key mismatch');
+  return email;
 }
 
 export async function loadMacOSCredentials(core, env = process.env, request = fetch) {

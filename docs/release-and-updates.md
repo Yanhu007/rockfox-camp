@@ -22,18 +22,50 @@ npm.cmd run release:production -- v0.2.0
 2. 两个 Windows 构建和 macOS 签名实装通过后，助手核验来源证明。在本机的 `SimplySign code` 隐藏输入提示中输入一次当前验证码。不要将验证码放到工作流参数、Secrets、工单或聊天里。
 3. 助手自动封装并回传两个 Windows 安装器，随后由 Actions 接管。终端显示 `published` 且 `cdn` 作业成功才是整次发布完成。只看到 GitHub Release 不代表 npm 和自动更新已发布。
 
+### 新电脑恢复发布环境
+
+**换机不等于重新签发密钥。** 在一台能使用 [WinGet](https://learn.microsoft.com/windows/package-manager/winget/) 的 Windows 电脑上，打开新的 Windows PowerShell 窗口，整段粘贴执行。无需预装 Git、Node 或复制旧电脑文件。只在系统要求时确认安装，按提示用仓库所有者账号登录 GitHub 和有相应读取权限的 Rockfox Infisical 账号。恢复不需要 SimplySign 验证码。
+
+```powershell
+& {
+    $ErrorActionPreference = 'Stop'
+    $path = Join-Path $env:TEMP ("camp-restore-" + [guid]::NewGuid() + ".ps1")
+    try {
+        Invoke-WebRequest -UseBasicParsing -Uri 'https://raw.githubusercontent.com/Yanhu007/rockfox-camp/main/scripts/production/restore-windows.ps1' -OutFile $path
+        if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne 'fb15a707ecd17443b491f6df212c6f1b360df7a93de17f068a6c25b911a14388') {
+            throw 'Unexpected recovery script. Check the current release handbook on main.'
+        }
+        & $path
+    } finally {
+        if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path }
+    }
+}
+```
+
+[入口脚本](../scripts/production/restore-windows.ps1)补齐下表工具，克隆到 `$HOME\rockfox-camp-release`。重跑只接受同一 HTTPS 仓库、干净的 `main` 和快进更新。已有专用检出和 npm 时，也可在该目录执行 `npm.cmd run release:restore`。两种入口都重新按锁文件安装依赖，不要在有本地改动的开发目录运行。下载校验失败时重新查看 `main` 的本页；系统策略阻止脚本或安装时按组织政策处理，不关闭安全检查。维护脚本时同步更新上方 Git 原始文件的 SHA-256。
+
+恢复只按名读取 Windows 登录邮箱、签名证书指纹、Camp 更新公钥。两项公开信息必须与 GitHub 一致，才将 `CERTUM_EMAIL` 写入 Windows 当前用户环境。已有不同邮箱时停止，不自动覆盖。私钥、密码、Apple 和 R2 凭据不下载到新电脑，不需要离线副本。前提是云端项目、授权及手机签名能力仍可用；云端密钥被删除后，脚本不能重建原密钥。
+
+| 结果 | 含义与处理 |
+|---|---|
+| `Windows 发布环境已恢复`，退出码 `0` | 本机与发布配置预检通过；真实签名、实装和交付仍须独立验收。 |
+| 已恢复，退出码 `2` | 本机可用，正式发布仍被列出的条件阻止，例如缺少 npm 首发授权或发布尚未启用。不要重新生成密钥。 |
+| 恢复失败 | 根据提示核对账号、安装权限、检出目录、云端映射和指纹后重跑。不会替换旧密钥或修改发布渠道。 |
+
+恢复和正式发布是两条不同命令。恢复不写 GitHub 或 Infisical、不改变发布开关、不创建标签。之后用 `npm.cmd run release:check` 复查，只有明确要发版时才执行正式发布命令。
+
 ### 一次性配置
 
-在仓库 **Settings → Rules** 保护 `main`，对 `v*` 限制创建者并禁止修改和删除；开启 [不可变 Release](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases)。在 **Settings → Environments** 为 `production`、`production-macos` 和 `production-cdn` 分别配置仅允许 `v*.*.*` 标签部署，作业再严格校验正式版本。不增加重复的人工批准步骤。现有组织审批策略仍须遵守。签名机不注册为公开仓库运行器。
+在仓库 **Settings → Rules** 保护 `main`，对 `v*` 限制创建者并禁止修改和删除；开启 [不可变 Release](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases)。在 **Settings → Environments** 为 `production`、`production-macos`、`production-tauri` 和 `production-cdn` 分别配置仅允许 `v*.*.*` 标签部署，作业再严格校验正式版本。不增加重复的人工批准步骤。现有组织审批策略仍须遵守。签名机不注册为公开仓库运行器。
 
 | 位置 | 所需配置 |
 |---|---|
-| Windows 签名机 | PowerShell 7、Git for Windows、已由仓库所有者登录的 `gh`（支持 `gh attestation verify`）、Windows SDK SignTool、仓库锁定的 Rust/Cargo、独立 Node 和 `npm ci` 安装的 Tauri CLI。仅本机配置 `CERTUM_EMAIL`。 |
+| Windows 签名机 | PowerShell 7、Git for Windows、支持 `gh attestation verify` 的 GitHub CLI、Windows SDK SignTool、Rustup 和仓库锁定的 Rust/Cargo、独立 Node（新装 24 LTS）及 Tauri CLI。换机另需 Infisical CLI。Windows 签名仍使用 Certum 云端证书和手机授权。 |
 | Actions 仓库变量 | `CAMP_WINDOWS_CERT_SHA256` 为预期签名证书的 64 位十六进制 SHA-256 指纹；`TAURI_SIGNING_PUBLIC_KEY` 为 Tauri 公钥文件内容。CDN 桶、域名和目录由[发布代码](../scripts/production/identity.mjs)固定，不需要再填。 |
-| `production` 环境 Secrets | Camp 的 `TAURI_SIGNING_PRIVATE_KEY` 及 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`，不共用其他产品的更新密钥。Apple 资料只从 Infisical 读取。 |
+| Camp 更新签名 | 首次授权时用 Tauri 生成带随机密码的密钥对，核对签名后只将公钥、加密私钥、密码写入 Camp 专属 Infisical 项目。GitHub 只登记公钥和 ID，不保存私钥或密码。已有密钥时禁止自动覆盖。 |
 | npm 官方 Registry | 已登记包使用 [Trusted Publisher](https://docs.npmjs.com/trusted-publishers/)：`Yanhu007/rockfox-camp`、`release.yml`、环境 `production`，允许直接 `npm publish`。不授权自动移动历史标签。 |
 | 仅首包未登记时 | 先确认所有权与 npm 发布策略。只为首次正式版设置仓库变量 `CAMP_FIRST_VERSION`（如 `0.2.0`）和环境 Secret `CAMP_FIRST_PUBLISH_TOKEN`（获授权的短期、最小权限发布凭据）。首包成功后立即撤销并删除两项，登记 OIDC。若账户策略不允许无人值守首发，须先由包所有者完成首次登记，不能用预发布包占位。 |
-| Infisical | 分别填写[两个 Rockfox 共享项目和两个 Camp 机器身份](#infisical-与-r2)的 ID，都是仓库变量。`INFISICAL_REGION` 默认 `us`，欧洲区填 `eu`。 |
+| Infisical | 分别填写[四个项目和三个 Camp 机器身份](#infisical-与-r2)的 ID，都是仓库变量。`INFISICAL_REGION` 默认 `us`，欧洲区填 `eu`。 |
 
 完成[首发放行条件](#首发放行条件)并确认以上权限后，最后将仓库变量 `CAMP_RELEASE_ENABLED` 设为 `true`。未启用时不执行发布。此开关只控制新运行，不撤回已有发布。
 
@@ -45,9 +77,13 @@ npm.cmd run release:production -- v0.2.0
 |---|---|---|---|
 | `rockfox-production-macos` · `/macos-signing` | `INFISICAL_MACOS_PROJECT_ID` | `camp-production-macos` · `INFISICAL_MACOS_IDENTITY_ID` | `production-macos` |
 | `rockfox-production-cdn` · `/` | `INFISICAL_CDN_PROJECT_ID` | `camp-production-cdn` · `INFISICAL_CDN_IDENTITY_ID` | `production-cdn` |
+| `rockfox-production-windows` · `/` | `INFISICAL_WINDOWS_PROJECT_ID` | 仅换机时由维护者登录，不授予 CI 访问权限 | 无 |
+| `rockfox-camp` · `/tauri-signing` | `INFISICAL_TAURI_PROJECT_ID` | `camp-production-tauri` · `INFISICAL_TAURI_IDENTITY_ID` | `production-tauri` |
 
-1. 在 Infisical **Access Control → Machine Identities** 为每个身份设置组织角色 `No Access`，只在对应项目授予 `Viewer`。[Viewer 可读整个项目](https://infisical.com/docs/documentation/platform/access-controls/role-based-access-controls)，不是按路径授权。每个项目只存本用途的五项共享值，其他环境留空，不添加管理令牌或其他产品的私有资料。原 `rockfox` 项目不授予读取权限，也不是回退源。原项目与新项目不自动同步；轮换时须更新实际使用的项目。
-2. 只启用 [GitHub OIDC](https://infisical.com/docs/documentation/platform/identities/oidc-auth/github)。Issuer 和 Discovery URL 均为 `https://token.actions.githubusercontent.com`，Audience 为 `https://github.com/Yanhu007`。将本仓库[不可变 Subject](https://docs.github.com/en/actions/reference/security/oidc#immutable-subject-claims) 的 `sub_claim_prefix` 拼接 `:environment:` 和表中对应环境名。限定 `workflow_ref` 为 `Yanhu007/rockfox-camp/.github/workflows/release.yml@refs/tags/v*.*.*`、`event_name` 为 `push`、`actor_id` 为仓库所有者 ID、`runner_environment` 为 `github-hosted`。访问令牌有效期和最长有效期均为 5 分钟，最多使用 5 次。
+Windows 项目仅存 `CERTUM_EMAIL`、`CERTUM_CERT_SHA256`，后者对应 GitHub 的 `CAMP_WINDOWS_CERT_SHA256`。不保存动态验证码或种子。Camp 项目仅存 `TAURI_SIGNING_PUBLIC_KEY`、`TAURI_SIGNING_PRIVATE_KEY` 和 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`；`assemble` 在核对制品和依赖清单后读取三项，公钥与 GitHub 不符即停止。只有签名子进程获得私钥及密码，签名后用公钥复验。
+
+1. 在 Infisical **Access Control → Machine Identities** 为每个机器身份设置组织角色 `No Access`，只在对应项目授予 `Viewer`。[Viewer 可读整个项目](https://infisical.com/docs/documentation/platform/access-controls/role-based-access-controls)，不是按路径授权。每个项目只存本用途的配置，其他环境留空，不添加管理令牌或其他产品的私有资料。原 `rockfox` 项目不授予读取权限，也不是回退源。原项目与新项目不自动同步；轮换时须更新实际使用的项目。
+2. 只启用 [GitHub OIDC](https://infisical.com/docs/documentation/platform/identities/oidc-auth/github)。Issuer 和 Discovery URL 均为 `https://token.actions.githubusercontent.com`，Audience 为 `https://github.com/Yanhu007`。将本仓库[不可变 Subject](https://docs.github.com/en/actions/reference/security/oidc#immutable-subject-claims) 的 `sub_claim_prefix` 拼接 `:environment:` 和表中对应环境名。限定 `workflow_ref` 为 `Yanhu007/rockfox-camp/.github/workflows/release.yml@refs/tags/v*.*.*`、`event_name` 为 `push`、`actor_id` 为仓库所有者 ID、`runner_environment` 为 `github-hosted`。访问令牌有效期和最长有效期均为 5 分钟；Apple、CDN 各最多使用 5 次，更新签名最多 3 次。
 3. 本机预检和 `prepare` 只检查 ID 格式、项目和身份是否分开，不能证明云端授权。各作业只接收自己的项目和身份 ID。[读取器](../scripts/production/infisical.mjs)逐项按名读取并校验返回的项目、环境与路径，不展开引用或导入其他目录。macOS 读取 `CSC_LINK`（Base64 编码的 P12，不能是 URL）、`CSC_KEY_PASSWORD`、`APPLE_ID`、`APPLE_TEAM_ID`、`APPLE_APP_SPECIFIC_PASSWORD`。仅签名子进程接收完整五项，验收进程仅接收 Team ID。CDN 在 GitHub 和 npm 一致后才读取下表五项，不读取 `CLOUDFLARE_R2_API_TOKEN`。Windows 本机发布不需要登录 Infisical。
 4. R2 凭据至少要能读取和写入 `rockfoxai-cdn` 中的 Camp 对象，不授予账户管理权限。**共享桶的目录不是权限边界。** 脚本仅允许操作本次版本清单列出的对象和正式更新指针，不列桶、不删除其他产品文件。若要求存储端也强制限制前缀，需另外部署[按前缀授权的临时凭据](https://developers.cloudflare.com/r2/api/s3/temporary-credentials/#paths)等控制。
 
@@ -196,3 +232,4 @@ apps/camp/production/
 | 2 · 四目标签名实装 | 两个系统各 x64 / ARM64，逐个核对系统信任、签名时间戳或公证装订、实装、两种混装顺序、升级、回退、卸载和数据保留；完成许可审查和[产品实机验收](product-checklist.md)。 |
 | 3 · 隔离更新演练 | 首发前使用仅限测试环境的较低版本签名安装包作为基线，不对外发布；后续使用上一正式版。测试驱动在隔离环境提供本批次清单和签名原件，验证覆盖安装、仅版本变化、错误签名、断网、缓存损坏、暂停、安装失败及重开核对。保留[不同载荷的服务升级基线](../test/cli-install.mjs)，不能用它替代 App 覆盖升级。 |
 | 4 · 发布恢复演练 | 演练 GitHub 已公开而 npm 发布失败、两边已公开而 CDN 写入失败、旧任务迟到、签名交接中断。确认可按原摘要续跑或撤回推荐后，才启用正式发布。 |
+| 5 · 全新 Windows 签名机 | 不使用旧电脑的文件、登录缓存或离线密钥，在干净系统上用账号和手机完成[一键恢复](#新电脑恢复发布环境)。确认重复执行不改密钥、不发布；再单独验收同一身份的 Windows 签名和四目标更新验签。 |

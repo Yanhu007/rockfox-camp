@@ -28,7 +28,7 @@ run `npm test` and `npm run build`, then follow the configuration below.
 | 添加、安装与管理客户端 | [我的客户端与安装](docs/deployment.md#我的客户端与安装) · [接入中心设计与路线图](docs/client-hub.md) |
 | 选择回归用例、判断验收范围 | [测试规范](docs/engineering-handbook.md#测试规范) |
 | 安装、配置、排障或回滚 | [macOS / Windows 部署手册](docs/deployment.md) · [Windows M365 专项实践](docs/windows-m365-best-practices.md) |
-| 检查候选版本、交付安装包 | [CI 与发布规范](docs/ci-and-release.md) |
+| 检查候选版本、交付安装包 | [CI 与发布规范](docs/ci-and-release.md) · [新 Windows 电脑恢复发布环境](docs/release-and-updates.md#新电脑恢复发布环境) |
 
 These guides live in the source repository, not in the runtime tarball.
 

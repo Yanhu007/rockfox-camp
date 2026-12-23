@@ -106,7 +106,9 @@
 - [ ] **M4.4c.4** 正式发布成功后自动保留当前和上一成功版本；失败、并发切换或对象归属不明时不得误删。
 - [x] **M4.4c.5** [发布提示词](../.github/prompts/release.prompt.md)和[只读预检](../scripts/production/preflight.mjs)。首次运行时发现签名指纹缺失会直接中止并打印调用栈；改为汇总本机身份、保护规则、环境、签名与 npm 首发配置缺项。[回归](../test/production.test.mjs)核对只列密钥名、不读取值。未通过预检不得创建标签。
 - [x] **M4.4c.6** [Apple 签名和 CDN 分别使用 Infisical OIDC](release-and-updates.md#infisical-与-r2)。[离线回归](../test/production.test.mjs)覆盖独立身份、路径、按名读取、较大证书和错误格式拒绝。不代表已完成云端授权或实际公证。
-- [x] **M4.4c.7** [Rockfox 共享项目按用途隔离](release-and-updates.md#infisical-与-r2)。Camp 的两个 OIDC 身份分别只读对应项目；[发布工作流](../.github/workflows/release.yml)按作业传入项目与身份 ID。[回归](../test/production.test.mjs)拒绝同一项目、同一身份或退回原通用变量。正式标签下的实际取值、签名和投递仍按 M4.4c 验收。
+- [x] **M4.4c.7** [Rockfox 共享项目按用途隔离](release-and-updates.md#infisical-与-r2)。Camp 的 macOS 和 CDN 身份分别只读对应项目；[发布工作流](../.github/workflows/release.yml)按作业传入项目与身份 ID。[回归](../test/production.test.mjs)拒绝同一项目、同一身份或退回原通用变量。正式标签下的实际取值、签名和投递仍按 M4.4c 验收。
+- [x] **M4.4c.8** [Windows 换机入口](../scripts/production/restore-windows.ps1)和 [Camp 更新签名身份](release-and-updates.md#infisical-与-r2)。[隔离回归](../test/production.test.mjs)覆盖无工具、首次登录、重复执行、脏检出拒绝、公开信息不一致和恢复不等于发布。已核对 Windows 云端两项、Camp 三项及 GitHub 公开映射；使用一次性测试密钥、模拟 OIDC 和真实签名工具验过四个平台的更新签名及指针。
+- [ ] **M4.4c.9** [全新 Windows 实机恢复](release-and-updates.md#新电脑恢复发布环境)：不用旧机文件或离线副本，在新系统实装工具、重新登录并恢复，授权后核验真实 SimplySign 交接和受保护环境下的更新签名。模拟安装器不作为实机证据。
 - [ ] **M4.4c** [正式发布](release-and-updates.md#发布操作)实测：受保护标签、同提交主线 CI、一次本机 SimplySign 授权和四目标签后实装通过后，自动公开 GitHub 正式版和 npm `latest`，最后切换 CDN。验证超时和按摘要续跑。
 - [ ] **M4.4** 核实 npm 所有权与 OIDC、受保护环境、GitHub 不可变发布、来源证明、依赖许可及部分失败恢复。
 - [x] **M4.5a** Windows x64 [双归档演练](ci-and-release.md#跨版本升级演练)：已实装 `8b6340a` → `7b154cd`、`7b154cd` → `e2cc626`，验证共享实例、失败恢复、兼容回退、损坏副本修复、依次卸载两个 CLI 后用户数据及私有备份字节不变。三个提交均为 `0.1.0`，以不同的源码提交和载荷摘要区分；使用模拟上游和启动登记。Windows/macOS Node 24 CI 增设固定基线，不代表签名 App 已完成升级。

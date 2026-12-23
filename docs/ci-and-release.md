@@ -4,6 +4,8 @@
 
 **正式发布（默认关闭）：** 独立的 [Camp Production](../.github/workflows/release.yml) 只处理受保护的 `vX.Y.Z` 标签。完成[一次性配置](release-and-updates.md#一次性配置)后，在 Windows 用[本机助手](release-and-updates.md#发布操作)发起发布。正常流程只在本机输入一次 SimplySign 验证码。四目标验签、实装和汇总完成后，Actions 自动公开 GitHub Release、发布 `rockfox-camp-cli` 到 npm `latest`，再上传并核对 R2/CDN。下文的「候选包」指内部验收制品，不是公开版本；`npm pack` 仍打包私有根包 `rockfox-camp`。
 
+**更换签名电脑：** 使用[Windows 独立恢复入口](release-and-updates.md#新电脑恢复发布环境)。已在专用 `main` 检出时可运行 `npm.cmd run release:restore`。退出码 `2` 表示本机配置已恢复但发布条件未满足，不能据此打标签。
+
 **CDN 预览：** `node scripts/production/cdn.mjs --dry-run` 离线列出 `rockfoxai-cdn` 桶内 Camp 正式版的公开 URL。真正上传只在 `production-cdn` 作业用 [Infisical OIDC](release-and-updates.md#infisical-与-r2) 授权，逐件核对后最后写入 `apps/camp/production/latest.json`。
 
 ## CLI 独立候选包

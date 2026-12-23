@@ -54,9 +54,8 @@ async function guard() {
   const { revision } = releaseRun();
   await checkVersions(tag);
   checkReleaseIdentities();
-  if (!/^[\da-f]{64}$/i.test(required('CAMP_WINDOWS_CERT_SHA256')) || required('CAMP_CREDENTIALS_READY') !== 'true') {
-    throw new Error('Provision production signing and publishing credentials before tagging');
-  }
+  required('TAURI_SIGNING_PUBLIC_KEY');
+  if (!/^[\da-f]{64}$/i.test(required('CAMP_WINDOWS_CERT_SHA256'))) throw new Error('Invalid Windows certificate fingerprint');
   await checkTag(revision);
   const runs = await api(`actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=${revision}&per_page=1`);
   const ci = runs.workflow_runs[0];

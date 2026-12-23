@@ -24,6 +24,7 @@
     "release:record": "node scripts/release.mjs",
     "release:manifest": "node scripts/release.mjs",
     "release:reconcile": "node scripts/reconcile-release.mjs",
+    "release:restore": "powershell.exe -NoProfile -File scripts\\production\\restore-windows.ps1 -Directory .",
     "release:check": "node scripts/production/local.mjs --check",
     "release:production": "node scripts/production/local.mjs",
     "start": "node cli.mjs serve",
