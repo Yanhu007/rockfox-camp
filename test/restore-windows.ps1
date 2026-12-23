@@ -1,5 +1,7 @@
 param([Parameter(Mandatory)][string]$Root)
 $ErrorActionPreference = 'Stop'
+# Windows PowerShell adds machine-wide modules if PSHOME is supplied at startup. Enable only the inbox modules here.
+$env:PSModulePath = "$PSHOME\Modules"
 $destination = Join-Path $Root 'empty workstation'
 . (Join-Path $PSScriptRoot '..\scripts\production\restore-windows.ps1') -Directory $destination
 

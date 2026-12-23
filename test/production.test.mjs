@@ -20,8 +20,10 @@ test('Windows bootstrap installs missing tools, authenticates and recovers witho
     const { SystemRoot, ComSpec } = process.env;
     const powershell = join(SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
     execFileSync(powershell, ['-NoProfile', '-NonInteractive', '-File', resolve('test', 'restore-windows.ps1'), home], {
-      env: { SystemRoot, ComSpec, OS: 'Windows_NT', HOME: home, USERPROFILE: home, APPDATA: home, LOCALAPPDATA: home,
-        TEMP: home, TMP: home, 'ProgramFiles(x86)': home, PATH: join(SystemRoot, 'System32') },
+      cwd: home,
+      env: { SystemRoot, windir: SystemRoot, ComSpec, OS: 'Windows_NT', HOME: home, USERPROFILE: home,
+        APPDATA: home, LOCALAPPDATA: home, TEMP: home, TMP: home, ProgramFiles: home, 'ProgramFiles(x86)': home,
+        PSModulePath: home, PATH: join(SystemRoot, 'System32') },
       timeout: 30_000,
     });
   });
