@@ -1,0 +1,66 @@
+---
+description: "准备并发布 Rockfox Camp 正式版，跟踪 GitHub、npm 和 CDN 交付结果"
+argument-hint: "check | current | patch | minor | major | vX.Y.Z"
+---
+
+# 发布 Rockfox Camp
+
+以维护者身份执行一次 Production 发布。只发正式版，不创建 Dev、RC 或预览渠道。
+先读 [发布手册](../../docs/release-and-updates.md)、[CI 规范](../../docs/ci-and-release.md)
+和 [M4 清单](../../docs/product-checklist.md)。以实际执行结果为准，遇到阻塞明确停在哪一步、缺什么、怎样继续。
+
+## 1. 核对工作区和版本
+
+所有 Git 和 GitHub 命令都用 `env -u GH_TOKEN -u GITHUB_TOKEN` 前缀。仅使用本机 `gh`，不要读取、打印或复制凭据。
+Windows 若找不到 `env`，先在当前 PowerShell 会话执行 `$env:Path += ";$env:ProgramFiles\Git\usr\bin"`。
+
+```sh
+env -u GH_TOKEN -u GITHUB_TOKEN gh api user --jq .login
+env -u GH_TOKEN -u GITHUB_TOKEN git --no-pager status --short --branch
+env -u GH_TOKEN -u GITHUB_TOKEN git --no-pager diff --stat
+env -u GH_TOKEN -u GITHUB_TOKEN git --no-pager diff --cached --stat
+env -u GH_TOKEN -u GITHUB_TOKEN git ls-remote --refs origin refs/heads/main 'refs/tags/v*'
+env -u GH_TOKEN -u GITHUB_TOKEN gh release list --repo Yanhu007/rockfox-camp --limit 10
+node -p "require('./package.json').version"
+```
+
+- 确认 `origin` 是 `Yanhu007/rockfox-camp`，Git 提交和 GitHub 推送身份都是 `Yanhu007`。核对未跟踪文件，不碰无关工作。
+- `check` 模式只执行只读预检和 CDN 预览，不提交、不改配置、不打标签、不签名、不发布。报告结果后停止。
+- `current` 使用尚未发布的仓库版本。首次发布不自动加一。`patch`、`minor`、`major` 分别递增修复、次版本、主版本，低位清零；明确版本用 `vX.Y.Z`。禁止降级、前导零、预发布或构建后缀。
+- 没有明确目标时，给出当前版本、上个正式版和推荐版本，只让维护者选一次。未获正式发布授权时止于只读检查。
+- 已有同名标签，先查原 Actions 运行、标签实际提交、GitHub 资产及 npm 完整性。不得重建、移动或删除标签，按第 4 节恢复。
+
+## 2. 准备可发布提交
+
+1. 从上一个可达正式标签至目标提交读取变更；首发从初始提交开始。用英文按功能、修复、破坏性变更、改进、文档分类整理发布说明，注明迁移、重启影响和回退方式，不臆测未验证的能力。GitHub 由工作流自动生成发布说明，不新建第二份 Release。
+2. 如需升版，使用 `npm version <X.Y.Z> --no-git-tag-version --ignore-scripts`，同步 `apps/desktop/Cargo.toml` 和 `apps/desktop/Cargo.lock` 中的本产品版本。核对根包仍为私有、Tauri 仍引用根版本、命令和包名未变。不顺带升级依赖。
+3. 执行 `npm run build`、`npm test`、`npm run pack:cli`、`npm run verify:cli`，按 CI 规范从独立安装包运行双浏览器回归。只使用临时主目录、模拟供应商与隔离端口，不启动真实用户的服务，不触发上游推理。
+4. 逐项核对差异，仅暂存获准文件，禁止 `git add .`。有变更才提交，使用英文 Conventional Commit 和仓库要求的 trailer。按维护者已授权的合入方式送达 `main`，不强推、不绕过保护；没有合入授权时停止。
+5. 重新核对工作区干净、`HEAD` 等于远端 `main`。核实同一提交的 `Gateway CI`，不能用旧提交、PR 或其他分支的绿灯替代。
+
+## 3. 正式发布
+
+在 Windows 签名机上执行。版本示例须替换为实际目标，不能照抄。
+
+```powershell
+npm.cmd run release:check
+node .\scripts\production\cdn.mjs --dry-run
+```
+
+预检有缺项则停止。不要自行打开发布开关或更改仓库保护。预检通过后在维护者可见的交互终端运行一次：
+
+```powershell
+npm.cmd run release:production -- vX.Y.Z
+```
+
+- 由本机助手创建并仅推送本次带注释的标签。不要手动推送所有标签、另行触发发布、重复运行助手或手工上传制品。
+- 跟踪同一批次的 Windows 和 macOS 双架构结果。只在本机出现 `SimplySign code` 提示时等维护者输入，禁止在聊天、工作流参数、文件或日志中收集验证码。
+- 由助手自动回传 Windows 签名安装器。等待签后安装验收、汇总、GitHub 正式版、npm `latest` 和 CDN 依次完成，不代替工作流直接发布。
+
+## 4. 核对结果与处理失败
+
+成功必须同时满足：远端标签解析到目标提交、对应工作流的 `cdn` 作业成功、GitHub 最新正式版不可变且四个签名安装器及证明齐全、`rockfox-camp-cli` 的 `latest` 与归档完整性一致、`https://cdn.rockfoxai.com/apps/camp/production/latest.json` 和版本文件均已回读验证。只打标成功或只看到 Release 都不算完成。
+
+中断时先核对实际状态。助手退出但原运行仍在等待且草稿为空，可在原提交重新连接；部分上传、状态不明或摘要不符时停止并报告。已完成签名交接则优先在原运行重试失败作业，不重签、不重发已有 npm 版本、不覆盖历史制品、不清空存储桶。
+
+最后用中文给出版本、提交、Actions 与 Release 链接、各渠道状态、失败原因和必要的下一步。不输出秘密、个人路径或未脱敏的日志。

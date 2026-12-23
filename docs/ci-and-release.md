@@ -2,7 +2,9 @@
 
 **现状：** [Gateway CI](../.github/workflows/ci.yml) 定义了 PR、`main` 推送和手动触发的检查。macOS 使用 Node 22.12 和 24 执行全量回归，在 Node 24 上从独立安装包运行 Chromium、WebKit；Windows 使用 Node 24 执行全量回归，Ubuntu 使用 Node 24 做构建、客户端可移植契约和模拟 Broker 测试。桌面候选按 Windows、macOS 的 x64 与 ARM64 分别在本机架构构建。以对应提交的实际运行结果为准，未运行不算通过。根包保持 `private: true`，不执行 `npm publish`，不创建 Release，也不自动部署到用户设备。
 
-**双产品发布规划（未正式发布）：** CLI 的 npm 候选包名为 `rockfox-camp-cli`，App 安装包名必须同时包含目标平台和 CPU 架构。完整模板及示例见[产品方案的发布命名](product-plan.md#发布命名)。现有 `npm pack` 仍打包私有根包 `rockfox-camp`。
+**正式发布（默认关闭）：** 独立的 [Camp Production](../.github/workflows/release.yml) 只处理受保护的 `vX.Y.Z` 标签。完成[一次性配置](release-and-updates.md#一次性配置)后，在 Windows 用[本机助手](release-and-updates.md#发布操作)发起发布。正常流程只在本机输入一次 SimplySign 验证码。四目标验签、实装和汇总完成后，Actions 自动公开 GitHub Release、发布 `rockfox-camp-cli` 到 npm `latest`，再上传并核对 R2/CDN。下文的「候选包」指内部验收制品，不是公开版本；`npm pack` 仍打包私有根包 `rockfox-camp`。
+
+**CDN 预览：** `node scripts/production/cdn.mjs --dry-run` 离线列出 `rockfoxai-cdn` 桶内 Camp 正式版的公开 URL。真正上传只在 `production-cdn` 作业用 [Infisical OIDC](release-and-updates.md#infisical-与-r2) 授权，逐件核对后最后写入 `apps/camp/production/latest.json`。
 
 ## CLI 独立候选包
 
@@ -44,31 +46,30 @@ npm run --silent release:manifest -- --dir "$ARTIFACTS" --tag "$TAG" --revision 
 
 ### 渠道中断后的离线核对
 
-先暂停两个渠道的发布。保留原制品、构建记录和标签，从已获授权的 npm 与 GitHub 界面取得同一版本的**最新**只读结果，整理为工作区外的 JSON。命令不会联网、读取凭据、发布或重试。不能确认的字段不能填成“不存在”。
+先暂停后续发布和 CDN 更新。保留原制品、构建记录和标签，从已获授权的 npm 与 GitHub 界面取得同一版本的**最新**只读结果，整理为工作区外的 JSON。命令不会联网、读取凭据、发布或重试。不能确认的字段不能填成“不存在”。
 
 ```json
 {
   "format": 1,
   "tag": "v0.1.0",
   "revision": "<完整源码提交>",
-  "candidateTag": "candidate",
   "npm": null,
   "github": null
 }
 ```
 
-`null` 仅用于确已核实该版本或 Release 不存在的情况。`candidateTag` 填实际约定的非默认 npm 标签。已存在时用以下字段替换相应的 `null`，不要复制完整响应或任何授权信息。
+`null` 仅用于确已核实该版本或 Release 不存在的情况。正式发布不使用 `candidateTag`，[核对工具](../scripts/reconcile-release.mjs)仍可读取带该字段的旧快照。已存在时用以下字段替换相应的 `null`，不要复制完整响应或任何授权信息。
 
 | 字段 | 内容 |
 |---|---|
-| `npm` | `{ "name": "rockfox-camp-cli", "version": "0.1.0", "dist": { "integrity": "sha512-…" }, "dist-tags": { "candidate": "0.1.0" } }`。用实际版本的完整性值和当前标签映射，不以版本号相同代替文件一致。 |
-| `github` | `{ "tag_name": "v0.1.0", "tagCommit": "<标签指向的提交>", "draft": true, "prerelease": false, "assets": [] }`。`tagCommit` 使用解析标签后的实际提交，不填分支名。`assets` 列出该次发布的全部 App 安装包，每项保留 `name`、`size`（字节）、`state` 和 `digest`（`sha256:…`）。不列源码包和另行审核的证明附件。 |
+| `npm` | `{ "name": "rockfox-camp-cli", "version": "0.1.0", "dist": { "integrity": "sha512-…" }, "dist-tags": { "latest": "0.1.0" } }`。用实际版本的完整性值和当前标签映射，不以版本号相同代替文件一致。 |
+| `github` | `{ "tag_name": "v0.1.0", "tagCommit": "<标签指向的提交>", "draft": false, "prerelease": false, "assets": [] }`。`tagCommit` 使用解析标签后的实际提交，不填分支名。`assets` 列出该次发布的全部 App 安装包，每项保留 `name`、`size`（字节）、`state` 和 `digest`（`sha256:…`）。不列源码包和另行审核的证明附件。 |
 
 ```sh
 npm run --silent release:reconcile -- --dir "$ARTIFACTS" --tag "$TAG" --revision "$SHA" --snapshot "$SNAPSHOT"
 ```
 
-[核对命令](../scripts/reconcile-release.mjs)首先重验五份本地制品。退出码 `1` 表示输入、标签、资产状态或摘要冲突，停止处理，不覆盖制品、不移动标签。退出码 `2` 表示保持暂停：`not-staged` 尚未准备；`incomplete` 只列缺失目标，重新获批后只补缺项；`awaiting-approval` 表示非默认标签与完整草稿一致，仍待审批；`hold` 表示渠道状态不一致或预发布待核对。若一侧已公开，先按撤回流程控制推荐范围，不重复上传。每次处理后重新获取快照。
+[核对命令](../scripts/reconcile-release.mjs)首先重验五份本地制品。退出码 `1` 表示输入、标签、资产状态或摘要冲突，停止处理，不覆盖制品、不移动标签。退出码 `2` 表示保持暂停：`not-staged` 表示两端均无该版本，`incomplete` 列出缺失目标，`hold` 表示两端状态不一致。只有 GitHub 草稿、尚未发布 npm 时，`incomplete` 列出 `cli` 是预期结果，不要为得到旧流程的 `awaiting-approval` 而提前发布。每次处理后重新获取快照。
 
 只有两边均可见且完整性一致时返回 `visible-on-both`（退出码 `0`）。这不是发布许可，离线快照不能证明线上现状、签名、来源或审批。CI 使用合成归档和渠道结果演练，不接触真实发布端点。
 
@@ -126,7 +127,7 @@ Cargo 增量复制资源不会清除旧文件。如果开发构建报 `Unexpecte
 |---|---|---|
 | PR | 按[测试规范](engineering-handbook.md#测试规范)选择回归场景；代码变更执行干净安装、全量测试、构建和打包预览 | 相关平台通过，包内容符合预期。纯文档变更检查链接、命令和平台描述 |
 | 合入 `main` | 在干净工作区重复代码检查，并从实际安装包验证入口和资源 | 不依赖源码目录或其 `node_modules` |
-| 候选版本 | 确认版本与提交一致，对同一份候选包做独立安装、目标平台验收和回滚检查 | 有明确的验证范围、已知限制和可用的上一个版本；人工批准后才交付 |
+| 正式标签 | 核对版本、源码与主线 CI，签名后对同一批文件做实装与回退检查 | 授权维护者发起发布，四目标有效才自动交付；不再等待草稿审批 |
 
 建议矩阵覆盖 macOS、Windows，包含声明的最低 Node 版本和当前支持的 LTS。自动化只使用模拟账户、模拟上游和临时目录，不读取真实凭据、不调用 `login-*`、不连接真实计费服务、不写桌面配置。PR 检查只需仓库只读权限，不持有发布凭据。
 
@@ -187,11 +188,11 @@ npm run test:browser -- "$PKG"
 
 | 交付记录 | 必填内容 |
 |---|---|
-| 身份 | 版本、源提交、建议标签 `vX.Y.Z`、文件名和 SHA-256；标签、源码版本与候选包一致 |
+| 身份 | 正式版本、源提交、标签 `vX.Y.Z`、文件名和 SHA-256；标签、源码版本与候选包一致 |
 | 用户影响 | 改动、受影响的供应商/协议/客户端、默认行为变化、迁移步骤、是否需要重启 |
 | 验收 | 各平台和 Node 版本的通过、失败、跳过或未验证范围；区分模拟测试、实机 Broker、合成推理和原生客户端 |
 | 恢复 | 上一个已验证包及摘要、状态兼容性、[升级与回滚步骤](deployment.md#升级与回滚) |
 
 涉及真实授权或推理的验收由获授权人员按[部署手册](deployment.md#验收)执行。不以健康检查、目录返回或单个平台通过来证明跨平台可用。若目标平台的必需检查未通过，暂停该范围的发布。
 
-批准后将已验证的 `.tgz`、摘要和说明交付到受控渠道，文档链接指向对应版本。不要重新打包替换已验收的制品。发现回归时停止分发，标注受影响版本，按手册回滚并复验；修复后使用新版本号，不覆盖原包或移动既有标签。
+正式工作流仅发布经过验证的 `rockfox-camp-cli` 归档，不发布私有根包。不要重新打包替换已验收的制品。按[中断和撤回流程](release-and-updates.md#发布续跑与撤回)处理部分成功，修复使用新版本号，不覆盖原包或移动既有标签。

@@ -21,7 +21,7 @@ async function npmState(file, version, observed, candidateTag) {
     throw new Error('npm integrity conflict; do not republish this version');
   }
   if (tags.latest === version) return 'latest';
-  return tags[candidateTag] === version ? 'staged' : 'unlinked';
+  return candidateTag && tags[candidateTag] === version ? 'staged' : 'unlinked';
 }
 
 function githubState(observed, manifest, remaining) {
@@ -45,9 +45,9 @@ function githubState(observed, manifest, remaining) {
 export async function reconcileRelease(directory, tag, revision, snapshot) {
   const manifest = await releaseManifest(directory, tag, revision);
   if (snapshot?.format !== 1 || snapshot.tag !== tag || snapshot.revision !== revision
-    || typeof snapshot.candidateTag !== 'string' || !/^[a-z][a-z0-9-]*$/.test(snapshot.candidateTag)
-    || snapshot.candidateTag === 'latest') {
-    throw new Error('Expected observations for this tag, revision and a non-default npm tag');
+    || (snapshot.candidateTag !== undefined && (typeof snapshot.candidateTag !== 'string'
+      || !/^[a-z][a-z0-9-]*$/.test(snapshot.candidateTag) || snapshot.candidateTag === 'latest'))) {
+    throw new Error('Expected observations for this tag and revision');
   }
   const [cli, ...apps] = manifest.artifacts;
   const remaining = new Map(apps.map(app => [app.name, app]));

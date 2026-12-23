@@ -11,14 +11,16 @@ import { githubEnvironment } from '../auth.mjs';
 import { verifyPayload } from '../packages/bootstrap/payload.mjs';
 import { artifactName, desktopPaths, nativeTarget, recordApp, verifyCliArchive, verifyNativeModules } from '../scripts/release.mjs';
 import { writeInventory } from '../scripts/inventory.mjs';
+import { updateFile } from '../scripts/production/identity.mjs';
 import { desktopEnvironment, desktopHome } from './desktop-environment.mjs';
 import { cliInstallation, upgradeBaseline } from './cli-install.mjs';
 import source from '../package.json' with { type: 'json' };
 
 const windows = process.platform === 'win32';
-const { values: { unpacked, mixed, 'upgrade-from': from } } = parseArgs({ options: {
-  unpacked: { type: 'boolean' }, mixed: { type: 'boolean' }, 'upgrade-from': { type: 'string' },
+const { values: { unpacked, mixed, signed, 'upgrade-from': from } } = parseArgs({ options: {
+  unpacked: { type: 'boolean' }, mixed: { type: 'boolean' }, signed: { type: 'boolean' }, 'upgrade-from': { type: 'string' },
 } });
+if (signed && unpacked) throw new Error('Signature checks require the final installer');
 if (from !== undefined && (!from || !mixed)) throw new Error('Specify --mixed --upgrade-from ARCHIVE');
 if (!unpacked && (process.env.GITHUB_ACTIONS !== 'true' || process.env.CAMP_TEST_HOST !== 'github-hosted')) {
   throw new Error('Installer tests require an ephemeral hosted runner. Use --unpacked for a local release build.');
@@ -35,6 +37,37 @@ function run(home, command, args) {
     windowsVerbatimArguments: windows, timeout: 180_000 });
 }
 
+function verifyWindowsSignature(path) {
+  execFileSync('pwsh', ['-NoProfile', '-NonInteractive', '-File', resolve('scripts', 'production', 'sign-windows.ps1'),
+    '-Verify', path], { env: githubEnvironment(), stdio: 'inherit', timeout: 60_000 });
+}
+
+function verifyMacSignature(home, app) {
+  const team = process.env.APPLE_TEAM_ID;
+  if (!/^[A-Z0-9]{10}$/.test(team ?? '')) throw new Error('Missing Apple signing team');
+  for (const path of [file, app, desktopPaths(app).node]) {
+    run(home, '/usr/bin/codesign', ['--verify', '--strict', '-R', `=anchor apple generic and certificate leaf[subject.OU] = "${team}"`, path]);
+  }
+  run(home, '/usr/bin/xcrun', ['stapler', 'validate', app]);
+  run(home, '/usr/sbin/spctl', ['--assess', '--type', 'execute', app]);
+}
+
+async function archiveMacUpdate(home) {
+  const directory = resolve('dist', 'updates');
+  const archive = join(directory, updateFile(target));
+  const unpack = join(home, 'update');
+  await mkdir(directory, { recursive: true });
+  await mkdir(unpack);
+  execFileSync('/usr/bin/tar', ['-czf', archive, 'Rockfox Camp.app'], {
+    cwd: home, env: { ...githubEnvironment(), COPYFILE_DISABLE: '1' }, timeout: 120_000,
+  });
+  run(home, '/usr/bin/tar', ['-xzf', archive, '-C', unpack]);
+  const app = join(unpack, 'Rockfox Camp.app');
+  verifyMacSignature(home, app);
+  const payload = await verifyPayload(desktopPaths(app).runtime, source.version, receipt.revision);
+  assert.equal(payload.payloadSha256, receipt.payloadSha256);
+}
+
 async function installCandidate(home, install) {
   if (unpacked) {
     await verifyNativeModules(desktopPaths(release).runtime, target);
@@ -46,13 +79,19 @@ async function installCandidate(home, install) {
     return;
   }
   if (windows) {
+    if (signed) verifyWindowsSignature(file);
     run(home, file, ['/S', '/NS', `/D=${install}`]);
+    if (signed) {
+      verifyWindowsSignature(desktopPaths(install).binary);
+      verifyWindowsSignature(join(install, 'uninstall.exe'));
+    }
   } else {
     const mount = join(home, 'mount');
     await mkdir(mount);
     run(home, '/usr/bin/hdiutil', ['attach', '-nobrowse', '-readonly', '-mountpoint', mount, file]);
     try { run(home, '/usr/bin/ditto', [join(mount, 'Rockfox Camp.app'), install]); }
     finally { run(home, '/usr/bin/hdiutil', ['detach', mount]); }
+    if (signed) verifyMacSignature(home, install);
   }
   const record = await recordApp(file, install);
   assert.equal(record.target, target);
@@ -187,6 +226,7 @@ for (const first of mixed ? ['cli', 'app'] : ['app']) {
     if (mixed) await mkdir(prefix);
     if (mixed && first === 'cli') cli.install(archive);
     const record = await installCandidate(home, install);
+    if (signed && !windows && first === 'app') await archiveMacUpdate(home);
     const { port, nodeVersion } = await verifyWindow(home, install);
     if (record && (!mixed || first === 'cli')) await writeInventory(record, install, nodeVersion);
     const key = await readFile(join(directory, 'proxy.key'));

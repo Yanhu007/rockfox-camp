@@ -13,6 +13,13 @@ const targets = ['cli', 'windows-x64', 'windows-arm64', 'macos-x64', 'macos-arm6
 const suffix = '.camp.json';
 const semver = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([\w-]+(?:\.[\w-]+)*))?(?:\+([a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*))?$/;
 
+export function checkReleaseTag(tag, version = source.version) {
+  if (typeof version !== 'string' || !/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version)
+    || tag !== `v${version}`) {
+    throw new Error('Expected a production tag vX.Y.Z matching the package version');
+  }
+}
+
 export function artifactName(version, target) {
   if (typeof version !== 'string') throw new Error('Invalid release version');
   const match = semver.exec(version);
@@ -129,7 +136,7 @@ export async function recordApp(file, installed, platform = process.platform) {
 
 export function assembleRelease(records, { version, tag, revision }) {
   checkRevision(revision);
-  if (tag !== `v${version}`) throw new Error('Release tag does not match the package version');
+  checkReleaseTag(tag, version);
   const byTarget = new Map();
   const names = new Set();
   const payloadSha256 = records.find(row => row.target === 'cli')?.payloadSha256;

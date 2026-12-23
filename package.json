@@ -24,6 +24,8 @@
     "release:record": "node scripts/release.mjs",
     "release:manifest": "node scripts/release.mjs",
     "release:reconcile": "node scripts/reconcile-release.mjs",
+    "release:check": "node scripts/production/local.mjs --check",
+    "release:production": "node scripts/production/local.mjs",
     "start": "node cli.mjs serve",
     "test": "node --test test/*.test.mjs",
     "test:browser": "node test/browser.mjs"

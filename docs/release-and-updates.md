@@ -1,0 +1,190 @@
+# Rockfox Camp 发布与自动更新设计
+
+> [Production 工作流](../.github/workflows/release.yml)和 [Windows 本机助手](../scripts/production/local.mjs)已接入代码，默认不启用。尚未完成真实签名与线上发布。发布端生成更新包和清单；[客户端更新体验](#用户如何更新)仍是设计，不能把 CDN 上线当作客户端已经能自动安装。验收进度见 [M4](product-checklist.md#m4--制品与发布演练)。
+
+**Camp 只对外发布 Production 正式版。** 不发布 Dev 或 RC，不设独立预览版、安装目录或渠道切换开关。桌面应用沿用 `com.rockfox.camp`，CLI 沿用 `rockfox-camp-cli` 和命令 `rockfox-camp`。
+
+一个正式版本对应一个 `vX.Y.Z` 标签。CLI 只打包一次，四个桌面目标共用这份载荷。**在 Windows 上启动一次发布命令，正常流程只在 SimplySign 请求验证码时等人。** 签名和安装验收通过后，Actions 自动公开 GitHub 正式 Release、发布到 npm 官方 Registry 的 `latest`，最后更新 Cloudflare R2/CDN。交付已验收的原件，不重编、不重签。
+
+**发布同版，不要求用户同一时刻升级。** 桌面应用自动检查、下载和验签，用户确认后重启应用。CLI 由 npm 更新。两者都不直接替换正在运行的 Camp Server；切换服务仍需确认，进行中的模型请求不能因桌面更新而中断。
+
+## 发布操作
+
+可在支持仓库提示词的编辑器中使用 [`/release`](../.github/prompts/release.prompt.md) 引导发布。只核对配置用 `/release check`，或在 Windows 终端运行 `npm.cmd run release:check`。预检汇总本机、工作区、远端保护、环境、所需变量和密钥名称以及 npm 首发条件，不创建标签、不读取密钥值、不签名或发布。配置齐全不等于真实签名或分发已经成功。
+
+版本变更经过评审并合入 `main` 后，在签名电脑的干净检出中执行下列命令。示例版本需替换为根包的实际版本。**这是正式发布命令，不是演练**：它会创建并推送带注释的标签，授权自动发布该提交。
+
+```powershell
+npm.cmd run release:production -- v0.2.0
+```
+
+1. 保持终端打开。助手等待该提交的主线 CI，推送标签并输出 Actions 链接。无需手动下载、改名、传包或在 GitHub 点批准。
+2. 两个 Windows 构建和 macOS 签名实装通过后，助手核验来源证明。在本机的 `SimplySign code` 隐藏输入提示中输入一次当前验证码。不要将验证码放到工作流参数、Secrets、工单或聊天里。
+3. 助手自动封装并回传两个 Windows 安装器，随后由 Actions 接管。终端显示 `published` 且 `cdn` 作业成功才是整次发布完成。只看到 GitHub Release 不代表 npm 和自动更新已发布。
+
+### 一次性配置
+
+在仓库 **Settings → Rules** 保护 `main`，对 `v*` 限制创建者并禁止修改和删除；开启 [不可变 Release](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases)。在 **Settings → Environments** 为 `production` 和 `production-cdn` 配置仅允许受保护的正式标签部署，不增加重复的人工批准步骤。现有组织审批策略仍须遵守。签名机不注册为公开仓库运行器。
+
+| 位置 | 所需配置 |
+|---|---|
+| Windows 签名机 | PowerShell 7、Git for Windows、已由仓库所有者登录的 `gh`（支持 `gh attestation verify`）、Windows SDK SignTool、仓库锁定的 Rust/Cargo、独立 Node 和 `npm ci` 安装的 Tauri CLI。仅本机配置 `CERTUM_EMAIL`。 |
+| Actions 仓库变量 | `CAMP_WINDOWS_CERT_SHA256` 为预期签名证书的 64 位十六进制 SHA-256 指纹；`TAURI_SIGNING_PUBLIC_KEY` 为 Tauri 公钥文件内容。CDN 桶、域名和目录由[发布代码](../scripts/production/identity.mjs)固定，不需要再填。 |
+| `production` 环境 Secrets | `CSC_LINK` 为 Base64 编码的 P12 内容，不是下载地址。`CSC_KEY_PASSWORD`、`APPLE_ID`、`APPLE_TEAM_ID`、`APPLE_APP_SPECIFIC_PASSWORD` 沿用同一授权身份。另配 Camp 的 `TAURI_SIGNING_PRIVATE_KEY` 及 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`，不共用其他产品的更新密钥。 |
+| npm 官方 Registry | 已登记包使用 [Trusted Publisher](https://docs.npmjs.com/trusted-publishers/)：`Yanhu007/rockfox-camp`、`release.yml`、环境 `production`，允许直接 `npm publish`。不授权自动移动历史标签。 |
+| 仅首包未登记时 | 先确认所有权与 npm 发布策略。只为首次正式版设置仓库变量 `CAMP_FIRST_VERSION`（如 `0.2.0`）和环境 Secret `CAMP_FIRST_PUBLISH_TOKEN`（获授权的短期、最小权限发布凭据）。首包成功后立即撤销并删除两项，登记 OIDC。若账户策略不允许无人值守首发，须先由包所有者完成首次登记，不能用预发布包占位。 |
+| Infisical 与 R2 | 在 Actions 仓库变量中设置 `INFISICAL_PROJECT_ID` 和 `INFISICAL_IDENTITY_ID`，对应 `rockfox` 项目和 Camp 发布专用机器身份。`INFISICAL_REGION` 默认 `us`，欧洲区填 `eu`。只在 [CDN 作业](#infisical-与-r2)获取 R2 凭据。 |
+
+完成[首发放行条件](#首发放行条件)并确认以上权限后，最后将仓库变量 `CAMP_RELEASE_ENABLED` 设为 `true`。未启用时不执行发布。此开关只控制新运行，不撤回已有发布。
+
+### Infisical 与 R2
+
+1. 在 Infisical 的 **Access Control → Machine Identities** 创建发布专用身份，配置 [GitHub OIDC](https://infisical.com/docs/documentation/platform/identities/oidc-auth/github)。Issuer 和 Discovery URL 均为 `https://token.actions.githubusercontent.com`，Audience 为 `https://github.com/Yanhu007`。Subject 精确限定本仓库的 `environment:production-cdn`，按仓库实际使用的传统或带数字 ID 的不可变格式填写。限制 `workflow_ref` 为本仓库 `release.yml` 的 `refs/tags/v*`，不要信任所有工作流。该身份只启用 OIDC。
+2. 只授予该身份读取 `rockfox` 项目 `prod` 环境根路径下表中五个共享值的权限。`prepare` 只核对配置格式。GitHub 和 npm 一致后，`cdn` 作业才用短期身份[逐项读取](../scripts/production/infisical.mjs)，不导入其他目录、不展开引用、不读取 `CLOUDFLARE_R2_API_TOKEN`，也不要求在 Windows 本机登录 Infisical。
+3. R2 凭据至少要能读取和写入 `rockfoxai-cdn` 中的 Camp 对象，不授予账户管理权限。**共享桶的目录不是权限边界。** 脚本仅允许操作本次版本清单列出的对象和正式更新指针，不列桶、不删除其他产品文件。若要求存储端也强制限制前缀，需另外部署[按前缀授权的临时凭据](https://developers.cloudflare.com/r2/api/s3/temporary-credentials/#paths)等控制。
+
+| Infisical 名称 | 用途 |
+|---|---|
+| `CLOUDFLARE_R2_ACCESS_KEY_ID`、`CLOUDFLARE_R2_SECRET_ACCESS_KEY` | 仅在 AWS CLI 子进程环境中映射为 `AWS_ACCESS_KEY_ID`、`AWS_SECRET_ACCESS_KEY`。 |
+| `CLOUDFLARE_ACCOUNT_ID`、`CLOUDFLARE_R2_DEFAULT_ENDPOINT` | 账号须为 32 位十六进制；S3 端点必须匹配 `https://<账号>.r2.cloudflarestorage.com`，不能填公开 CDN 域名。 |
+| `CLOUDFLARE_R2_REGION` | 固定为 `auto`，映射至 `AWS_DEFAULT_REGION`。 |
+
+认证或校验失败即停止，不回退到 Azure、本机配置或已注入的 AWS 密钥。凭据不写入 `.env`、`GITHUB_ENV` 或发布制品。用 `node scripts/production/cdn.mjs --dry-run` 可离线列出桶名与计划 URL；不登录、不上传，也不证明云端权限已就绪。
+
+## 与日常 CI 的区别
+
+[基线 `1a2e2ec` 的九项 CI](https://github.com/Yanhu007/rockfox-camp/actions/runs/50938679169) 已覆盖公共归档、四个原生安装目标和四组网关检查。[打包脚本](../scripts/bundle-desktop.mjs)默认使用 `--no-sign`；[桌面设置](../apps/desktop/src/preferences.rs)的 `Update` 调用的是 `service update`，不会联网获取新版本。[桌面依赖](../apps/desktop/Cargo.toml)尚未接入更新插件。
+
+截至 2026-12-22，Camp 远端未列出 `v*` 标签或 GitHub Release，公开 npm Registry 查询 `rockfox-camp-cli` 返回 404。这不能证明包名可用或已经归属发布者。
+
+| 参考桌面发布流程 | Camp 的取舍 |
+|---|---|
+| `npm version --no-git-tag-version` 准备版本，再由维护者推送 `v*` | 保留两个动作；标签、提交、版本、主线 CI 不一致时，在取得签名权限前停止。 |
+| GitHub 交接制品，Windows 由持证人签名，macOS 在 CI 公证 | 沿用签名身份和授权方式。未签名输入不进公开 Release，签后必须重新实装。 |
+| 四份 ZIP、独立更新器、多份渠道清单 | 改用 [Tauri 2 Updater](https://v2.tauri.app/plugin/updater/) 和一个正式更新地址。Windows 复用 NSIS，macOS 归档已公证的 `.app`。 |
+| 重新下载、签名、覆盖目录 | 版本文件只写一次，校验成功后才更新 `latest.json`，保留历史文件和上一版恢复入口。 |
+
+## 版本与标签
+
+[根 `package.json`](../package.json) 的 `version` 是唯一版本源，根包继续 `private: true`。[Tauri](../apps/desktop/tauri.conf.json) 继续直接引用它。升版时按发布提示词同步 `package-lock.json` 顶层和 `packages[""]`、桌面 `Cargo.toml` 和 `Cargo.lock` 中的本产品版本；生成变更、兼容性、重启影响和回退说明。准备版本不等同于授权发布。
+
+只接受三段数字的正式版本，例如 `0.2.0` 对应 `v0.2.0`。拒绝预发布后缀、构建元数据、数字前导零和浮动标签。[制品命名函数](../scripts/release.mjs)能处理更宽的 SemVer 范围，不能代替正式发布检查。
+
+1. 助手只在远端 `main` 当前提交创建标签。已有标签必须解析到当前检出的同一提交，不移动、不重复推送。单独推送标签不会启动本机助手。
+2. `release.yml` 只响应所有者创建的受保护标签。只读作业核对仓库、`ref`、`GITHUB_SHA`、检出 `HEAD`、主线归属、[同提交 CI 结果](../scripts/production/identity.mjs)、版本和锁文件。通过后才进入发布构建和签名。不接受分支上的手填版本。
+3. 正式发布串行执行，不取消在途发布。续跑时核对原批次、制品摘要和线上状态，拒绝旧任务覆盖较新版本。
+
+## CI 与签名交接
+
+```mermaid
+flowchart TD
+    T[本机命令 → 主线 CI → 正式标签] --> P[Actions 打包一次 CLI]
+    P --> W[Windows 双架构编译和来源证明]
+    P --> M[macOS 双架构签名、公证、装订和实装]
+    W --> D[Actions 建立 GitHub 草稿]
+    M --> D
+    D --> A[本机核对两个输入 → 一次 SimplySign 验证码]
+    A --> V[本机签名封装 → 自动回传 → Actions 双架构验签实装]
+    V --> F[核齐五制品、签署更新包、生成证明]
+    F --> G[公开 GitHub 正式 Release]
+    G --> N[发布 CLI 至 npm latest]
+    N --> B[核对两端 → 上传并回读 CDN 文件]
+    B --> L[最后更新正式版 latest.json]
+```
+
+| 阶段 | 输入、行为与放行条件 |
+|---|---|
+| 日常检查 | [ci.yml](../.github/workflows/ci.yml) 保持只读。PR、`main` 和普通手动检查无签名、OIDC 发布或 CDN 写权限。保留 Windows / macOS 双架构实装、Node 22.12 / 24 回归、已安装包 Chromium / WebKit 和 Linux 可移植检查。 |
+| 标签构建 | 复用现有步骤，不提权复用 PR 产物。锁定工具和依赖，记录运行器、Node、Rust、Tauri 和工作流版本。`pack:cli` 生成一次当前 `.tgz` 与 `.camp.json`，四个原生作业均执行 `stage:desktop:from-cli`。历史升级基线在独立目录，仅作输入。 |
+| 原生装配 | 拆开 [Tauri 编译与封装](https://v2.tauri.app/distribute/#bundling)。无密钥作业生成目标程序、运行资源、逐文件摘要和来源证明；受保护步骤只接收已核验的本批输入。正式路径缺签名或公证即失败，不能回退到日常 `--no-sign`。 |
+| 签后验收 | 在对应架构 GitHub 托管机用 `verify:cli`、`verify:bundle -- --signed --upgrade-from …` 验收最终字节。核对主程序、内置 Node、Windows 原生库、Broker 装载、Portal、双顺序混装与共享服务回退。这不替代单独的旧签名 App → 新签名 App 覆盖升级验收。 |
+| 汇总 | [实装记录](../test/verify-desktop-package.mjs)和[依赖清单](../scripts/inventory.mjs)只取完整作业成功的结果。检查再分发许可、签名与时间戳、公证和装订结果、SHA-256、来源证明及恢复说明。标明 Windows 外部签名环节，不把 CI 对返回文件的验收说成 CI 全程构建。 |
+
+**复用同一套平台签名认证，单独限定 Camp 的使用权限。**
+
+| 用途 | 签名与验收 |
+|---|---|
+| [macOS](https://v2.tauri.app/distribute/sign/macos/) | [签名脚本](../scripts/production/sign-macos.sh)将 Developer ID 证书导入临时钥匙串，先签内置 Node，再由 Tauri 签名、公证和装订 `.app`，封装并签名 DMG。单独公证、装订 DMG，核对 Team、Gatekeeper 及公证票据。挂载最终 DMG，从同一 `.app` 制作更新归档并复验。 |
+| [Windows](https://v2.tauri.app/distribute/sign/windows/#custom-sign-command) | 沿用 Certum SimplySign 和持证人的交互授权。两架构编译结果交给受控 Windows 签名机，核验批次和输入证明，用固定 `signCommand` 签 Camp 主程序，封装当前用户 NSIS，签卸载器及最终 EXE，使用 SHA-256 和可信 RFC 3161 时间戳。保留第三方原始签名。按批次回传，托管机以 `signtool` 核对信任链、预期发布者和时间戳。无人授权时等待，不把 OTP、种子或个人会话交给 CI。 |
+| 更新包 | [汇总脚本](../scripts/production/package.mjs)用 Camp 的 Tauri 更新密钥签最终 EXE、`.app.tar.gz` 和更新指针，绑定文件名和版本，并用 Minisign 复验。平台签名不能替代更新签名。首个能自动更新的客户端须内置公钥；换钥先用旧钥签发内置新公钥的过渡版。 |
+
+Windows 的两个 [签名请求](../scripts/production/windows.mjs)绑定仓库、标签、提交、运行 ID、架构及完整输入摘要。助手用 `gh attestation verify` 校验来源，再用已评审的本地配置封装。它只使用固定版本、压缩包与可执行文件摘要均匹配的第三方 [ssign](https://github.com/Le-Syl21/ssign/releases/tag/v0.1.8)。[本机签名脚本](../scripts/production/sign-windows.ps1)只向签名子进程提供当前验证码；不传给构建器、GitHub、日志或制品。依赖签名工具在同一批次内保持授权，失效即停止，不自动重试验证码。
+
+`handoff` 作业在托管机上最多等 40 分钟。两个安装器都通过本机验签后，助手自动上传到本批次的 Release 草稿；Actions 只接收所有者上传的预期文件，核对摘要后在各自架构验签、安装并检查主程序和卸载器。公开仓库的 Actions 制品可被读者下载，不能存放任何私有资料；Windows 编译输入不是正式安装器。
+
+签名、npm、GitHub 发布和 CDN 写入分别授权。仓库间不继承 Secrets；由持证人通过受保护环境或既有保管库授权，签名机不运行 PR 作业。工具固定到经审查版本，Actions 固定完整提交，安装依赖与执行候选都不带发布凭据，临时钥匙串和证书在退出时清理。只有写 Release 的作业获 `contents: write`，来源证明和 npm 发布按作业授予所需的 OIDC 权限。制品、日志和证明不含密钥或用户状态。
+
+## 制品与更新清单
+
+保留[五个主制品的命名](product-plan.md#发布命名)和[严格汇总](../scripts/release.mjs)。`V` 为不带 `v` 的完整版本。下表各行的更新签名均针对**最终下载字节**。
+
+| 原生目标 | 手动安装 | Tauri 平台键 | 自动更新 |
+|---|---|---|---|
+| Windows x64 | `Rockfox-Camp-V-windows-x64.exe` | `windows-x86_64` | 同一 EXE |
+| Windows ARM64 | `Rockfox-Camp-V-windows-arm64.exe` | `windows-aarch64` | 同一 EXE |
+| macOS Intel | `Rockfox-Camp-V-macos-x64.dmg` | `darwin-x86_64` | `Rockfox-Camp-V-macos-x64.app.tar.gz` |
+| macOS Apple Silicon | `Rockfox-Camp-V-macos-arm64.dmg` | `darwin-aarch64` | `Rockfox-Camp-V-macos-arm64.app.tar.gz` |
+
+- **`release.json`**：`release:manifest` 的输入目录严格只有 `rockfox-camp-cli-V.tgz`、上表四个安装包及各自的 `.camp.json`。输出到目录外，绑定 `version`、`tag`、`revision`、`protocol`、`stateFormat`、`payloadSha256` 和各自文件名、字节数、SHA-256。安装器架构取实装程序与 Node，不取 NSIS 外壳。
+- **`updater.json`**：从同批签名结果生成 [Tauri 静态清单](https://v2.tauri.app/plugin/updater/#static-json-file)。包含 `version`、`notes`、`pub_date` 和四个 `platforms`，每项含固定 HTTPS `url`、`.sig` 的文本内容 `signature`（不是路径）、`size` 和 `sha256`。两份 macOS 归档、四份签名、清单、依赖和证明均在主制品目录外单独核对，不能忽略未知附件。
+- **正式版 `latest.json`**：不是直接传给 Tauri 的文件。签名覆盖产品 ID、递增 `generation`、`paused`、版本、提交、两份清单摘要和 CLI 的 npm `dist.integrity`。App 和 CLI 用内置公钥验签后再解析，记住已接受的最高代次及摘要，拒绝旧代次或同代不同内容。不得由远端指定公钥、任意安装命令或其他产品的地址。
+
+R2 桶 `rockfoxai-cdn` 对应公网域名 `https://cdn.rockfoxai.com`。对象键使用 `apps/camp/production/` 前缀，不带 `./` 或前导 `/`。以下版本号仅为示例：
+
+```text
+apps/camp/production/
+├── latest.json                 唯一可变的签名更新指针
+└── 0.2.0/
+    ├── release.json            五个主制品的发布清单
+    ├── updater.json            四个桌面目标的更新清单
+    └── Rockfox-Camp-0.2.0-*    安装包、更新归档和签名
+```
+
+客户端固定从 `https://cdn.rockfoxai.com/apps/camp/production/latest.json` 开始检查。Cloudflare 对该路径和错误响应不要设置长缓存；指针每次重新验证，版本文件只写一次并长期缓存。禁止整桶同步删除、重签已验收的制品或在更新入口失效时改用 GitHub Latest。
+
+### R2 版本目录与清理
+
+**直接上传带完整对象键的文件，不用控制台的 Add folder 预建目录。** [R2 的目录是前缀分组](https://developers.cloudflare.com/r2/objects/#prefixes-and-folders)。最后一个对象删除后，普通版本目录就会消失。手动建目录则会额外写入一个以 `/` 结尾的零字节对象，删光内容仍会显示。遇到这种情况，先按完整前缀列出原始对象，确认只剩自己创建的占位对象再清理。[控制台删除文件夹](https://developers.cloudflare.com/r2/objects/delete-objects/#delete-via-dashboard)会同时删除其下所有内容。
+
+2026-12-22 在 `rockfoxai-cdn` 空的 `test/` 前缀实测：手建 `test/` 后直接上传三个版本的样本和一份模拟指针，公开域名四个地址均返回 200 且内容一致。删除最旧样本后，控制台和 R2 分组只剩两版，旧地址返回 404，另两版和指针仍返回 200。清空样本后仅剩 `test/` 零字节对象。通过控制台删除该文件夹并重新加载，R2 原始对象数、版本分组和界面对象行均为零，五个地址全部返回 404。样本使用 `no-store`；正式文件的[边缘缓存](https://developers.cloudflare.com/r2/reference/consistency/#caching)可能在源站删除后仍可访问，不能只凭公网状态判断源站已清理。
+
+**保留策略（待实现）：** 新版和 `latest.json` 回读成功后，CDN 保留当前版和上一个成功发布的版本；更早版本仅按已核验的 Camp 文件清单清理，不影响 GitHub Releases。当前发布脚本没有生产删除操作。
+
+## 发布、续跑与撤回
+
+1. **GitHub。** [发布作业](../scripts/production/github.mjs)核对标签、批次和全部附件：四个已签名安装器、`SHA256SUMS`、`release.json`、`dependencies.json`、`provenance.jsonl`。草稿齐套后自动公开为不可变正式版，确认是 Latest 且非预发布。草稿仅用于交接，不要求人手工点发布。
+2. **npm。** [发布原归档](../scripts/production/registry.mjs)到 [npm 官方 Registry](https://registry.npmjs.org/) 的 `latest`，要求来源证明。若已有该版本，只核对 `latest` 和 SHA-512 完整性，绝不重发。不使用非默认标签或暂存占位包。
+3. **CDN。** 用在线快照执行[两端核对](ci-and-release.md#渠道中断后的离线核对)，必须为 `visible-on-both`。[R2 作业](../scripts/production/cdn.mjs)上传四个安装器、两个 macOS 更新归档、四份更新签名和两份清单，逐件从对外 HTTPS 地址下载并复算摘要。全部一致才[条件写入](https://developers.cloudflare.com/r2/api/s3/conditional-operations/)已签名的 `latest.json`，首次要求不存在，后续匹配旧 ETag；回读成功才算完成。
+4. **中断续跑。** 保留原运行和标签。助手意外退出、任务仍在等待且草稿为空时，重新执行同一命令。若仅上传一份或结果不明，先核对草稿，不盲目覆盖。已回传两份时，在原 Actions 运行中选 **Re-run failed jobs**，不重跑成功的签名作业。冻结的 `production` 制品保留 30 天。已存在的版本文件必须逐字节相同；原件丢失或摘要冲突时停止，用新版本修复。
+5. **撤回推荐。** 先以更高 `generation` 暂停自动更新并回读，再把 npm `latest` 和 GitHub 推荐版恢复到上一已验版本，给问题版本加说明。若没有可回退版本，保持暂停并公告。保留原标签和资产；已安装设备不自动降级，修复走更高版本。
+
+## 用户如何更新
+
+以下是客户端的目标体验，不是本次发布工作流提供的命令或界面。
+
+**桌面应用。** 托盘 / 菜单栏和「桌面设置 → 版本更新」显示当前 App、运行中的服务和可用正式版。首次打开后异步检查，运行期间每 6 小时带随机延迟复查；允许手动检查、关闭自动下载和稍后提醒。退出 App 后不新建常驻进程。离线、无更新和验签失败分别提示，不阻塞工作台。
+
+1. 原生 Rust 层只从固定入口获取适配当前架构的更高正式版本。拒绝错误产品、预发布版本、过期代次、缺件、非允许来源及重定向。校验两份清单和协议、状态兼容性；把不可变 `updater.json` 交给插件，核对其返回的版本、下载 URL 和签名与已验内容一致。
+2. 在私有临时目录缓存，限制时间、体积和并发；校验长度、摘要、Tauri 签名和平台身份。展示「新版已准备好 · 重启桌面应用以更新」及「稍后」。安装前重读 `latest.json` 并重验缓存；暂停、撤回、校验失败或无法确认时不安装。浏览器 Portal 不获得任何下载执行权限，沿用[仅内置设置页可调用](../apps/desktop/src/preferences.rs)的限制。
+3. 用户确认后结束 App 自己的[菜单监视器](../apps/desktop/monitor.mjs)，等待释放内置 Node 文件；不停止独立服务或外部客户端。Windows 在调用安装前落盘待核对记录，因插件安装会退出应用；macOS 仅替换可写的正确应用。重开后按实际版本、提交和载荷确认成功，不以下载完毕或安装器启动为准。失败保留诊断，提供同架构已签名 EXE / DMG 的手动恢复入口。
+
+**CLI。** 拟新增 `rockfox-camp update check --json` 和交互式 `rockfox-camp update`，自动化沿用 `--plan` / `--apply PLAN_ID --no-input --json`。只接受签名清单与 npm `latest` 一致的更高正式版。核对归档完整性和当前 npm 全局安装前缀，再交给 npm 安装已验证的原归档，并从原入口复核。其他安装方式提供对应指引，不提权、不改另一份 CLI。App 不代装全局 npm 包；`status`、`doctor`、帮助和脚本不附带联网检查。
+
+**共享服务。** 新 App / CLI 先复用兼容实例。桌面设置分别读取应用版本和 [`server.info`](../packages/server/control.mjs) 的实际运行版本，不把内置 CLI 当成系统全局 CLI。例如「桌面应用已更新至 0.2.0，本机服务仍运行 0.1.0。切换服务会短暂停止模型接入。」用户选择「切换本机服务」时，复用 [`service update`](cli.md#切换已托管的服务版本) 与[版本切换逻辑](../packages/bootstrap/transition.mjs)，不增加第三个下载器。
+
+| 场景 | 必须发生的结果 |
+|---|---|
+| 已停、旧式启动项、来源未知或代次不兼容 | 已停的保持停止；运行中的不接管、不自动迁移。只有可确认的旧启动项才引导[预览迁移](deployment.md#迁移已有登录启动项)。 |
+| 旧入口遇到更新的服务 | 复用兼容实例，不把旧入口自带的版本当成升级。现有 `inspectChange` 判断身份是否相同，不比较版本高低；实施时须在预览和提交两处防止 `update` 降级，回退只走 `rollback`。 |
+| 仍有请求、授权、安装、同步，或另一入口先切换 | 忙时提示稍后重试。绑定状态目录、端口、实例与前后版本；持锁复核，旧计划失效，不强杀、不重放。 |
+| 可切换 | 准备版本目录，安全停机并私有备份；原端口启动候选，核验健康、Portal、目录与同步预演，通过才激活。保留账户、密钥、客户端配置、用量和 Antigravity HTTPS 身份。 |
+| 激活失败或需回退 | `RUNTIME_ROLLED_BACK` 表示已恢复旧服务；`RUNTIME_RECOVERY_REQUIRED` 表示恢复未确认，停止重试。`service rollback` 仅回到上一兼容服务，不倒退用户数据或桌面版本。 |
+
+## 首发放行条件
+
+| 顺序 | 必须拿到的证据 |
+|---|---|
+| 1 · 无凭据演练 | 非正式版本、错标签、错提交、未通过主线 CI、缺平台、错架构、混合载荷、篡改、并发覆盖均被拒绝。只用隔离主目录、临时状态、模拟供应商和安装器，不发真实推理。 |
+| 2 · 四目标签名实装 | 两个系统各 x64 / ARM64，逐个核对系统信任、签名时间戳或公证装订、实装、两种混装顺序、升级、回退、卸载和数据保留；完成许可审查和[产品实机验收](product-checklist.md)。 |
+| 3 · 隔离更新演练 | 首发前使用仅限测试环境的较低版本签名安装包作为基线，不对外发布；后续使用上一正式版。测试驱动在隔离环境提供本批次清单和签名原件，验证覆盖安装、仅版本变化、错误签名、断网、缓存损坏、暂停、安装失败及重开核对。保留[不同载荷的服务升级基线](../test/cli-install.mjs)，不能用它替代 App 覆盖升级。 |
+| 4 · 发布恢复演练 | 演练 GitHub 已公开而 npm 发布失败、两边已公开而 CDN 写入失败、旧任务迟到、签名交接中断。确认可按原摘要续跑或撤回推荐后，才启用正式发布。 |

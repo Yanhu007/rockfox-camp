@@ -1,0 +1,341 @@
+name: Camp Production
+run-name: Camp Production · ${{ github.ref_name }}
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: camp-production
+  cancel-in-progress: false
+
+env:
+  CAMP_UPGRADE_BASE: bfd8e2c16414d8156f15926095ad3c7aee36d69d
+  CAMP_WINDOWS_CERT_SHA256: ${{ vars.CAMP_WINDOWS_CERT_SHA256 }}
+  CAMP_FIRST_VERSION: ${{ vars.CAMP_FIRST_VERSION }}
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  prepare:
+    if: github.repository == 'Yanhu007/rockfox-camp' && github.event.created && !github.event.deleted && github.ref_protected && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && vars.CAMP_RELEASE_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    environment: production
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - &node
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24.x
+          package-manager-cache: false
+      - name: Check production tag, source, main CI and provisioning
+        env:
+          CAMP_API_TOKEN: ${{ github.token }}
+          INFISICAL_PROJECT_ID: ${{ vars.INFISICAL_PROJECT_ID }}
+          INFISICAL_IDENTITY_ID: ${{ vars.INFISICAL_IDENTITY_ID }}
+          INFISICAL_REGION: ${{ vars.INFISICAL_REGION || 'us' }}
+          CAMP_CREDENTIALS_READY: ${{ secrets.CSC_LINK != '' && secrets.CSC_KEY_PASSWORD != '' && secrets.APPLE_TEAM_ID != '' && secrets.APPLE_ID != '' && secrets.APPLE_APP_SPECIFIC_PASSWORD != '' && secrets.TAURI_SIGNING_PRIVATE_KEY != '' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD != '' && vars.TAURI_SIGNING_PUBLIC_KEY != '' }}
+          CAMP_FIRST_READY: ${{ secrets.CAMP_FIRST_PUBLISH_TOKEN != '' }}
+        run: |
+          test "$(env -u GH_TOKEN -u GITHUB_TOKEN git rev-parse HEAD)" = "$GITHUB_SHA"
+          env -u GH_TOKEN -u GITHUB_TOKEN git merge-base --is-ancestor HEAD origin/main
+          node scripts/production/github.mjs guard
+      - run: npm run pack:cli
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-part-cli
+          path: dist/rockfox-camp-cli-*.tgz*
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ env.CAMP_UPGRADE_BASE }}
+          path: upgrade-baseline
+          persist-credentials: false
+      - working-directory: upgrade-baseline
+        run: |
+          test "$(env -u GH_TOKEN -u GITHUB_TOKEN git rev-parse HEAD)" = "$CAMP_UPGRADE_BASE"
+          GITHUB_SHA="$CAMP_UPGRADE_BASE" npm run pack:cli
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: upgrade-baseline
+          path: upgrade-baseline/dist/rockfox-camp-cli-*.tgz*
+          if-no-files-found: error
+          retention-days: 7
+
+  windows:
+    needs: prepare
+    strategy: &windows
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, arch: x64 }
+          - { os: windows-11-arm, arch: arm64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - &checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - &native-node
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24.x
+          architecture: ${{ matrix.arch }}
+          package-manager-cache: false
+      - &cli
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: release-part-cli
+          path: dist
+      - run: npm ci --no-audit --no-fund
+      - run: npm run stage:desktop:from-cli
+      - &compile
+        run: node ../../node_modules/@tauri-apps/cli/tauri.js build --ci --no-bundle -- --locked
+        working-directory: apps/desktop
+      - run: node scripts/production/windows.mjs
+      - id: proof
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-path: dist/windows/request.json
+          create-storage-record: false
+      - run: Copy-Item -LiteralPath $env:PROOF -Destination dist\windows\request.jsonl
+        env:
+          PROOF: ${{ steps.proof.outputs.bundle-path }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: sign-windows-${{ matrix.arch }}
+          path: dist/windows
+          retention-days: 1
+          if-no-files-found: error
+
+  macos:
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-26-intel, arch: x64 }
+          - { os: macos-latest, arch: arm64 }
+    runs-on: ${{ matrix.os }}
+    environment: production
+    timeout-minutes: 90
+    steps:
+      - *checkout
+      - *native-node
+      - *cli
+      - &baseline
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: upgrade-baseline
+          path: dist/upgrade-from
+      - run: npm ci --no-audit --no-fund
+      - run: npm run verify:cli
+      - run: npm run stage:desktop:from-cli
+      - *compile
+      - name: Sign, notarize and staple the application and disk image
+        run: bash scripts/production/sign-macos.sh
+        env:
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+      - run: cargo build --locked --manifest-path apps/desktop/Cargo.toml --example webview
+      - run: node node_modules/playwright/cli.js install --only-shell chromium
+      - run: npm run verify:bundle -- --signed --upgrade-from dist/upgrade-from/rockfox-camp-cli-*.tgz
+        env:
+          CAMP_TEST_HOST: ${{ runner.environment }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-part-macos-${{ matrix.arch }}
+          path: |
+            dist/*.dmg*
+            dist/updates/*.app.tar.gz
+            dist/inventories/*.json
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  handoff:
+    name: Wait for local SimplySign batch
+    needs: [windows, macos]
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 48
+    permissions:
+      contents: write
+    steps:
+      - *checkout
+      - *node
+      - run: node scripts/production/github.mjs signingHandoff
+        env:
+          CAMP_API_TOKEN: ${{ github.token }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-part-windows
+          path: dist/signed/*.exe
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  verify-windows:
+    needs: handoff
+    strategy: *windows
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - *checkout
+      - *native-node
+      - *cli
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: release-part-windows
+          path: dist
+      - *baseline
+      - run: npm ci --no-audit --no-fund
+      - run: npm run verify:cli
+      - run: npm run stage:desktop:from-cli
+      - run: cargo build --locked --manifest-path apps/desktop/Cargo.toml --example webview
+      - run: node node_modules/playwright/cli.js install --only-shell chromium
+      - run: npm run verify:bundle -- --signed --upgrade-from dist/upgrade-from/rockfox-camp-cli-*.tgz
+        shell: bash
+        env:
+          CAMP_TEST_HOST: ${{ runner.environment }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-part-verified-${{ matrix.arch }}
+          path: |
+            dist/*.exe.camp.json
+            dist/inventories/*.json
+          if-no-files-found: error
+          retention-days: 7
+
+  assemble:
+    needs: verify-windows
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - *checkout
+      - *node
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: release-part-*
+          merge-multiple: true
+          path: dist
+      - &minisign
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends minisign
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Assemble five receipts and sign and verify all updates
+        run: node scripts/production/package.mjs
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          TAURI_SIGNING_PUBLIC_KEY: ${{ vars.TAURI_SIGNING_PUBLIC_KEY }}
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        id: proof
+        with:
+          subject-checksums: dist/attachments/SHA256SUMS
+          create-storage-record: false
+      - run: cp "$PROOF" dist/attachments/provenance.jsonl
+        env:
+          PROOF: ${{ steps.proof.outputs.bundle-path }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: production
+          path: |
+            dist/primary
+            dist/updates
+            dist/attachments
+            dist/latest.json
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
+
+  github-release:
+    needs: assemble
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - *checkout
+      - *node
+      - &production
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: production
+          path: dist
+      - run: node scripts/production/github.mjs publish
+        env:
+          CAMP_API_TOKEN: ${{ github.token }}
+
+  npm:
+    needs: github-release
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - *checkout
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24.x
+          package-manager-cache: false
+          registry-url: https://registry.npmjs.org
+      - *production
+      - run: node scripts/production/registry.mjs
+        env:
+          CAMP_FIRST_PUBLISH_TOKEN: ${{ github.ref_name == format('v{0}', vars.CAMP_FIRST_VERSION) && secrets.CAMP_FIRST_PUBLISH_TOKEN || '' }}
+
+  cdn:
+    needs: npm
+    runs-on: ubuntu-latest
+    environment: production-cdn
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - *checkout
+      - *node
+      - *production
+      - run: node scripts/production/github.mjs confirmChannels
+        env:
+          CAMP_API_TOKEN: ${{ github.token }}
+      - *minisign
+      - name: Authenticate with Infisical OIDC, verify R2 objects and switch latest.json
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          TAURI_SIGNING_PUBLIC_KEY: ${{ vars.TAURI_SIGNING_PUBLIC_KEY }}
+          INFISICAL_PROJECT_ID: ${{ vars.INFISICAL_PROJECT_ID }}
+          INFISICAL_IDENTITY_ID: ${{ vars.INFISICAL_IDENTITY_ID }}
+          INFISICAL_REGION: ${{ vars.INFISICAL_REGION || 'us' }}
+        with:
+          script: |
+            const { publish } = await import(`${process.env.GITHUB_WORKSPACE}/scripts/production/cdn.mjs`);
+            await publish(core);

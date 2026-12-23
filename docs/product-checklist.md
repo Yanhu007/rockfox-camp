@@ -100,7 +100,13 @@
 - [ ] **M4.3** Windows x64/ARM64 NSIS 实装、签名及时间戳；macOS x64/ARM64 DMG 实装、签名、公证及装订；核查再分发许可。
 - [x] **M4.4a** [候选依赖清单](ci-and-release.md#候选依赖清单)绑定归档、版本、源码和平台，筛除作者、机器路径和下载地址。Windows x64 临时安装实测 CLI 解析到 40 个 npm 组件，解包 App 核对 40 个 npm 组件、229 个 Cargo 普通依赖和 4 个本机库。CI 分目标保存，不代表许可或发布审批通过。
 - [x] **M4.4b** [发布中断的只读核对](ci-and-release.md#渠道中断后的离线核对)验证五份本地制品、npm 完整性和 GitHub 标签及安装资产。[合成演练](../test/release.test.mjs)覆盖单侧缺失、部分公开、待审批、重复资产、摘要冲突和退出码，不实际发布或修改标签。
-- [ ] **M4.4** npm 所有权与 OIDC、受保护环境、GitHub Release 草稿、来源证明、依赖清单、审批及渠道部分失败恢复演练。
+- [x] **M4.4c.1** [Production 工作流](../.github/workflows/release.yml)与[本机签名助手](../scripts/production/local.mjs)接线。[离线测试](../test/production.test.mjs)覆盖批次错配、npm 冲突、CDN 字节校验、条件切换及旧任务拒绝。Windows 上用临时测试密钥验证四个更新目标的 Tauri 签名与 Minisign 复验，不是持证人签名或正式分发。
+- [x] **M4.4c.2** [Camp CDN 目录与 Infisical 接入](release-and-updates.md#infisical-与-r2)：[离线回归](../test/production.test.mjs)核对 `apps/camp/production/` 的 12 个版本文件和唯一更新指针，模拟 OIDC、五项按名读取、端点错配、外部凭据隔离和跨目录拒绝。未使用真实云端凭据，线上写入和回读另验。
+- [x] **M4.4c.3** [R2 真实前缀清理演练](release-and-updates.md#r2-版本目录与清理)：仅在授权的 `test/` 下验证三版保留两版、手建目录占位及控制台删除。最终 R2 与界面均无残留。使用本机授权，不代表 Actions OIDC 或正式发布已验证。
+- [ ] **M4.4c.4** 正式发布成功后自动保留当前和上一成功版本；失败、并发切换或对象归属不明时不得误删。
+- [x] **M4.4c.5** [发布提示词](../.github/prompts/release.prompt.md)和[只读预检](../scripts/production/preflight.mjs)。首次运行时发现签名指纹缺失会直接中止并打印调用栈；改为汇总本机身份、保护规则、环境、签名与 npm 首发配置缺项。[回归](../test/production.test.mjs)核对只列密钥名、不读取值。未通过预检不得创建标签。
+- [ ] **M4.4c** [正式发布](release-and-updates.md#发布操作)实测：受保护标签、同提交主线 CI、一次本机 SimplySign 授权和四目标签后实装通过后，自动公开 GitHub 正式版和 npm `latest`，最后切换 CDN。验证超时和按摘要续跑。
+- [ ] **M4.4** 核实 npm 所有权与 OIDC、受保护环境、GitHub 不可变发布、来源证明、依赖许可及部分失败恢复。
 - [x] **M4.5a** Windows x64 [双归档演练](ci-and-release.md#跨版本升级演练)：已实装 `8b6340a` → `7b154cd`、`7b154cd` → `e2cc626`，验证共享实例、失败恢复、兼容回退、损坏副本修复、依次卸载两个 CLI 后用户数据及私有备份字节不变。三个提交均为 `0.1.0`，以不同的源码提交和载荷摘要区分；使用模拟上游和启动登记。Windows/macOS Node 24 CI 增设固定基线，不代表签名 App 已完成升级。
 - [x] **M4.5a.1** [归档读取回归](../test/release.test.mjs)覆盖清单读取和 App 实际解包。Windows 系统 tar 与 Git Bash 的 GNU tar 均从本地文件句柄读取，避免将盘符解析为主机。
 - [x] **M4.5b** [跨产品版本切换](../test/verify-desktop-package.mjs)在 Windows x64 隔离目录通过：`7b154cd` CLI 启动，`b4ffe4e` 未注册的 Release App 复用并切换共享服务，WebView2 前后均进入工作台，旧 CLI 回退。移除两份来源后新 CLI 仍能访问同一回退实例。四个安装目标接入 CI，签名安装器覆盖升级另验。
@@ -108,7 +114,8 @@
 - [x] **M4.5b.2a** [Windows ARM64 对照](https://github.com/Yanhu007/rockfox-camp/actions/runs/50876809137/job/157037964966)确认独立 STA 命令和私有 ACL 通过，但原 `7b154cd` 归档无法自行建立服务。固定首个通过该前置检查的 `bfd8e2c` 为共同基线。[另一次冷启动](https://github.com/Yanhu007/rockfox-camp/actions/runs/50878386359/job/157043494512)超出旧的共用时限，改为单独核算默认冷启动和执行时间，显式命令时限仍覆盖两段。
 - [x] **M4.5b.2** [Windows ARM64 实装记录](https://github.com/Yanhu007/rockfox-camp/actions/runs/50881970612/job/157055887725)：在 Windows 11 ARM64 从 `bfd8e2c` 切换至 `30bdef5`。原生 Worker、私有 ACL、双顺序 NSIS 安装、App 升级共享 Server、旧 CLI 回退及移除两个来源后查询均成功。该作业未签名，不代表早期 `7b154cd` 可在 ARM64 启动或当前整个矩阵已通过。
 - [x] **M4.5c** [同一修订的四目标实装演练](#四目标实装演练)九项均通过。Windows 和 macOS 的 x64/ARM64 使用同一个 CLI 候选，完成安装、混装、共享服务升级与回退、卸载及保留查询。未执行签名 App 的覆盖安装。
-- [ ] **M4.5** 全新安装、双端混装、升级、兼容回退、卸载和用户数据保留演练。稳定发布须另行审批，本清单不授权直接发布。
+- [ ] **M4.5d** [四目标自动更新演练](release-and-updates.md#首发放行条件)：在隔离环境用旧签名 App 更新到待发布的正式版并重开核对，覆盖非正式版本拒绝、撤回和安装失败；验证 CLI 独立更新、共享服务不中断、另行确认切换和兼容回退。
+- [ ] **M4.5** 全新安装、双端混装、升级、兼容回退、卸载和用户数据保留演练。由维护者明确发起正式发布，本清单不授权直接发布。
 
 ### 四目标实装演练
 

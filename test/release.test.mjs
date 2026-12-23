@@ -5,12 +5,13 @@ import { createHash } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import source from '../package.json' with { type: 'json' };
 import { copyWindowsDependencies } from '../packages/bootstrap/dependencies.mjs';
 import { describePayload, verifyPayload } from '../packages/bootstrap/payload.mjs';
 import { cargoComponents, npmComponents } from '../scripts/inventory.mjs';
 import { reconcileRelease } from '../scripts/reconcile-release.mjs';
+import { prepareBundle, signingRequest } from '../scripts/production/windows.mjs';
 import { artifactName, assembleRelease, extractCliArchive, recordApp, recordArtifact, releaseManifest } from '../scripts/release.mjs';
 
 const revision = process.env.GITHUB_SHA ?? 'a'.repeat(40);
@@ -53,6 +54,12 @@ test('release names retain the prerelease, product, platform and architecture', 
   }
   for (const target of ['x64', 'win32-x64', 'macos', 'windows-x86']) {
     assert.throws(() => artifactName(version, target), /target/);
+  }
+});
+
+test('only a stable version can become a production manifest, even if its tag matches', () => {
+  for (const version of ['1.2.3-rc.1', '1.2.3-dev', '1.2.3+build', '1.02.3']) {
+    assert.throws(() => assembleRelease([], { version, tag: `v${version}`, revision }), /production tag/);
   }
 });
 
@@ -141,6 +148,17 @@ test('five records bind the actual files, shared payload, native architectures a
     await writeFile(node, header(target));
     if (windows) await checkWindowsModules(root, runtime, target, record);
     records.push(await record());
+    if (target === 'windows-x64') await t.test('the local signer refuses a different run or modified native input', async () => {
+      const folder = join(root, 'handoff');
+      const input = join(folder, 'input');
+      await cp(installed, input, { recursive: true });
+      const run = { revision, runId: '123' };
+      const request = await signingRequest(input, target, run);
+      await writeFile(join(folder, 'request.json'), JSON.stringify(request));
+      await assert.rejects(prepareBundle(folder, target, { ...run, runId: '124' }), /Signing input changed/);
+      await writeFile(join(input, 'rockfox-camp.exe'), Buffer.concat([header(target), Buffer.from('changed')]));
+      await assert.rejects(prepareBundle(folder, target, run), /Signing input changed/);
+    });
   }
   const release = await releaseManifest(dir, tag, revision);
   assert.deepEqual(release.artifacts.map(a => a.name), records.map(a => a.name));
@@ -163,6 +181,9 @@ test('five records bind the actual files, shared payload, native architectures a
     const promoted = { ...npm, 'dist-tags': { latest: version } };
     assert.equal((await check({ npm: promoted })).status, 'hold');
     assert.equal((await check({ npm: promoted, github: visible })).status, 'visible-on-both');
+    const production = { format: 1, tag, revision, npm: promoted, github: visible };
+    assert.equal((await reconcileRelease(dir, tag, revision, production)).status, 'visible-on-both');
+    assert.equal((await reconcileRelease(dir, tag, revision, { ...production, npm })).status, 'hold');
     await assert.rejects(check({ npm: undefined }), /observation/);
     await assert.rejects(check({ github: { ...github, tagCommit: 'unexpected' } }), /observation/);
     await assert.rejects(check({ npm: { ...npm, dist: { integrity: 'different' } } }), /integrity conflict/);
