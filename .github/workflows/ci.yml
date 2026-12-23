@@ -123,8 +123,6 @@ jobs:
       matrix:
         include:
           - os: macos-latest
-            node: 22.12.0
-          - os: macos-latest
             node: 24.x
           - os: windows-latest
             node: 24.x

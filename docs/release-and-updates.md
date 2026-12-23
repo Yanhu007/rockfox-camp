@@ -143,7 +143,7 @@ flowchart TD
 
 | 阶段 | 输入、行为与放行条件 |
 |---|---|
-| 日常检查 | [ci.yml](../.github/workflows/ci.yml) 保持只读。PR、`main` 和普通手动检查无签名、OIDC 发布或 CDN 写权限。保留 Windows / macOS 双架构实装、Node 22.12 / 24 回归、已安装包 Chromium / WebKit 和 Linux 可移植检查。 |
+| 日常检查 | [ci.yml](../.github/workflows/ci.yml) 保持只读。PR、`main` 和普通手动检查无签名、OIDC 发布或 CDN 写权限。[发布检查](../scripts/production/identity.mjs)要求同一提交的八项均通过：一份共用归档、三组 Node 24 网关验证（含双浏览器及 Linux 可移植检查）和 Windows / macOS 双架构实装。 |
 | 标签构建 | 复用现有步骤，不提权复用 PR 产物。锁定工具和依赖，记录运行器、Node、Rust、Tauri 和工作流版本。`pack:cli` 生成一次当前 `.tgz` 与 `.camp.json`，四个原生作业均执行 `stage:desktop:from-cli`。历史升级基线在独立目录，仅作输入。 |
 | 原生装配 | 拆开 [Tauri 编译与封装](https://v2.tauri.app/distribute/#bundling)。无密钥作业生成目标程序、运行资源、逐文件摘要和来源证明；受保护步骤只接收已核验的本批输入。正式路径缺签名或公证即失败，不能回退到日常 `--no-sign`。 |
 | 签后验收 | 在对应架构 GitHub 托管机用 `verify:cli`、`verify:bundle -- --signed --upgrade-from …` 验收最终字节。核对主程序、内置 Node、Windows 原生库、Broker 装载、Portal、双顺序混装与共享服务回退。这不替代单独的旧签名 App → 新签名 App 覆盖升级验收。 |

@@ -59,7 +59,7 @@ export function releaseRun() {
 }
 
 export function checkMainCI(run, jobs, revision) {
-  const expected = ['payload', 'gateway (macos-latest, 22.12.0)', 'gateway (macos-latest, 24.x)',
+  const expected = ['payload', 'gateway (macos-latest, 24.x)',
     'gateway (ubuntu-latest, 24.x)', 'gateway (windows-latest, 24.x)', 'desktop (windows-latest, x64)',
     'desktop (windows-11-arm, arm64)', 'desktop (macos-26-intel, x64)', 'desktop (macos-latest, arm64)'];
   if (run?.head_sha !== revision || run.head_branch !== 'main' || run.event !== 'push'

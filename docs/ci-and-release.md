@@ -1,6 +1,6 @@
 # CI 与发布规范
 
-**现状：** [Gateway CI](../.github/workflows/ci.yml) 定义了 PR、`main` 推送和手动触发的检查。macOS 使用 Node 22.12 和 24 执行全量回归，在 Node 24 上从独立安装包运行 Chromium、WebKit；Windows 使用 Node 24 执行全量回归，Ubuntu 使用 Node 24 做构建、客户端可移植契约和模拟 Broker 测试。桌面候选按 Windows、macOS 的 x64 与 ARM64 分别在本机架构构建。以对应提交的实际运行结果为准，未运行不算通过。根包保持 `private: true`，不执行 `npm publish`，不创建 Release，也不自动部署到用户设备。
+**现状：** [Gateway CI](../.github/workflows/ci.yml) 在 PR、`main` 推送和手动触发时运行八项检查：一次共用归档、三组 Node 24 网关检查、四个原生桌面目标。macOS 和 Windows 执行全量回归，macOS 还从独立安装包运行 Chromium、WebKit；Ubuntu 做构建、客户端可移植契约和模拟 Broker 测试。桌面候选按 Windows、macOS 的 x64 与 ARM64 分别在本机架构构建。以对应提交的实际运行结果为准，未运行不算通过。根包保持 `private: true`，不执行 `npm publish`，不创建 Release，也不自动部署到用户设备。
 
 **App 正式发布（默认关闭）：** [Camp App Production](../.github/workflows/release.yml) 只处理受保护的 `vX.Y.Z` 标签。完成[一次性配置](release-and-updates.md#一次性配置)后，在 Windows 用[本机助手](release-and-updates.md#发布操作)发起发布。正常流程只在本机输入一次 SimplySign 验证码。四目标验签、实装和汇总完成后，Actions 自动公开 GitHub Release，再上传并核对 R2/CDN。App 使用本次构建的内部 CLI 归档，不依赖 npm 上的同名包。
 
@@ -128,7 +128,7 @@ Cargo 增量复制资源不会清除旧文件。如果开发构建报 `Unexpecte
 | 合入 `main` | 在干净工作区重复代码检查，并从实际安装包验证入口和资源 | 不依赖源码目录或其 `node_modules` |
 | 正式标签 | 核对版本、源码与主线 CI，签名后对同一批文件做实装与回退检查 | 授权维护者发起发布，四目标有效才自动交付；不再等待草稿审批 |
 
-建议矩阵覆盖 macOS、Windows，包含声明的最低 Node 版本和当前支持的 LTS。自动化只使用模拟账户、模拟上游和临时目录，不读取真实凭据、不调用 `login-*`、不连接真实计费服务、不写桌面配置。PR 检查只需仓库只读权限，不持有发布凭据。
+为减少 macOS ARM64 运行器占用，常规 CI 不再单独验证 Node 22.12.0。[最低运行版本](../package.json)仍为 22.12.0，不能把 Node 24 的结果当作最低版本的兼容性证据。自动化只使用模拟账户、模拟上游和临时目录，不读取真实凭据、不调用 `login-*`、不连接真实计费服务、不写桌面配置。PR 检查只需仓库只读权限，不持有发布凭据。
 
 在仓库根目录执行，每步失败立即停止并保留脱敏原因：
 
