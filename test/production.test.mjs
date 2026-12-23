@@ -10,7 +10,7 @@ import { latestKey, marker, tag, version } from '../scripts/production/identity.
 import { checkReleaseIdentities, loadMacOSCredentials, loadR2Credentials, loadTauriCredentials,
   workstationEmail } from '../scripts/production/infisical.mjs';
 import { verifyAsset, verifyDraft } from '../scripts/production/github.mjs';
-import { checkNpm } from '../scripts/production/registry.mjs';
+import { checkNpm, npmRun } from '../scripts/production/registry.mjs';
 import { preflight } from '../scripts/production/preflight.mjs';
 
 test('Windows bootstrap installs missing tools, authenticates and recovers without touching a dirty checkout',
@@ -26,15 +26,16 @@ test('Windows bootstrap installs missing tools, authenticates and recovers witho
     });
   });
 
-test('first release preflight reports missing protections and provisioning together without reading secret values', async () => {
+test('App preflight reports missing protections without requiring npm provisioning or secret access', async () => {
   const revision = 'a'.repeat(40);
   const resources = { 'branches/main': { commit: { sha: revision }, protected: false }, rulesets: [],
     'immutable-releases': { enabled: false }, 'actions/workflows': { workflows: [] }, environments: { environments: [] } };
   const { issues } = await preflight({
-    revision, api: path => resources[path], registry: async () => null,
+    revision, api: path => resources[path],
     git: command => command === 'remote' ? 'https://github.com/Yanhu007/rockfox-camp.git' : '',
     gh(command, ...args) {
       if (command === 'api') return 'Yanhu007';
+      assert.equal(command, 'variable');
       assert.equal(args[0], 'list');
       assert.deepEqual(args.slice(-2), ['--json', 'name']);
       return '[]';
@@ -42,17 +43,19 @@ test('first release preflight reports missing protections and provisioning toget
   });
   const report = issues.join('\n');
   assert(!report.includes('CSC_LINK') && !report.includes('TAURI_SIGNING_PRIVATE_KEY'));
+  assert.doesNotMatch(report, /CAMP_FIRST_|npm/i);
   for (const field of ['CERTUM_EMAIL', 'CAMP_WINDOWS_CERT_SHA256', 'production-cdn', 'production-macos', 'release.yml',
     'INFISICAL_MACOS_PROJECT_ID', 'INFISICAL_MACOS_IDENTITY_ID', 'INFISICAL_CDN_PROJECT_ID', 'INFISICAL_CDN_IDENTITY_ID',
     'production-tauri', 'INFISICAL_TAURI_PROJECT_ID', 'INFISICAL_TAURI_IDENTITY_ID', 'INFISICAL_WINDOWS_PROJECT_ID',
-    'CAMP_FIRST_VERSION', 'CAMP_FIRST_PUBLISH_TOKEN', 'CAMP_RELEASE_ENABLED']) {
+    'CAMP_RELEASE_ENABLED']) {
     assert(report.includes(field), field);
   }
 });
 
-test('a recovered workstation is not publication approval; a branch rule cannot substitute for a tag', async () => {
+test('App release and recovery keep the tag gate but need neither an npm account nor registry access', async t => {
+  t.mock.method(globalThis, 'fetch', () => assert.fail('App preflight must not query a registry'));
   const revision = '1'.repeat(40);
-  const env = { ...infisical().env, CAMP_WINDOWS_CERT_SHA256: 'b'.repeat(64), CAMP_FIRST_VERSION: version };
+  const env = { ...infisical().env, CAMP_WINDOWS_CERT_SHA256: 'b'.repeat(64) };
   const policy = { type: 'tag', name: 'v*.*.*' };
   const resources = { 'branches/main': { commit: { sha: revision }, protected: true },
     rulesets: [{ target: 'tag', enforcement: 'active' }], 'immutable-releases': { enabled: true },
@@ -60,25 +63,38 @@ test('a recovered workstation is not publication approval; a branch rule cannot 
     environments: { environments: ['production', 'production-macos', 'production-cdn', 'production-tauri']
       .map(name => ({ name, deployment_branch_policy: { custom_branch_policies: true } })) } };
   const options = {
-    revision, registry: async () => null,
+    revision,
     api: path => resources[path] ?? { total_count: 1, branch_policies: [policy] },
     git: command => command === 'remote' ? 'https://github.com/Yanhu007/rockfox-camp.git' : '',
-    gh(command, action, key, ...args) {
+    gh(command, action, key) {
       if (command === 'api') return 'Yanhu007';
-      if (command === 'secret') {
-        assert.deepEqual(args.slice(-2), ['--env', 'production']);
-        return '[]';
-      }
       assert.equal(command, 'variable');
       return action === 'list' ? JSON.stringify(Object.keys(env).map(name => ({ name }))) : env[key];
     },
   };
   const restored = await preflight({ ...options, restoring: true });
   assert.deepEqual(restored.issues, []);
-  assert.match(restored.publishIssues.join(' '), /CAMP_FIRST_PUBLISH_TOKEN.*CAMP_RELEASE_ENABLED/);
-  assert.match((await preflight(options)).issues.join(' '), /CERTUM_EMAIL.*CAMP_FIRST_PUBLISH_TOKEN/);
+  assert.match(restored.publishIssues.join(' '), /CAMP_RELEASE_ENABLED/);
+  assert.match((await preflight(options)).issues.join(' '), /CERTUM_EMAIL.*CAMP_RELEASE_ENABLED/);
+  env.CAMP_RELEASE_ENABLED = 'true';
+  assert.deepEqual((await preflight({ ...options, email: 'test@example.invalid' })).issues, []);
   policy.type = 'branch';
   assert.match((await preflight({ ...options, restoring: true })).issues.join(' '), /production-tauri/);
+});
+
+test('npm only accepts its own enabled manual release for this exact version on protected main', () => {
+  const env = { GITHUB_REPOSITORY: 'Yanhu007/rockfox-camp', GITHUB_REF: 'refs/heads/main',
+    GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_REF_PROTECTED: 'true', GITHUB_SHA: '1'.repeat(40),
+    GITHUB_WORKFLOW_REF: 'Yanhu007/rockfox-camp/.github/workflows/release-npm.yml@refs/heads/main',
+    GITHUB_ACTOR: 'Yanhu007', GITHUB_TRIGGERING_ACTOR: 'Yanhu007', CAMP_NPM_VERSION: version,
+    CAMP_NPM_RELEASE_ENABLED: 'true' };
+  assert.equal(npmRun(env), env.GITHUB_SHA);
+  for (const change of [
+    { CAMP_NPM_RELEASE_ENABLED: undefined, CAMP_RELEASE_ENABLED: 'true' },
+    { GITHUB_REF: `refs/tags/${tag}`, GITHUB_EVENT_NAME: 'push' },
+    { GITHUB_WORKFLOW_REF: env.GITHUB_WORKFLOW_REF.replace('release-npm', 'release') },
+    { GITHUB_REF_PROTECTED: 'false' }, { GITHUB_TRIGGERING_ACTOR: 'someone-else' }, { CAMP_NPM_VERSION: `${version}-rc.1` },
+  ]) assert.throws(() => npmRun({ ...env, ...change }));
 });
 
 test('the signing draft must belong to this exact run; an existing asset cannot be silently replaced', () => {

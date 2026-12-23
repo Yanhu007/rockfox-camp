@@ -1,0 +1,74 @@
+name: Camp CLI · npm
+run-name: Camp CLI · npm · ${{ inputs.version }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Exact CLI version on protected main (X.Y.Z)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: camp-npm-production
+  cancel-in-progress: false
+
+env:
+  CAMP_NPM_VERSION: ${{ inputs.version }}
+  CAMP_NPM_RELEASE_ENABLED: ${{ vars.CAMP_NPM_RELEASE_ENABLED }}
+
+jobs:
+  verify-cli:
+    if: github.repository == 'Yanhu007/rockfox-camp' && github.ref == 'refs/heads/main' && github.ref_protected && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && vars.CAMP_NPM_RELEASE_ENABLED == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - &checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24.x
+          package-manager-cache: false
+      - run: node scripts/production/registry.mjs guard
+        env:
+          CAMP_API_TOKEN: ${{ github.token }}
+      - run: npm run pack:cli
+      - run: npm run verify:cli
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: verified-cli
+          path: dist/rockfox-camp-cli-*.tgz*
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: verify-cli
+    runs-on: ubuntu-latest
+    environment: production-npm
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - *checkout
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24.x
+          package-manager-cache: false
+          registry-url: https://registry.npmjs.org
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: verified-cli
+          path: dist
+      - run: node scripts/production/registry.mjs publish
+        env:
+          CAMP_FIRST_VERSION: ${{ vars.CAMP_FIRST_VERSION }}
+          CAMP_FIRST_PUBLISH_TOKEN: ${{ inputs.version == vars.CAMP_FIRST_VERSION && secrets.CAMP_FIRST_PUBLISH_TOKEN || '' }}

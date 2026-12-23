@@ -11,6 +11,7 @@ import { copyWindowsDependencies } from '../packages/bootstrap/dependencies.mjs'
 import { describePayload, verifyPayload } from '../packages/bootstrap/payload.mjs';
 import { cargoComponents, npmComponents } from '../scripts/inventory.mjs';
 import { reconcileRelease } from '../scripts/reconcile-release.mjs';
+import { appManifest } from '../scripts/production/package.mjs';
 import { prepareBundle, signingRequest } from '../scripts/production/windows.mjs';
 import { artifactName, assembleRelease, extractCliArchive, recordApp, recordArtifact, releaseManifest } from '../scripts/release.mjs';
 
@@ -163,6 +164,23 @@ test('five records bind the actual files, shared payload, native architectures a
   const release = await releaseManifest(dir, tag, revision);
   assert.deepEqual(release.artifacts.map(a => a.name), records.map(a => a.name));
   assert.equal(release.payloadSha256, camp.payloadSha256);
+  await t.test('the App manifest and recovery snapshot bind four installers without claiming an npm release', async () => {
+    const app = appManifest(release);
+    assert.equal(app.payloadArchiveSha256, records[0].sha256);
+    assert.deepEqual(app.artifacts.map(a => a.name), records.slice(1).map(a => a.name));
+    assert(!JSON.stringify(app).includes('.tgz'));
+    const assets = app.artifacts.map(({ name, size, sha256 }) => ({ name, size, state: 'uploaded', digest: `sha256:${sha256}` }));
+    const github = { tag_name: tag, tagCommit: revision, draft: false, prerelease: false, immutable: true, assets };
+    const snapshot = { format: 2, channel: 'app', tag, revision, github };
+    const check = changes => reconcileRelease(dir, tag, revision, { ...snapshot, github: { ...github, ...changes } });
+    assert.deepEqual(await check({}), { tag, revision, github: 'published', missing: [], status: 'app-published' });
+    for (const change of [{ draft: true }, { prerelease: true }, { immutable: false }]) {
+      assert.equal((await check(change)).status, 'hold');
+    }
+    assert.deepEqual((await check({ assets: assets.slice(1) })).missing, ['windows-x64']);
+    await assert.rejects(check({ assets: [{ ...assets[0], digest: 'sha256:wrong' }] }), /asset conflict/);
+    await assert.rejects(reconcileRelease(dir, tag, revision, { ...snapshot, npm: null }), /observations/);
+  });
   await t.test('offline channel reconciliation pauses partial promotion and rejects immutable conflicts', async () => {
     const integrity = `sha512-${createHash('sha512').update(await readFile(cli)).digest('base64')}`;
     const npm = { name: 'rockfox-camp-cli', version, dist: { integrity }, 'dist-tags': { candidate: version } };

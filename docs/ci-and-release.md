@@ -2,7 +2,9 @@
 
 **现状：** [Gateway CI](../.github/workflows/ci.yml) 定义了 PR、`main` 推送和手动触发的检查。macOS 使用 Node 22.12 和 24 执行全量回归，在 Node 24 上从独立安装包运行 Chromium、WebKit；Windows 使用 Node 24 执行全量回归，Ubuntu 使用 Node 24 做构建、客户端可移植契约和模拟 Broker 测试。桌面候选按 Windows、macOS 的 x64 与 ARM64 分别在本机架构构建。以对应提交的实际运行结果为准，未运行不算通过。根包保持 `private: true`，不执行 `npm publish`，不创建 Release，也不自动部署到用户设备。
 
-**正式发布（默认关闭）：** 独立的 [Camp Production](../.github/workflows/release.yml) 只处理受保护的 `vX.Y.Z` 标签。完成[一次性配置](release-and-updates.md#一次性配置)后，在 Windows 用[本机助手](release-and-updates.md#发布操作)发起发布。正常流程只在本机输入一次 SimplySign 验证码。四目标验签、实装和汇总完成后，Actions 自动公开 GitHub Release、发布 `rockfox-camp-cli` 到 npm `latest`，再上传并核对 R2/CDN。下文的「候选包」指内部验收制品，不是公开版本；`npm pack` 仍打包私有根包 `rockfox-camp`。
+**App 正式发布（默认关闭）：** [Camp App Production](../.github/workflows/release.yml) 只处理受保护的 `vX.Y.Z` 标签。完成[一次性配置](release-and-updates.md#一次性配置)后，在 Windows 用[本机助手](release-and-updates.md#发布操作)发起发布。正常流程只在本机输入一次 SimplySign 验证码。四目标验签、实装和汇总完成后，Actions 自动公开 GitHub Release，再上传并核对 R2/CDN。App 使用本次构建的内部 CLI 归档，不依赖 npm 上的同名包。
+
+**CLI 发布（暂缓）：** [Camp CLI · npm](../.github/workflows/release-npm.yml) 只接受受保护 `main` 上的手动请求，使用[独立开关、授权和归档](release-and-updates.md#cli-独立发布)。`npm pack` 仍只在本地打包，不能替代发布。
 
 **更换签名电脑：** 使用[Windows 独立恢复入口](release-and-updates.md#新电脑恢复发布环境)。已在专用 `main` 检出时可运行 `npm.cmd run release:restore`。退出码 `2` 表示本机配置已恢复但发布条件未满足，不能据此打标签。
 
@@ -48,32 +50,27 @@ npm run --silent release:manifest -- --dir "$ARTIFACTS" --tag "$TAG" --revision 
 
 ### 渠道中断后的离线核对
 
-先暂停后续发布和 CDN 更新。保留原制品、构建记录和标签，从已获授权的 npm 与 GitHub 界面取得同一版本的**最新**只读结果，整理为工作区外的 JSON。命令不会联网、读取凭据、发布或重试。不能确认的字段不能填成“不存在”。
+App 中断时暂停后续 App 发布和 CDN 更新。保留原制品、构建记录和标签，从 GitHub 获取本次标签和安装包的**最新**只读结果，整理为工作区外的 JSON。命令不会联网、读取凭据、发布或重试。不能确认的字段不能填成“不存在”。
 
 ```json
 {
-  "format": 1,
+  "format": 2,
+  "channel": "app",
   "tag": "v0.1.0",
   "revision": "<完整源码提交>",
-  "npm": null,
   "github": null
 }
 ```
 
-`null` 仅用于确已核实该版本或 Release 不存在的情况。正式发布不使用 `candidateTag`，[核对工具](../scripts/reconcile-release.mjs)仍可读取带该字段的旧快照。已存在时用以下字段替换相应的 `null`，不要复制完整响应或任何授权信息。
-
-| 字段 | 内容 |
-|---|---|
-| `npm` | `{ "name": "rockfox-camp-cli", "version": "0.1.0", "dist": { "integrity": "sha512-…" }, "dist-tags": { "latest": "0.1.0" } }`。用实际版本的完整性值和当前标签映射，不以版本号相同代替文件一致。 |
-| `github` | `{ "tag_name": "v0.1.0", "tagCommit": "<标签指向的提交>", "draft": false, "prerelease": false, "assets": [] }`。`tagCommit` 使用解析标签后的实际提交，不填分支名。`assets` 列出该次发布的全部 App 安装包，每项保留 `name`、`size`（字节）、`state` 和 `digest`（`sha256:…`）。不列源码包和另行审核的证明附件。 |
+`null` 仅用于确已核实 Release 不存在的情况。否则填入 `{ "tag_name": "v0.1.0", "tagCommit": "<标签指向的提交>", "draft": false, "prerelease": false, "immutable": true, "assets": [] }`，使用线上实际值。`assets` 仅列 App 安装包，每项保留 `name`、`size`（字节）、`state` 和 `digest`（`sha256:…`）。证明附件另行核对，不复制授权信息。
 
 ```sh
 npm run --silent release:reconcile -- --dir "$ARTIFACTS" --tag "$TAG" --revision "$SHA" --snapshot "$SNAPSHOT"
 ```
 
-[核对命令](../scripts/reconcile-release.mjs)首先重验五份本地制品。退出码 `1` 表示输入、标签、资产状态或摘要冲突，停止处理，不覆盖制品、不移动标签。退出码 `2` 表示保持暂停：`not-staged` 表示两端均无该版本，`incomplete` 列出缺失目标，`hold` 表示两端状态不一致。只有 GitHub 草稿、尚未发布 npm 时，`incomplete` 列出 `cli` 是预期结果，不要为得到旧流程的 `awaiting-approval` 而提前发布。每次处理后重新获取快照。
+[核对命令](../scripts/reconcile-release.mjs)首先重验内部归档和四个安装包。退出码 `1` 表示输入、标签、资产状态或摘要冲突，停止处理，不覆盖制品、不移动标签。退出码 `2` 表示保持暂停：`not-staged` 表示尚无 Release，`incomplete` 列出缺失的安装包，`hold` 表示还不是不可变正式版。
 
-只有两边均可见且完整性一致时返回 `visible-on-both`（退出码 `0`）。这不是发布许可，离线快照不能证明线上现状、签名、来源或审批。CI 使用合成归档和渠道结果演练，不接触真实发布端点。
+只有不可变正式版的四个安装包均匹配时才返回 `app-published`（退出码 `0`），不代表 CDN 已切换或已取得发布许可。旧版 `format: 1` 双渠道历史快照仍按原有 `visible-on-both` 规则核对，不能用于判断当前 App 是否放行。
 
 ## 桌面开发版
 

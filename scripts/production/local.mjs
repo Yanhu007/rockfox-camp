@@ -46,7 +46,7 @@ if (remote && !remote.split(/\r?\n/).includes(`${revision}\t${ref}^{}`)) {
   (restoring ? report.publishIssues : issues).push('远端标签与当前提交不一致');
 }
 if (issues.length) {
-  console.error(`Camp ${tag} 发布预检未通过，未写入任何渠道：\n- ${issues.join('\n- ')}\n参见 docs/release-and-updates.md`);
+  console.error(`Camp App ${tag} 发布预检未通过，未写入任何渠道：\n- ${issues.join('\n- ')}\n参见 docs/release-and-updates.md`);
   process.exit(1);
 }
 const signing = { ...env, CAMP_WINDOWS_CERT_SHA256: cert, CERTUM_EMAIL: email };
@@ -95,7 +95,7 @@ execFileSync('cargo', ['metadata', '--locked', '--no-deps', '--format-version', 
   { env, cwd: join('apps', 'desktop'), stdio: ['ignore', 'ignore', 'inherit'] });
 if (checkOnly) {
   if (restoring) restoreWorkstation();
-  else console.log(`Camp ${tag} 配置预检通过。未打标、签名或发布。`);
+  else console.log(`Camp App ${tag} 配置预检通过。未打标、签名或发布。`);
   process.exit(process.exitCode ?? 0);
 }
 
@@ -168,8 +168,8 @@ function finished() {
   if (job.status !== 'completed') return false;
   if (job.conclusion !== 'success') throw new Error(`Release ${job.conclusion}: ${workflow.html_url}`);
   const { jobs } = api(`actions/runs/${runId}/jobs?per_page=100`);
-  if (!jobs.some(item => item.name === 'cdn' && item.conclusion === 'success')) {
-    throw new Error('CDN publication was not completed; check tag protections and workflow configuration');
+  if (!['github-release', 'cdn'].every(name => jobs.some(item => item.name === name && item.conclusion === 'success'))) {
+    throw new Error('App publication was not completed; check GitHub Release and CDN jobs');
   }
   return true;
 }
@@ -196,5 +196,5 @@ if (ready !== true && ready.draft && !windows.every(target => ready.assets.some(
     await rm(root, { recursive: true, force: true, maxRetries: 5 });
   }
 }
-await waitFor('Waiting for signed installation, GitHub, npm and CDN verification', 120, finished);
-console.log(`Rockfox Camp ${tag} published: ${workflow.html_url}`);
+await waitFor('Waiting for signed installation, GitHub Release and CDN verification', 120, finished);
+console.log(`Rockfox Camp App ${tag} published: ${workflow.html_url}`);

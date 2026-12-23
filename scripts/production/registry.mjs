@@ -1,11 +1,26 @@
 import { execFileSync } from 'node:child_process';
+import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
-import { CLI_PACKAGE } from '../../packages/bootstrap/payload.mjs';
-import { compareVersion, releaseRun, version } from './identity.mjs';
-import { checkPackage, cli, integrity } from './package.mjs';
+import { checkRevision, CLI_PACKAGE } from '../../packages/bootstrap/payload.mjs';
+import { artifactName, checkReleaseTag, cliIntegrity, verifyCliArchive } from '../release.mjs';
+import { verifyMainCI } from './github.mjs';
+import { compareVersion, owner, repository, version } from './identity.mjs';
 
 const registry = 'https://registry.npmjs.org';
+
+export function npmRun(env = process.env) {
+  if (env.CAMP_NPM_RELEASE_ENABLED !== 'true' || env.GITHUB_REPOSITORY !== repository
+    || env.GITHUB_EVENT_NAME !== 'workflow_dispatch' || env.GITHUB_REF !== 'refs/heads/main'
+    || env.GITHUB_REF_PROTECTED !== 'true' || env.GITHUB_ACTOR !== owner || env.GITHUB_TRIGGERING_ACTOR !== owner
+    || env.GITHUB_WORKFLOW_REF !== `${repository}/.github/workflows/release-npm.yml@refs/heads/main`) {
+    throw new Error('npm publishing requires the enabled CLI workflow dispatched by the owner on protected main');
+  }
+  checkRevision(env.GITHUB_SHA);
+  if (env.CAMP_NPM_VERSION !== version) throw new Error(`Expected CLI version ${version} from main`);
+  checkReleaseTag(`v${version}`, version);
+  return env.GITHUB_SHA;
+}
 
 export async function registryPackage() {
   const response = await fetch(`${registry}/${CLI_PACKAGE}`, {
@@ -35,20 +50,21 @@ export function checkNpm(pkg, digest) {
   return true;
 }
 
-async function publish() {
-  const { revision } = releaseRun();
-  await checkPackage(revision);
-  const digest = await integrity();
+async function publish(revision) {
+  const firstToken = process.env.CAMP_FIRST_PUBLISH_TOKEN;
+  delete process.env.CAMP_FIRST_PUBLISH_TOKEN;
+  delete process.env.NODE_AUTH_TOKEN;
+  const cli = join('dist', artifactName(version, 'cli'));
+  await verifyCliArchive(cli, revision);
+  const digest = await cliIntegrity(cli);
   const pkg = await registryPackage();
   if (checkNpm(pkg, digest)) return;
   const env = { ...process.env };
-  delete env.NODE_AUTH_TOKEN;
-  delete env.CAMP_FIRST_PUBLISH_TOKEN;
   if (!pkg) {
-    if (env.CAMP_FIRST_VERSION !== version || !process.env.CAMP_FIRST_PUBLISH_TOKEN) {
+    if (env.CAMP_FIRST_VERSION !== version || !firstToken) {
       throw new Error('First npm publication has not been provisioned for this version');
     }
-    env.NODE_AUTH_TOKEN = process.env.CAMP_FIRST_PUBLISH_TOKEN;
+    env.NODE_AUTH_TOKEN = firstToken;
   }
   execFileSync('npm', ['publish', cli, '--registry', registry, '--access', 'public', '--tag', 'latest',
     '--provenance', '--ignore-scripts'], { env, stdio: 'inherit', timeout: 180_000 });
@@ -59,4 +75,9 @@ async function publish() {
   throw new Error('Cannot confirm npm publication; check the registry before resuming');
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await publish();
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const revision = npmRun();
+  if (process.argv[2] === 'guard') await verifyMainCI(revision);
+  else if (process.argv[2] === 'publish') await publish(revision);
+  else throw new Error('Expected npm workflow operation: guard or publish');
+}

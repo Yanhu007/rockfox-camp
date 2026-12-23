@@ -1,15 +1,13 @@
 import { createReadStream, createWriteStream } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
-import { basename, join } from 'node:path';
+import { join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
-import { reconcileRelease } from '../reconcile-release.mjs';
 import { checkMainCI, checkVersions, compareVersion, installer, marker, owner, releaseRun,
   repository, required, tag, version, windows } from './identity.mjs';
 import { checkReleaseIdentities } from './infisical.mjs';
-import { checkPackage, describe, githubFiles, installers, integrity, primary } from './package.mjs';
-import { checkNpm, npmObservation, registryPackage } from './registry.mjs';
+import { checkPackage, describe, githubFiles } from './package.mjs';
 
 async function api(path, { method = 'GET', body, file, download, allowMissing = false } = {}) {
   const host = file ? 'uploads.github.com' : 'api.github.com';
@@ -57,15 +55,14 @@ async function guard() {
   required('TAURI_SIGNING_PUBLIC_KEY');
   if (!/^[\da-f]{64}$/i.test(required('CAMP_WINDOWS_CERT_SHA256'))) throw new Error('Invalid Windows certificate fingerprint');
   await checkTag(revision);
+  await verifyMainCI(revision);
+}
+
+export async function verifyMainCI(revision) {
   const runs = await api(`actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=${revision}&per_page=1`);
   const ci = runs.workflow_runs[0];
   if (!ci) throw new Error('Missing main CI');
   checkMainCI(ci, (await api(`actions/runs/${ci.id}/jobs?per_page=100`)).jobs, revision);
-  const pkg = await registryPackage();
-  if (!pkg && (process.env.CAMP_FIRST_VERSION !== version || process.env.CAMP_FIRST_READY !== 'true')) {
-    throw new Error('Provision initial npm publication for this exact version');
-  }
-  if (npmObservation(pkg)) throw new Error('Version already present on npm; resume only failed jobs, not a new build');
 }
 
 export function verifyDraft(release, { revision, runId }) {
@@ -92,7 +89,7 @@ async function signingHandoff() {
   await checkTag(run.revision);
   const release = await lookup(run) ?? await api('releases', { method: 'POST', body: {
     tag_name: tag, target_commitish: run.revision, name: `Rockfox Camp ${tag}`, draft: true, prerelease: false,
-    generate_release_notes: true, body: `${marker(run.revision, run.runId)}\n\nCLI: \`npm install -g rockfox-camp-cli@${version}\``,
+    generate_release_notes: true, body: `${marker(run.revision, run.runId)}\n\nDesktop installers: Windows (.exe) and macOS (.dmg), x64 and ARM64.`,
   } });
   verifyDraft(release, run);
   console.log('Waiting for both signed installers from the local Windows release assistant.');
@@ -148,7 +145,6 @@ async function publish() {
   const release = await lookup(run);
   if (!release) throw new Error('Missing verified release draft');
   if (release.draft) {
-    if (checkNpm(await registryPackage(), await integrity())) throw new Error('npm went live before GitHub');
     await verifyAttachments(release, true);
     const draft = await api(`releases/${release.id}`);
     verifyDraft(draft, run);
@@ -160,22 +156,15 @@ async function publish() {
   await confirmPublished(run);
 }
 
-export async function confirmChannels() {
+export async function confirmAppRelease() {
   const run = releaseRun();
   await checkPackage(run.revision);
   await checkTag(run.revision);
-  const release = await confirmPublished(run);
-  const names = installers.map(file => basename(file));
-  const report = await reconcileRelease(primary, tag, run.revision, {
-    format: 1, tag, revision: run.revision, npm: npmObservation(await registryPackage()),
-    github: { tag_name: tag, tagCommit: run.revision, draft: release.draft, prerelease: release.prerelease,
-      assets: release.assets.filter(asset => names.includes(asset.name)) },
-  });
-  if (report.status !== 'visible-on-both') throw new Error(`CDN blocked: ${report.status}`);
+  await confirmPublished(run);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const operations = { guard, signingHandoff, publish, confirmChannels };
+  const operations = { guard, signingHandoff, publish, confirmAppRelease };
   const action = process.argv[2];
   if (!Object.hasOwn(operations, action)) throw new Error('Unknown release operation');
   await operations[action]();

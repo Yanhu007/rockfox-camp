@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url';
 import { sha256 } from '../../packages/bootstrap/payload.mjs';
 import { cdnBucket, cdnOrigin, compareVersion, latestKey, releaseRun, updateFile, version, versionKey } from './identity.mjs';
 import { loadR2Credentials } from './infisical.mjs';
-import { attachments, cdnFiles, describe, integrity, platforms, pointer, readPointer, updates } from './package.mjs';
+import { attachments, cdnFiles, describe, platforms, pointer, readPointer, updates } from './package.mjs';
 
 const keys = new Set([...cdnFiles.map(file => versionKey(version, basename(file))), latestKey]);
 
@@ -85,7 +85,7 @@ export async function publish(core) {
   const meta = await readPointer(await readFile(pointer));
   const updater = join(updates, 'updater.json');
   if (meta.paused || meta.version !== version || meta.revision !== revision || meta.generation !== Number(runId)
-    || meta.integrity !== await integrity() || meta.releaseSha256 !== await sha256(join(attachments, 'release.json'))
+    || meta.releaseSha256 !== await sha256(join(attachments, 'release.json'))
     || meta.updaterSha256 !== await sha256(updater)) throw new Error('Unexpected production pointer');
   const manifest = JSON.parse(await readFile(updater, 'utf8'));
   if (manifest.version !== version || Object.keys(manifest.platforms).length !== Object.keys(platforms).length

@@ -1,11 +1,11 @@
 ---
-description: "准备并发布 Rockfox Camp 正式版，跟踪 GitHub、npm 和 CDN 交付结果"
+description: "准备并发布 Rockfox Camp App 正式版，跟踪 GitHub Release 和 CDN 交付结果"
 argument-hint: "restore | check | current | patch | minor | major | vX.Y.Z"
 ---
 
-# 发布 Rockfox Camp
+# 发布 Rockfox Camp App
 
-以维护者身份执行一次 Production 发布。只发正式版，不创建 Dev、RC 或预览渠道。
+以维护者身份执行一次 App Production 发布。只发正式版，不创建 Dev、RC 或预览渠道。CLI 的 npm 发布是独立手动操作，默认关闭。不要查询 npm 包状态、索取 npm 发布凭据或触发 CLI 发布。
 先读 [发布手册](../../docs/release-and-updates.md)、[CI 规范](../../docs/ci-and-release.md)
 和 [M4 清单](../../docs/product-checklist.md)。以实际执行结果为准，遇到阻塞明确停在哪一步、缺什么、怎样继续。
 
@@ -30,7 +30,7 @@ node -p "require('./package.json').version"
 - `check` 模式只执行只读预检和 CDN 预览，不提交、不改配置、不打标签、不签名、不发布。报告结果后停止。
 - `current` 使用尚未发布的仓库版本。首次发布不自动加一。`patch`、`minor`、`major` 分别递增修复、次版本、主版本，低位清零；明确版本用 `vX.Y.Z`。禁止降级、前导零、预发布或构建后缀。
 - 没有明确目标时，给出当前版本、上个正式版和推荐版本，只让维护者选一次。未获正式发布授权时止于只读检查。
-- 已有同名标签，先查原 Actions 运行、标签实际提交、GitHub 资产及 npm 完整性。不得重建、移动或删除标签，按第 4 节恢复。
+- 已有同名标签，先查原 Actions 运行、标签实际提交、GitHub 资产及 CDN 指针。不得重建、移动或删除标签，按第 4 节恢复。
 
 ## 2. 准备可发布提交
 
@@ -49,7 +49,7 @@ npm.cmd run release:check
 node .\scripts\production\cdn.mjs --dry-run
 ```
 
-预检有缺项则停止。首次接入或轮换时，按[授权表](../../docs/release-and-updates.md#infisical-与-r2)核对 Rockfox 的两个项目和 Camp 对应的两个只读身份，不查看密钥值。预检只校验配置，不能证明云端读取成功。不要自行打开发布开关或更改仓库保护。预检通过后在维护者可见的交互终端运行一次：
+预检有缺项则停止。首次接入或轮换时，按[授权表](../../docs/release-and-updates.md#infisical-与-r2)核对四个项目和三个只读机器身份，不查看密钥值。预检只校验配置，不能证明云端读取成功。不要自行打开发布开关或更改仓库保护。预检通过后在维护者可见的交互终端运行一次：
 
 ```powershell
 npm.cmd run release:production -- vX.Y.Z
@@ -57,12 +57,12 @@ npm.cmd run release:production -- vX.Y.Z
 
 - 由本机助手创建并仅推送本次带注释的标签。不要手动推送所有标签、另行触发发布、重复运行助手或手工上传制品。
 - 跟踪同一批次的 Windows 和 macOS 双架构结果。只在本机出现 `SimplySign code` 提示时等维护者输入，禁止在聊天、工作流参数、文件或日志中收集验证码。
-- 由助手自动回传 Windows 签名安装器。等待签后安装验收、汇总、GitHub 正式版、npm `latest` 和 CDN 依次完成，不代替工作流直接发布。
+- 由助手自动回传 Windows 签名安装器。等待签后安装验收、汇总、GitHub 正式版和 CDN 依次完成，不代替工作流直接发布。
 
 ## 4. 核对结果与处理失败
 
-成功必须同时满足：远端标签解析到目标提交、对应工作流的 `cdn` 作业成功、GitHub 最新正式版不可变且四个签名安装器及证明齐全、`rockfox-camp-cli` 的 `latest` 与归档完整性一致、`https://cdn.rockfoxai.com/apps/camp/production/latest.json` 和版本文件均已回读验证。只打标成功或只看到 Release 都不算完成。
+成功必须同时满足：远端标签解析到目标提交、对应工作流的 `github-release` 和 `cdn` 作业成功、GitHub 最新正式版不可变且四个签名安装器及证明齐全、`https://cdn.rockfoxai.com/apps/camp/production/latest.json` 和版本文件均已回读验证。只打标成功或只看到 Release 都不算完成。
 
-中断时先核对实际状态。助手退出但原运行仍在等待且草稿为空，可在原提交重新连接；部分上传、状态不明或摘要不符时停止并报告。已完成签名交接则优先在原运行重试失败作业，不重签、不重发已有 npm 版本、不覆盖历史制品、不清空存储桶。
+中断时先核对实际状态。助手退出但原运行仍在等待且草稿为空，可在原提交重新连接；部分上传、状态不明或摘要不符时停止并报告。已完成签名交接则优先在原运行重试失败作业，不重签、不覆盖历史制品、不清空存储桶。
 
 最后用中文给出版本、提交、Actions 与 Release 链接、各渠道状态、失败原因和必要的下一步。不输出秘密、个人路径或未脱敏的日志。

@@ -1,5 +1,4 @@
 import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
@@ -28,8 +27,10 @@ const checksums = join(attachments, 'SHA256SUMS');
 export const githubFiles = [...installers, manifestFile, dependencyFile, checksums, join(attachments, 'provenance.jsonl')];
 export const cdnFiles = [...new Set([...installers, ...updatePaths, ...signatures, manifestFile, updaterFile])];
 
-export async function integrity() {
-  return `sha512-${createHash('sha512').update(await readFile(cli)).digest('base64')}`;
+export function appManifest(manifest) {
+  // The verified CLI archive is a build input, not a public desktop download.
+  const [payload, ...artifacts] = manifest.artifacts;
+  return { ...manifest, payloadArchiveSha256: payload.sha256, artifacts };
 }
 
 export async function describe(path) {
@@ -38,12 +39,12 @@ export async function describe(path) {
 
 async function sums() {
   const lines = [];
-  for (const file of [cli, ...cdnFiles, dependencyFile]) lines.push(`${await sha256(file)}  ${basename(file)}\n`);
+  for (const file of [...cdnFiles, dependencyFile]) lines.push(`${await sha256(file)}  ${basename(file)}\n`);
   return lines.join('');
 }
 
 export async function checkPackage(revision) {
-  const manifest = await releaseManifest(primary, tag, revision);
+  const manifest = appManifest(await releaseManifest(primary, tag, revision));
   if (JSON.stringify(manifest) !== JSON.stringify(JSON.parse(await readFile(manifestFile, 'utf8')))
     || await sums() !== await readFile(checksums, 'utf8')) throw new Error('Publication files changed after verification');
   return manifest;
@@ -89,7 +90,7 @@ async function inventory(manifest) {
   if (!manifest.artifacts.every(entry => reports.some(report => report.target === entry.target))) {
     throw new Error('Missing installed dependency inventory');
   }
-  return reports;
+  return reports.filter(report => report.target !== 'cli');
 }
 
 export async function assemble(core) {
@@ -111,7 +112,7 @@ export async function assemble(core) {
     for (const suffix of ['', '.camp.json']) await rename(join('dist', basename(path) + suffix), path + suffix);
   }
   const manifest = await releaseManifest(primary, tag, revision);
-  await writeFile(manifestFile, JSON.stringify(manifest, null, 2) + '\n');
+  await writeFile(manifestFile, JSON.stringify(appManifest(manifest), null, 2) + '\n');
   await writeFile(dependencyFile, JSON.stringify(await inventory(manifest), null, 2) + '\n');
   const updater = { version, notes: `Rockfox Camp ${tag}`, pub_date: new Date().toISOString(), platforms: {} };
   const credentials = await loadTauriCredentials(core);
@@ -128,7 +129,7 @@ export async function assemble(core) {
   await checkPackage(revision);
   const payload = Buffer.from(JSON.stringify({ product: 'com.rockfox.camp', version, revision,
     generation: Number(runId), paused: false, releaseSha256: await sha256(manifestFile),
-    updaterSha256: await sha256(updaterFile), integrity: await integrity() }));
+    updaterSha256: await sha256(updaterFile) }));
   const raw = join('dist', 'latest.payload');
   await writeFile(raw, payload);
   const signature = await sign(raw, credentials);

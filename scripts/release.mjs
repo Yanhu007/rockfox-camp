@@ -1,4 +1,6 @@
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { createReadStream } from 'node:fs';
 import { lstat, open, readFile, readdir, writeFile } from 'node:fs/promises';
 import { basename, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -76,6 +78,12 @@ export async function extractCliArchive(file, directory) {
     return execFileSync('tar', args, { cwd: directory, env: githubEnvironment(),
       encoding: 'utf8', stdio: [archive.fd, 'pipe', 'inherit'] });
   } finally { await archive.close(); }
+}
+
+export async function cliIntegrity(file) {
+  const hash = createHash('sha512');
+  for await (const chunk of createReadStream(file)) hash.update(chunk);
+  return `sha512-${hash.digest('base64')}`;
 }
 
 export async function verifyCliArchive(file, revision = process.env.GITHUB_SHA, version = source.version) {

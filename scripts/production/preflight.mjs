@@ -1,8 +1,7 @@
-import { owner, repository, version } from './identity.mjs';
+import { owner, repository } from './identity.mjs';
 import { checkReleaseIdentities, releaseIds } from './infisical.mjs';
-import { npmObservation, registryPackage } from './registry.mjs';
 
-export async function preflight({ api, gh, git, revision, remote, email, restoring = false, registry = registryPackage }) {
+export async function preflight({ api, gh, git, revision, remote, email, restoring = false }) {
   const issues = [];
   if (gh('api', 'user', '--jq', '.login') !== owner) throw new Error(`Sign in to GitHub as ${owner}`);
   if (!/^(?:https:\/\/github\.com\/|git@github\.com:)Yanhu007\/rockfox-camp(?:\.git)?$/.test(git('remote', 'get-url', '--push', 'origin'))) {
@@ -33,9 +32,8 @@ export async function preflight({ api, gh, git, revision, remote, email, restori
       }
     }
   }
-  const names = (kind, ...options) => JSON.parse(gh(kind, 'list', '--repo', repository, '--json', 'name', ...options))
+  const variables = JSON.parse(gh('variable', 'list', '--repo', repository, '--json', 'name'))
     .map(item => item.name);
-  const variables = names('variable');
   const variable = name => variables.includes(name) ? gh('variable', 'get', name, '--repo', repository) : '';
   const cert = variable('CAMP_WINDOWS_CERT_SHA256');
   if (!/^[a-fA-F0-9]{64}$/.test(cert)) issues.push('缺少或无效的 CAMP_WINDOWS_CERT_SHA256');
@@ -49,15 +47,7 @@ export async function preflight({ api, gh, git, revision, remote, email, restori
     issues.push(`Infisical：${error.message}`);
   }
   const publishIssues = [];
-  const pkg = await registry();
-  if (!pkg) {
-    if (variable('CAMP_FIRST_VERSION') !== version) publishIssues.push(`npm 首发需设置 CAMP_FIRST_VERSION=${version}`);
-    if (!environments.some(item => item.name === 'production')
-      || !names('secret', '--env', 'production').includes('CAMP_FIRST_PUBLISH_TOKEN')) {
-      publishIssues.push('production 环境缺少 CAMP_FIRST_PUBLISH_TOKEN');
-    }
-  } else if ((!remote || restoring) && npmObservation(pkg)) publishIssues.push(`npm 已有版本 ${version}，禁止重新发布`);
-  if (variable('CAMP_RELEASE_ENABLED') !== 'true') publishIssues.push('完成配置及首发验收后才能开启 CAMP_RELEASE_ENABLED');
+  if (variable('CAMP_RELEASE_ENABLED') !== 'true') publishIssues.push('完成 App 首发验收后才能开启 CAMP_RELEASE_ENABLED');
   if (!restoring) issues.push(...publishIssues);
   return { issues, cert, publicKey, settings, publishIssues };
 }
