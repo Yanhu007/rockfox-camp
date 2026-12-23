@@ -4,7 +4,7 @@
 
 **Camp 只对外发布 Production 正式版。** 不发布 Dev 或 RC，不设独立预览版、安装目录或渠道切换开关。桌面应用沿用 `com.rockfox.camp`，CLI 沿用 `rockfox-camp-cli` 和命令 `rockfox-camp`。
 
-**App 和 CLI 分开发版。** App 使用受保护的 `vX.Y.Z` 标签。Windows 本机助手发起发布，正常流程只在 SimplySign 请求验证码时等人。签名和安装验收通过后，Actions 公开 GitHub 正式 Release，再更新 Cloudflare R2/CDN。交付已验收的原件，不重编、不重签。
+**App 和 CLI 分开发版。** 普通分支推送、合入 `main` 和 PR 都不自动运行 Actions。先合入版本提交，再由 Windows 本机助手推送指向受保护 `main` 最新提交的 `vX.Y.Z` 标签。正常流程只在 SimplySign 请求验证码时等人。签名和安装验收通过后，Actions 公开 GitHub 正式 Release，再更新 Cloudflare R2/CDN。交付已验收的原件，不重编、不重签。
 
 App 构建仍用 npm 安装依赖、打包和验证共享代码。四个桌面目标使用同一份内部归档，不依赖 `rockfox-camp-cli` 在 npm 上存在、同版或可发布。[CLI 独立发布](#cli-独立发布)目前暂缓；两者共用源码版本，不要求发布节奏一致。更新任一入口都不直接替换运行中的 Camp Server。
 
@@ -18,7 +18,7 @@ App 构建仍用 npm 安装依赖、打包和验证共享代码。四个桌面�
 npm.cmd run release:production -- v0.2.0
 ```
 
-1. 保持终端打开。助手等待该提交的主线 CI，推送标签并输出 Actions 链接。无需手动下载、改名、传包或在 GitHub 点批准。
+1. 保持终端打开。助手再次核对干净检出与受保护 `main` 的最新提交，推送带注释标签并输出 Actions 链接。不等待分支 CI 或手动 Gateway 验证。无需手动下载、改名、传包或在 GitHub 点批准。
 2. 两个 Windows 构建和 macOS 签名实装通过后，助手核验来源证明。在本机的 `SimplySign code` 隐藏输入提示中输入一次当前验证码。不要将验证码放到工作流参数、Secrets、工单或聊天里。
 3. 助手自动封装并回传两个 Windows 安装器，随后由 Actions 接管。`github-release` 和 `cdn` 均成功且终端显示 `published` 才是 App 发布完成，不能据此推断 CLI 已发布。
 
@@ -73,7 +73,7 @@ npm.cmd run release:production -- v0.2.0
 
 1. 单独配置 `production-npm` 环境，只允许受保护的 `main`。已登记包使用 [Trusted Publisher](https://docs.npmjs.com/trusted-publishers/)：`Yanhu007/rockfox-camp`、`release-npm.yml`、环境 `production-npm`，允许 `npm publish`。不要将 npm 权限授予 App 工作流。
 2. 如果仍需首次登记且 npm 允许该方式，只为该版本设置 `CAMP_FIRST_VERSION` 和 `production-npm` 的 `CAMP_FIRST_PUBLISH_TOKEN`。不满足政策时停止，由包所有者处理首发，不发布占位版本。首发完成立即撤销并删除临时凭据与首发变量。
-3. 独立开启 `CAMP_NPM_RELEASE_ENABLED=true` 后，只有仓库所有者可从 `main` 手动运行，输入与当前源码一致的 `X.Y.Z`。检查同提交主线 CI，单独生成和实装 CLI 包；只向发布作业交接该归档和收据。[发布器](../scripts/production/registry.mjs)复核提交、包名、版本、摘要以及发布后的 npm `latest` 和 SHA-512 完整性。已发布且一致时不重发，冲突时停止。
+3. 独立开启 `CAMP_NPM_RELEASE_ENABLED=true` 后，只有仓库所有者可从 `main` 手动运行，输入与当前源码一致的 `X.Y.Z`。核对受保护 `main` 最新提交，单独生成和实装 CLI 包；只向发布作业交接该归档和收据。[发布器](../scripts/production/registry.mjs)复核提交、包名、版本、摘要以及发布后的 npm `latest` 和 SHA-512 完整性。已发布且一致时不重发，冲突时停止。
 
 ### Infisical 与 R2
 
@@ -101,7 +101,7 @@ Windows 项目仅存 `CERTUM_EMAIL`、`CERTUM_CERT_SHA256`，后者对应 GitHub
 
 认证或校验失败即停止，不回退到 Azure、本机配置或已注入的 AWS 密钥。凭据不写入 `.env`、`GITHUB_ENV` 或发布制品。用 `node scripts/production/cdn.mjs --dry-run` 可离线列出桶名与计划 URL；不登录、不上传，也不证明云端权限已就绪。
 
-## 与日常 CI 的区别
+## 与手动 Gateway 验证的区别
 
 [基线 `1a2e2ec` 的九项 CI](https://github.com/Yanhu007/rockfox-camp/actions/runs/50938679169) 已覆盖公共归档、四个原生安装目标和四组网关检查。[打包脚本](../scripts/bundle-desktop.mjs)默认使用 `--no-sign`；[桌面设置](../apps/desktop/src/preferences.rs)的 `Update` 调用的是 `service update`，不会联网获取新版本。[桌面依赖](../apps/desktop/Cargo.toml)尚未接入更新插件。
 
@@ -109,7 +109,7 @@ Windows 项目仅存 `CERTUM_EMAIL`、`CERTUM_CERT_SHA256`，后者对应 GitHub
 
 | 参考桌面发布流程 | Camp 的取舍 |
 |---|---|
-| `npm version --no-git-tag-version` 准备版本，再由维护者推送 `v*` | 保留两个动作；标签、提交、版本、主线 CI 不一致时，在取得签名权限前停止。 |
+| `npm version --no-git-tag-version` 准备版本，再由维护者推送 `v*` | 保留两个动作；标签、版本与受保护 `main` 最新提交不一致时，在取得签名权限前停止。 |
 | GitHub 交接制品，Windows 由持证人签名，macOS 在 CI 公证 | 沿用签名身份和授权方式。未签名输入不进公开 Release，签后必须重新实装。 |
 | 四份 ZIP、独立更新器、多份渠道清单 | 改用 [Tauri 2 Updater](https://v2.tauri.app/plugin/updater/) 和一个正式更新地址。Windows 复用 NSIS，macOS 归档已公证的 `.app`。 |
 | 重新下载、签名、覆盖目录 | 版本文件只写一次，校验成功后才更新 `latest.json`，保留历史文件和上一版恢复入口。 |
@@ -121,30 +121,30 @@ Windows 项目仅存 `CERTUM_EMAIL`、`CERTUM_CERT_SHA256`，后者对应 GitHub
 只接受三段数字的正式版本，例如 `0.2.0` 对应 `v0.2.0`。拒绝预发布后缀、构建元数据、数字前导零和浮动标签。[制品命名函数](../scripts/release.mjs)能处理更宽的 SemVer 范围，不能代替正式发布检查。
 
 1. 助手只在远端 `main` 当前提交创建标签。已有标签必须解析到当前检出的同一提交，不移动、不重复推送。单独推送标签不会启动本机助手。
-2. `release.yml` 只响应所有者创建的受保护标签。只读作业核对仓库、`ref`、`GITHUB_SHA`、检出 `HEAD`、主线归属、[同提交 CI 结果](../scripts/production/identity.mjs)、版本和锁文件。通过后才进入发布构建和签名。不接受分支上的手填版本。
+2. `release.yml` 只监听 `vX.Y.Z` 形状的标签推送。仅所有者新建受保护标签且开启发布时，`prepare` 才检出 `main`，核对检出 `HEAD`、事件 `GITHUB_SHA`、[受保护分支的最新提交](../scripts/production/identity.mjs)、带注释标签指向、版本和锁文件。旧提交即使已合入也不能用于新发布。GitHub 的标签过滤器不能判断分支归属；错误标签可能出现一条运行记录，但不能进入打包和签名。先在分支打标签再合入不会补触发。
 3. 正式发布串行执行，不取消在途发布。续跑时核对原批次、制品摘要和线上状态，拒绝旧任务覆盖较新版本。
 
 ## CI 与签名交接
 
 ```mermaid
 flowchart TD
-    T[本机命令 → 主线 CI → App 正式标签] --> P[打包一次内部运行代码]
+    T[先合入 main → 推送 App 正式标签] --> P[核对 main 最新提交 → 打包一次内部运行代码]
     P --> W[Windows 双架构编译和来源证明]
     P --> M[macOS 双架构签名、公证、装订和实装]
     W --> D[Actions 建立 GitHub 草稿]
     M --> D
     D --> A[本机核对两个输入 → 一次 SimplySign 验证码]
     A --> V[本机签名封装 → 自动回传 → Actions 双架构验签实装]
-    V --> F[核齐五制品、签署更新包、生成证明]
-    F --> G[公开 GitHub 正式 Release]
+    V --> F[核对内部归档与四个安装包、签署更新包、生成证明]
+    F --> G[GitHub 正式 Release：四个签名安装包及校验附件]
     G --> B[核对不可变附件 → 上传并回读 CDN 文件]
     B --> L[最后更新正式版 latest.json]
 ```
 
 | 阶段 | 输入、行为与放行条件 |
 |---|---|
-| 日常检查 | [ci.yml](../.github/workflows/ci.yml) 保持只读。PR、`main` 和普通手动检查无签名、OIDC 发布或 CDN 写权限。[发布检查](../scripts/production/identity.mjs)要求同一提交的八项均通过：一份共用归档、三组 Node 24 网关验证（含双浏览器及 Linux 可移植检查）和 Windows / macOS 双架构实装。 |
-| 标签构建 | 复用现有步骤，不提权复用 PR 产物。锁定工具和依赖，记录运行器、Node、Rust、Tauri 和工作流版本。`pack:cli` 生成一次当前 `.tgz` 与 `.camp.json`，四个原生作业均执行 `stage:desktop:from-cli`。历史升级基线在独立目录，仅作输入。 |
+| 手动网关检查 | [Gateway Checks](../.github/workflows/ci.yml) 仅接受手动触发，可选单个系统或全部系统。只读，不申请签名或发布权限，不构建桌面安装包，不是发版前置。 |
+| 标签构建 | `prepare` 运行发布回归，并通过 `pack:cli` 生成一次当前 `.tgz` 与 `.camp.json`。四个原生目标均核对 CPU 架构，执行 `stage:desktop:from-cli`、Rust 测试和桌面窗口验收；Windows 另测 PowerShell 与 ACL。随后正式封装并验证签名安装包，不再另外申请一批机器制作未签名候选。历史升级基线在独立目录，仅作输入。 |
 | 原生装配 | 拆开 [Tauri 编译与封装](https://v2.tauri.app/distribute/#bundling)。无密钥作业生成目标程序、运行资源、逐文件摘要和来源证明；受保护步骤只接收已核验的本批输入。正式路径缺签名或公证即失败，不能回退到日常 `--no-sign`。 |
 | 签后验收 | 在对应架构 GitHub 托管机用 `verify:cli`、`verify:bundle -- --signed --upgrade-from …` 验收最终字节。核对主程序、内置 Node、Windows 原生库、Broker 装载、Portal、双顺序混装与共享服务回退。这不替代单独的旧签名 App → 新签名 App 覆盖升级验收。 |
 | 汇总 | [实装记录](../test/verify-desktop-package.mjs)和[依赖清单](../scripts/inventory.mjs)只取完整作业成功的结果。检查再分发许可、签名与时间戳、公证和装订结果、SHA-256、来源证明及恢复说明。标明 Windows 外部签名环节，不把 CI 对返回文件的验收说成 CI 全程构建。 |
@@ -232,7 +232,7 @@ apps/camp/production/
 
 | 顺序 | 必须拿到的证据 |
 |---|---|
-| 1 · 无凭据演练 | 非正式版本、错标签、错提交、未通过主线 CI、缺平台、错架构、混合载荷、篡改、并发覆盖均被拒绝。只用隔离主目录、临时状态、模拟供应商和安装器，不发真实推理。 |
+| 1 · 无凭据演练 | 非正式版本、错标签、非受保护 `main` 最新提交、缺平台、错架构、混合载荷、篡改、并发覆盖均被拒绝。只用隔离主目录、临时状态、模拟供应商和安装器，不发真实推理。 |
 | 2 · 四目标签名实装 | 两个系统各 x64 / ARM64，逐个核对系统信任、签名时间戳或公证装订、实装、两种混装顺序、升级、回退、卸载和数据保留；完成许可审查和[产品实机验收](product-checklist.md)。 |
 | 3 · 隔离更新演练 | 首发前使用仅限测试环境的较低版本签名安装包作为基线，不对外发布；后续使用上一正式版。测试驱动在隔离环境提供本批次清单和签名原件，验证覆盖安装、仅版本变化、错误签名、断网、缓存损坏、暂停、安装失败及重开核对。保留[不同载荷的服务升级基线](../test/cli-install.mjs)，不能用它替代 App 覆盖升级。 |
 | 4 · 发布恢复演练 | 演练 GitHub 已公开而 CDN 写入失败、旧任务迟到、签名交接中断。确认可按原摘要续跑或撤回推荐后，才启用 App 正式发布。CLI 的独立发布失败不参与 App 放行。 |

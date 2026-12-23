@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { githubEnvironment } from '../../auth.mjs';
 import { checkRevision, sha256 } from '../../packages/bootstrap/payload.mjs';
-import { checkMainCI, checkVersions, installer, owner, repository, tag, windows } from './identity.mjs';
+import { checkMainHead, checkVersions, installer, owner, repository, tag, windows } from './identity.mjs';
 import { workstationEmail } from './infisical.mjs';
 import { preflight } from './preflight.mjs';
 import { verifyDraft } from './github.mjs';
@@ -99,17 +99,12 @@ if (checkOnly) {
   process.exit(process.exitCode ?? 0);
 }
 
-async function start() {
+function pushTag() {
   if (remote) return;
-  await waitFor('Waiting for main CI on the version commit', 60, () => {
-    const [ci] = api(`actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=${revision}&per_page=1`).workflow_runs;
-    if (!ci || ci.status !== 'completed') return false;
-    checkMainCI(ci, api(`actions/runs/${ci.id}/jobs?per_page=100`).jobs, revision);
-    return true;
-  });
-  if (api('branches/main').commit.sha !== revision || git('rev-parse', 'HEAD') !== revision || git('status', '--porcelain')) {
+  if (git('rev-parse', 'HEAD') !== revision || git('status', '--porcelain')) {
     throw new Error('New tags require the clean, current main commit');
   }
+  checkMainHead(api('branches/main'), revision);
   if (!git('tag', '--list', tag)) git('tag', '-a', tag, revision, '-m', `Rockfox Camp ${tag}`);
   if (git('cat-file', '-t', ref) !== 'tag' || git('rev-parse', `${ref}^{commit}`) !== revision) {
     throw new Error('Local release tag does not match the approved commit');
@@ -157,7 +152,7 @@ async function sign(root, runId, draftId) {
   return installers;
 }
 
-await start();
+pushTag();
 const workflow = await waitFor('Waiting for the production workflow', 5, () =>
   api(`actions/workflows/release.yml/runs?event=push&head_sha=${revision}&per_page=100`).workflow_runs.find(item =>
     item.head_branch === tag && item.actor.login === owner && item.head_sha === revision));

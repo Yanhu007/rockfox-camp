@@ -38,7 +38,7 @@ node -p "require('./package.json').version"
 2. 如需升版，使用 `npm version <X.Y.Z> --no-git-tag-version --ignore-scripts`，同步 `apps/desktop/Cargo.toml` 和 `apps/desktop/Cargo.lock` 中的本产品版本。核对根包仍为私有、Tauri 仍引用根版本、命令和包名未变。不顺带升级依赖。
 3. 执行 `npm run build`、`npm test`、`npm run pack:cli`、`npm run verify:cli`，按 CI 规范从独立安装包运行双浏览器回归。只使用临时主目录、模拟供应商与隔离端口，不启动真实用户的服务，不触发上游推理。
 4. 逐项核对差异，仅暂存获准文件，禁止 `git add .`。有变更才提交，使用英文 Conventional Commit 和仓库要求的 trailer。按维护者已授权的合入方式送达 `main`，不强推、不绕过保护；没有合入授权时停止。
-5. 重新核对工作区干净、`HEAD` 等于远端 `main`。核实同一提交的 `Gateway CI`，不能用旧提交、PR 或其他分支的绿灯替代。
+5. 重新核对工作区干净、`HEAD` 等于受保护的远端 `main` 最新提交。普通推送和 PR 不启动 Actions，不要等待主线 CI，也不要自动触发手动的 `Gateway Checks`。App 检查随正式标签运行。
 
 ## 3. 正式发布
 

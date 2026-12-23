@@ -158,10 +158,10 @@ flowchart TB
 
 ## CI 与分发计划
 
-App 和 CLI 使用同一源码版本，但可分别发布、重试和撤回推荐。[App 标签发布](../.github/workflows/release.yml)和 [CLI 手动发布](../.github/workflows/release-npm.yml)各有独立开关，默认关闭，共用同提交的[日常 CI](../.github/workflows/ci.yml)。标签规则、签名交接和用户确认更新见[发布与自动更新设计](release-and-updates.md)。
+App 和 CLI 使用同一源码版本，但可分别发布、重试和撤回推荐。[App 标签发布](../.github/workflows/release.yml)和 [CLI 手动发布](../.github/workflows/release-npm.yml)各有独立开关，默认关闭。两者均核对受保护 `main` 最新提交，不等待[手动网关验证](../.github/workflows/ci.yml)。标签规则、签名交接和用户确认更新见[发布与自动更新设计](release-and-updates.md)。
 
-1. **PR 和 `main`：** 继续只读检查。增加命令与 Portal 操作映射、并发启动、混装、升级回滚和最终制品安装验证。外部 PR 不接触发布凭据。
-2. **候选构建：** 受保护的 `vX.Y.Z` 标签绑定源码提交。公共业务 JS、Portal 和契约只构建一次，分别装配平台原生依赖。记录公共内容摘要、接口版本、状态格式和源码 SHA。
+1. **PR 和普通推送：** 不自动运行 Actions。网关验证按需手动选择平台，使用只读权限，不接触发布凭据。
+2. **App 标签构建：** 先合入 `main`，再由所有者新建指向其最新提交的受保护 `vX.Y.Z` 标签。公共业务 JS、Portal 和契约只构建一次，分别装配平台原生依赖。记录公共内容摘要、接口版本、状态格式和源码 SHA。
 3. **CLI：** 根包保持 `private: true`。从独立发布目录生成 `rockfox-camp-cli` 清单和归档，核对 `name`、`bin`、版本与文件名，在干净环境全局安装同一 `.tgz`。首次发布确认包名和所有者权限，后续使用 GitHub Actions OIDC。
 4. **App：** 按目标系统和架构生成安装包。Windows 使用用户级 NSIS、代码签名与时间戳；macOS 对内嵌二进制和应用签名、公证并装订。先核实 Node、原生依赖的再分发许可和签名资质。仅交付实装验收通过的目标组合。
 5. **发布门禁：** 按[发布命名](#发布命名)逐一核对文件名、实际目标平台和架构。漏写 `cli`、缺少平台、标签与版本不一致、文件重名或缺少已声明的目标均阻止发布。对最终签名制品生成 SHA-256、依赖清单、来源证明和恢复说明。

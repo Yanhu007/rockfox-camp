@@ -1,9 +1,9 @@
 name: Camp App Production
-run-name: Camp App Production · ${{ github.ref_name }}
+run-name: Camp App · Build & Release · ${{ github.ref_name }}
 
 on:
   push:
-    tags: ['v*']
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
 
 permissions:
   contents: read
@@ -20,24 +20,23 @@ env:
 
 jobs:
   prepare:
-    if: github.repository == 'Yanhu007/rockfox-camp' && github.event.created && !github.event.deleted && github.ref_protected && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && vars.CAMP_RELEASE_ENABLED == 'true'
+    if: github.repository == 'Yanhu007/rockfox-camp' && github.ref_type == 'tag' && github.event.created && !github.event.deleted && github.ref_protected && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && vars.CAMP_RELEASE_ENABLED == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 12
     environment: production
-    permissions:
-      actions: read
-      contents: read
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          fetch-depth: 0
+          ref: refs/heads/main
           persist-credentials: false
+      - name: Require the new tag to point to the current main commit
+        run: test "$(env -u GH_TOKEN -u GITHUB_TOKEN git rev-parse HEAD)" = "$GITHUB_SHA"
       - &node
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 24.x
           package-manager-cache: false
-      - name: Check production tag, source, main CI and provisioning
+      - name: Check annotated tag, protected main, version and provisioning
         env:
           CAMP_API_TOKEN: ${{ github.token }}
           INFISICAL_CDN_PROJECT_ID: ${{ vars.INFISICAL_CDN_PROJECT_ID }}
@@ -49,11 +48,9 @@ jobs:
           INFISICAL_WINDOWS_PROJECT_ID: ${{ vars.INFISICAL_WINDOWS_PROJECT_ID }}
           INFISICAL_REGION: ${{ vars.INFISICAL_REGION || 'us' }}
           TAURI_SIGNING_PUBLIC_KEY: ${{ vars.TAURI_SIGNING_PUBLIC_KEY }}
-        run: |
-          test "$(env -u GH_TOKEN -u GITHUB_TOKEN git rev-parse HEAD)" = "$GITHUB_SHA"
-          env -u GH_TOKEN -u GITHUB_TOKEN git merge-base --is-ancestor HEAD origin/main
-          node scripts/production/github.mjs guard
+        run: node scripts/production/github.mjs guard
       - run: npm run pack:cli
+      - run: node --test test/release.test.mjs test/production.test.mjs
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: release-part-cli
@@ -101,13 +98,25 @@ jobs:
           node-version: 24.x
           architecture: ${{ matrix.arch }}
           package-manager-cache: false
+      - &native-arch
+        name: Check the native architecture
+        run: node -e "require('node:assert/strict').equal(process.arch, '${{ matrix.arch }}')"
       - &cli
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: release-part-cli
           path: dist
       - run: npm ci --no-audit --no-fund
+      - name: Check the native PowerShell worker and private file ACLs
+        run: node --test --test-reporter=spec --test-name-pattern="Windows PowerShell worker|Windows first writes" test/auth-state-clients.test.mjs
       - run: npm run stage:desktop:from-cli
+      - &native-checks
+        name: Test native shell and measure warm menu and window response
+        shell: bash
+        run: |
+          cargo build --locked --manifest-path apps/desktop/Cargo.toml
+          cargo test --locked --manifest-path apps/desktop/Cargo.toml
+          npm run verify:desktop -- --timings
       - &compile
         run: node ../../node_modules/@tauri-apps/cli/tauri.js build --ci --no-bundle -- --locked
         working-directory: apps/desktop
@@ -144,6 +153,7 @@ jobs:
     steps:
       - *checkout
       - *native-node
+      - *native-arch
       - *cli
       - &baseline
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -153,8 +163,8 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - run: npm run verify:cli
       - run: npm run stage:desktop:from-cli
+      - *native-checks
       - *compile
-      - run: cargo build --locked --manifest-path apps/desktop/Cargo.toml --example webview
       - run: node node_modules/playwright/cli.js install --only-shell chromium
       - name: Sign with the macOS Infisical identity, notarize and verify the installed app
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
@@ -213,6 +223,7 @@ jobs:
     steps:
       - *checkout
       - *native-node
+      - *native-arch
       - *cli
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:

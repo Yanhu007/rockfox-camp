@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
-import { checkMainCI, checkVersions, compareVersion, installer, marker, owner, releaseRun,
+import { checkMainHead, checkVersions, compareVersion, installer, marker, owner, releaseRun,
   repository, required, tag, version, windows } from './identity.mjs';
 import { checkReleaseIdentities } from './infisical.mjs';
 import { checkPackage, describe, githubFiles } from './package.mjs';
@@ -50,19 +50,16 @@ async function checkTag(revision) {
 
 async function guard() {
   const { revision } = releaseRun();
+  await verifyMainHead(revision);
   await checkVersions(tag);
   checkReleaseIdentities();
   required('TAURI_SIGNING_PUBLIC_KEY');
   if (!/^[\da-f]{64}$/i.test(required('CAMP_WINDOWS_CERT_SHA256'))) throw new Error('Invalid Windows certificate fingerprint');
   await checkTag(revision);
-  await verifyMainCI(revision);
 }
 
-export async function verifyMainCI(revision) {
-  const runs = await api(`actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=${revision}&per_page=1`);
-  const ci = runs.workflow_runs[0];
-  if (!ci) throw new Error('Missing main CI');
-  checkMainCI(ci, (await api(`actions/runs/${ci.id}/jobs?per_page=100`)).jobs, revision);
+export async function verifyMainHead(revision) {
+  checkMainHead(await api('branches/main'), revision);
 }
 
 export function verifyDraft(release, { revision, runId }) {

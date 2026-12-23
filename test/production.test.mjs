@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { publishCDN, r2, verifyDownload } from '../scripts/production/cdn.mjs';
-import { latestKey, marker, tag, version } from '../scripts/production/identity.mjs';
+import { checkMainHead, latestKey, marker, tag, version } from '../scripts/production/identity.mjs';
 import { checkReleaseIdentities, loadMacOSCredentials, loadR2Credentials, loadTauriCredentials,
   workstationEmail } from '../scripts/production/infisical.mjs';
 import { verifyAsset, verifyDraft } from '../scripts/production/github.mjs';
@@ -97,6 +97,15 @@ test('npm only accepts its own enabled manual release for this exact version on 
     { GITHUB_WORKFLOW_REF: env.GITHUB_WORKFLOW_REF.replace('release-npm', 'release') },
     { GITHUB_REF_PROTECTED: 'false' }, { GITHUB_TRIGGERING_ACTOR: 'someone-else' }, { CAMP_NPM_VERSION: `${version}-rc.1` },
   ]) assert.throws(() => npmRun({ ...env, ...change }));
+});
+
+test('release preparation requires the exact tip of protected main, not an older merged commit', () => {
+  const revision = 'a'.repeat(40);
+  const main = { name: 'main', protected: true, commit: { sha: revision } };
+  checkMainHead(main, revision);
+  for (const change of [{ name: 'other' }, { protected: false }, { commit: { sha: 'b'.repeat(40) } }]) {
+    assert.throws(() => checkMainHead({ ...main, ...change }, revision), /protected main/);
+  }
 });
 
 test('the signing draft must belong to this exact run; an existing asset cannot be silently replaced', () => {

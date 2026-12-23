@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { checkRevision, CLI_PACKAGE } from '../../packages/bootstrap/payload.mjs';
 import { artifactName, checkReleaseTag, cliIntegrity, verifyCliArchive } from '../release.mjs';
-import { verifyMainCI } from './github.mjs';
+import { verifyMainHead } from './github.mjs';
 import { compareVersion, owner, repository, version } from './identity.mjs';
 
 const registry = 'https://registry.npmjs.org';
@@ -77,7 +77,7 @@ async function publish(revision) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const revision = npmRun();
-  if (process.argv[2] === 'guard') await verifyMainCI(revision);
+  if (process.argv[2] === 'guard') await verifyMainHead(revision);
   else if (process.argv[2] === 'publish') await publish(revision);
   else throw new Error('Expected npm workflow operation: guard or publish');
 }

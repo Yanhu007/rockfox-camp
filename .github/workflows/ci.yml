@@ -1,10 +1,15 @@
-name: Gateway CI
+name: Gateway Checks
+run-name: Gateway Checks · ${{ inputs.platform }}
 
 on:
-  push:
-    branches: [main]
-  pull_request:
   workflow_dispatch:
+    inputs:
+      platform:
+        description: Platform to check
+        type: choice
+        required: true
+        default: all
+        options: [all, macos, windows, ubuntu]
 
 permissions:
   contents: read
@@ -17,7 +22,18 @@ jobs:
   payload:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    outputs:
+      runners: ${{ steps.targets.outputs.runners }}
     steps:
+      - id: targets
+        env:
+          PLATFORM: ${{ inputs.platform }}
+        run: |
+          case "$PLATFORM" in
+            all) echo 'runners=["macos-latest","windows-latest","ubuntu-latest"]' >> "$GITHUB_OUTPUT" ;;
+            macos|windows|ubuntu) echo "runners=[\"$PLATFORM-latest\"]" >> "$GITHUB_OUTPUT" ;;
+            *) echo "Unsupported platform" >&2; exit 1 ;;
+          esac
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
@@ -55,79 +71,13 @@ jobs:
           retention-days: 1
           compression-level: 0
 
-  desktop:
-    needs: payload
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows-latest
-            arch: x64
-          - os: windows-11-arm
-            arch: arm64
-          - os: macos-26-intel
-            arch: x64
-          - os: macos-latest
-            arch: arm64
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
-    env:
-      CARGO_PROFILE_DEV_DEBUG: 0
-      CARGO_INCREMENTAL: 0
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 24.x
-          architecture: ${{ matrix.arch }}
-      - uses: actions/download-artifact@v8
-        with:
-          name: rockfox-camp-cli
-          path: dist
-      - name: Check the native architecture
-        run: node -e "require('node:assert/strict').equal(process.arch, '${{ matrix.arch }}')"
-      - run: npm ci --no-audit --no-fund
-      - name: Check the native PowerShell worker and private file ACLs
-        if: runner.os == 'Windows'
-        run: node --test --test-reporter=spec --test-name-pattern="Windows PowerShell worker|Windows first writes" test/auth-state-clients.test.mjs
-      - run: npm run stage:desktop:from-cli
-      - run: cargo build --locked --manifest-path apps/desktop/Cargo.toml
-      - run: cargo test --locked --manifest-path apps/desktop/Cargo.toml
-      - name: Verify native shell and measure warm menu and window response
-        shell: bash
-        run: npm run verify:desktop -- --timings
-      - run: npm run bundle:desktop
-      - run: node node_modules/playwright/cli.js install --only-shell chromium
-      - uses: actions/download-artifact@v8
-        with:
-          name: rockfox-camp-upgrade-baseline
-          path: dist/upgrade-from
-      - name: Verify the installed App, mixed entry points and shared Server upgrade
-        shell: bash
-        run: npm run verify:bundle -- --upgrade-from dist/upgrade-from/rockfox-camp-cli-*.tgz
-        env:
-          CAMP_TEST_HOST: ${{ runner.environment }}
-      - uses: actions/upload-artifact@v7
-        with:
-          name: app-inventory-${{ runner.os }}-${{ matrix.arch }}
-          path: dist/inventories/*.dependencies.json
-          if-no-files-found: error
-          retention-days: 1
-
   gateway:
     needs: payload
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: macos-latest
-            node: 24.x
-          - os: windows-latest
-            node: 24.x
-          - os: ubuntu-latest
-            node: 24.x
+        os: ${{ fromJSON(needs.payload.outputs.runners) }}
+        node: [24.x]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
@@ -151,16 +101,16 @@ jobs:
       - run: npm pack --dry-run
       - if: runner.os == 'macOS' || runner.os == 'Windows'
         run: npm run verify:cli
-      - if: matrix.node == '24.x' && (runner.os == 'macOS' || runner.os == 'Windows')
+      - if: runner.os == 'macOS' || runner.os == 'Windows'
         uses: actions/download-artifact@v8
         with:
           name: rockfox-camp-upgrade-baseline
           path: dist/upgrade-from
-      - if: matrix.node == '24.x' && (runner.os == 'macOS' || runner.os == 'Windows')
+      - if: runner.os == 'macOS' || runner.os == 'Windows'
         name: Verify upgrade, rollback, repair and uninstall against the shared candidate
         shell: bash
         run: npm run verify:cli -- dist/upgrade-from/rockfox-camp-cli-*.tgz dist/rockfox-camp-cli-*.tgz
-      - if: runner.os == 'macOS' && matrix.node == '24.x'
+      - if: runner.os == 'macOS'
         name: Check the installed artifact in Chromium and WebKit
         shell: bash
         run: |

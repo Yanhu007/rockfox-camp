@@ -1,8 +1,10 @@
 # CI 与发布规范
 
-**现状：** [Gateway CI](../.github/workflows/ci.yml) 在 PR、`main` 推送和手动触发时运行八项检查：一次共用归档、三组 Node 24 网关检查、四个原生桌面目标。macOS 和 Windows 执行全量回归，macOS 还从独立安装包运行 Chromium、WebKit；Ubuntu 做构建、客户端可移植契约和模拟 Broker 测试。桌面候选按 Windows、macOS 的 x64 与 ARM64 分别在本机架构构建。以对应提交的实际运行结果为准，未运行不算通过。根包保持 `private: true`，不执行 `npm publish`，不创建 Release，也不自动部署到用户设备。
+**普通分支推送、合入 `main` 和 PR 均不自动运行工作流。** 只有新建正式标签才会自动触发 App 工作流。以实际运行结果为准，未运行不算通过。
 
-**App 正式发布（默认关闭）：** [Camp App Production](../.github/workflows/release.yml) 只处理受保护的 `vX.Y.Z` 标签。完成[一次性配置](release-and-updates.md#一次性配置)后，在 Windows 用[本机助手](release-and-updates.md#发布操作)发起发布。正常流程只在本机输入一次 SimplySign 验证码。四目标验签、实装和汇总完成后，Actions 自动公开 GitHub Release，再上传并核对 R2/CDN。App 使用本次构建的内部 CLI 归档，不依赖 npm 上的同名包。
+**网关按需验证：** 进入 [Actions → Gateway Checks](https://github.com/Yanhu007/rockfox-camp/actions/workflows/ci.yml)，选择 **Run workflow** 和分支，再选 `macos`、`windows`、`ubuntu` 或 `all`。这个[只读工作流](../.github/workflows/ci.yml)使用 Node 24，不构建桌面安装包，不签名或发布。macOS 和 Windows 执行全量回归，macOS 还从独立安装包运行 Chromium、WebKit；Ubuntu 做构建、客户端可移植契约和模拟 Broker 测试。App 和 npm 发版都不等待这项手动检查。
+
+**App 正式发布（默认关闭）：** 先将版本提交合入受保护的 `main`，完成[一次性配置](release-and-updates.md#一次性配置)后，在 Windows 用[本机助手](release-and-updates.md#发布操作)推送指向最新提交的带注释 `vX.Y.Z` 标签。[Camp App Production](../.github/workflows/release.yml) 的运行标题为 `Camp App · Build & Release · vX.Y.Z`。打包前核对标签、版本与 `main` 最新提交。正常流程只在本机输入一次 SimplySign 验证码。四目标验签、实装和汇总完成后，Actions 自动公开 GitHub Release，再上传并核对 R2/CDN。App 使用本次构建的内部 CLI 归档，不依赖 npm 上的同名包。
 
 **CLI 发布（暂缓）：** [Camp CLI · npm](../.github/workflows/release-npm.yml) 只接受受保护 `main` 上的手动请求，使用[独立开关、授权和归档](release-and-updates.md#cli-独立发布)。`npm pack` 仍只在本地打包，不能替代发布。
 
@@ -90,7 +92,7 @@ Cargo 增量复制资源不会清除旧文件。如果开发构建报 `Unexpecte
 
 [原生窗口验收](../test/verify-desktop.mjs)需要交互式桌面。单独的测试驱动复用正式窗口构造及运行资源，不随应用分发。它在临时用户目录中验证无服务时不写状态、协议不兼容时禁止启动、另一个入口已启动时复用服务、打开工作台和客户端页、退出窗口后 Server 仍可用。只使用模拟供应商，不验证真实登录、上游或安装包签名。不要在开发者的默认目录直接运行 `serve` 代替该检查。
 
-桌面应用使用 Tauri 单实例插件（Rust ≥ 1.94）。Windows 左键显示原窗口，右键打开托盘菜单；macOS 菜单栏使用营火轮廓模板，点击显示菜单。关闭窗口只隐藏，菜单的「退出桌面应用」不停止 Server。CI 的 `desktop` 作业在 Windows 和 macOS 构建并运行上述验证。测试使用独立的实例标识，实际启动第二个进程，检查原窗口恢复且保留所在页面；不替代系统菜单的人工指针、键盘和辅助功能验收。
+桌面应用使用 Tauri 单实例插件（Rust ≥ 1.94）。Windows 左键显示原窗口，右键打开托盘菜单；macOS 菜单栏使用营火轮廓模板，点击显示菜单。关闭窗口只隐藏，菜单的「退出桌面应用」不停止 Server。App 标签工作流的 `windows` 和 `macos` 作业在原生架构上运行上述验证。测试使用独立的实例标识，实际启动第二个进程，检查原窗口恢复且保留所在页面；不替代系统菜单的人工指针、键盘和辅助功能验收。
 
 应用打开期间，[状态监视器](../apps/desktop/monitor.mjs)通过私有控制通道读取菜单摘要，没有对外监听端口。监视器随桌面应用退出，不承载任务、供应商或同步循环。它在成员变化时及每分钟复检个人列表，展开菜单不会启动探测。点击任务按原 ID 定位，重启只打开确认页。授权及安装外链只允许注册表登记的 HTTPS 页面，交给系统浏览器打开。服务停止或实例变化时撤销原工作台的导航许可，回到本地恢复页，不自动启动或重放操作。
 
@@ -118,17 +120,18 @@ Cargo 增量复制资源不会清除旧文件。如果开发构建报 `Unexpecte
 
 ## 持续集成
 
-`payload` 只生成一次当前 CLI 归档和构建记录，供同一工作流的其他作业下载，保留一天。固定的 `CAMP_UPGRADE_BASE` 在单独的检出目录核对源码并单独打包，只作为测试输入，不能用作本次候选。`gateway` 在临时全局前缀安装当前归档，Windows 和 macOS 的 Node 24 作业另做[跨版本升级演练](#跨版本升级演练)，浏览器检查也读取实际安装目录。`desktop` 使用 `npm run stage:desktop:from-cli` 核对并解包同一份当前载荷，不再重新打包 CLI。工作流只申请 `contents: read`，检出不保留 Git 凭据；不向外部 PR 提供签名、npm 或发布凭据。
+手动网关工作流的 `payload` 只生成一次当前 CLI 归档和构建记录，供所选系统下载，保留一天。`gateway` 在 Windows 和 macOS 的临时全局前缀中验证当前归档及[跨版本升级](#跨版本升级演练)，浏览器检查也读取实际安装目录。工作流只申请 `contents: read`，检出不保留 Git 凭据。
+
+App 标签工作流由 `prepare` 独立生成共用归档，四个原生目标用 `npm run stage:desktop:from-cli` 核对并解包，不复用手动验证的产物。两条工作流均在单独目录检出并核对固定的 `CAMP_UPGRADE_BASE`，该归档只作为升级测试输入。
 
 `npm run bundle:desktop` 使用锁定的开发依赖 Tauri CLI 从已装配的资源构建**未签名的测试候选**，输出到 `dist/`，不是可分发版本。开发机可在 `npm run build:desktop` 后执行该命令，再运行 `node test/verify-desktop-package.mjs --unpacked` 检查解包前的 Release 程序，不注册安装。`npm run verify:bundle` 仅用于一次性 GitHub 托管运行器：Windows 安装当前用户 NSIS 后卸载，macOS 挂载 DMG 并复制 `.app` 到临时目录。两者核对实际目标、内置 Node 和公共载荷，用模拟 Server 观察到已安装应用成功读取受会话保护的工作台状态。通过内置 Node 执行 `doctor`，Windows 要求 MSAL 原生 Broker 报告可用，macOS 不加载 Broker；不读取账户或登录。未签名安装包不上传；签名、公证、许可和完整升级验收单独跟踪。
 
 | 时机 | 检查内容 | 通过条件 |
 |---|---|---|
-| PR | 按[测试规范](engineering-handbook.md#测试规范)选择回归场景；代码变更执行干净安装、全量测试、构建和打包预览 | 相关平台通过，包内容符合预期。纯文档变更检查链接、命令和平台描述 |
-| 合入 `main` | 在干净工作区重复代码检查，并从实际安装包验证入口和资源 | 不依赖源码目录或其 `node_modules` |
-| 正式标签 | 核对版本、源码与主线 CI，签名后对同一批文件做实装与回退检查 | 授权维护者发起发布，四目标有效才自动交付；不再等待草稿审批 |
+| PR 或合入 `main` | 按[测试规范](engineering-handbook.md#测试规范)本地验证，需要跨平台网关验证时手动运行 `Gateway Checks` | 不因推送或合并自动占用运行器 |
+| 正式标签 | 核对受保护 `main` 最新提交和版本，执行打包、原生测试、窗口验收、签名与实装回退检查 | 授权维护者发起发布，四目标有效才自动交付；不再等待草稿审批 |
 
-为减少 macOS ARM64 运行器占用，常规 CI 不再单独验证 Node 22.12.0。[最低运行版本](../package.json)仍为 22.12.0，不能把 Node 24 的结果当作最低版本的兼容性证据。自动化只使用模拟账户、模拟上游和临时目录，不读取真实凭据、不调用 `login-*`、不连接真实计费服务、不写桌面配置。PR 检查只需仓库只读权限，不持有发布凭据。
+为减少 macOS ARM64 运行器占用，手动网关验证不再单独验证 Node 22.12.0。[最低运行版本](../package.json)仍为 22.12.0，不能把 Node 24 的结果当作最低版本的兼容性证据。测试只使用模拟账户、模拟上游和临时目录，不读取真实凭据、不调用 `login-*`、不连接真实计费服务、不写桌面配置。
 
 在仓库根目录执行，每步失败立即停止并保留脱敏原因：
 
@@ -194,4 +197,4 @@ npm run test:browser -- "$PKG"
 
 涉及真实授权或推理的验收由获授权人员按[部署手册](deployment.md#验收)执行。不以健康检查、目录返回或单个平台通过来证明跨平台可用。若目标平台的必需检查未通过，暂停该范围的发布。
 
-正式工作流仅发布经过验证的 `rockfox-camp-cli` 归档，不发布私有根包。不要重新打包替换已验收的制品。按[中断和撤回流程](release-and-updates.md#发布续跑与撤回)处理部分成功，修复使用新版本号，不覆盖原包或移动既有标签。
+App 工作流向 [GitHub Releases](https://github.com/Yanhu007/rockfox-camp/releases) 交付四个签名安装包及校验和、清单与来源证明，不发布 CLI 归档。只有独立的 npm 工作流才发布经过验证的 `rockfox-camp-cli` 归档，不发布私有根包。按[中断和撤回流程](release-and-updates.md#发布续跑与撤回)处理部分成功，修复使用新版本号，不覆盖原包或移动既有标签。

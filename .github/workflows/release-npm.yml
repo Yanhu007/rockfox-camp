@@ -25,9 +25,6 @@ jobs:
     if: github.repository == 'Yanhu007/rockfox-camp' && github.ref == 'refs/heads/main' && github.ref_protected && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && vars.CAMP_NPM_RELEASE_ENABLED == 'true'
     runs-on: windows-latest
     timeout-minutes: 20
-    permissions:
-      contents: read
-      actions: read
     steps:
       - &checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6

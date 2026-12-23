@@ -94,7 +94,7 @@
 ## M4 · 制品与发布演练
 
 - [x] **M4.1** [公共载荷和发布清单](ci-and-release.md#公共载荷和发布清单)绑定版本、标签、源码、契约、状态格式与 SHA-256。实际 CLI 安装后复算摘要；[门禁测试](../test/release.test.mjs)用合成文件头覆盖四个 App 目标、平台/架构错配、重名、缺失及内容变化。签名和实装不计入此项。
-- [x] **M4.2a** [只读 CI 构建链](../.github/workflows/ci.yml)集中打包 CLI，四个原生目标装配同一公共归档；[安装验收](../test/verify-desktop-package.mjs)只在一次性托管运行器执行。Windows x64 与 ARM64 均已验证未签名 NSIS 安装、工作台和卸载。macOS 验收从临时目录的真实路径启动，不关闭 Tauri 的符号链接保护。
+- [x] **M4.2a** [原生构建链](../.github/workflows/release.yml)集中打包 CLI，四个原生目标装配同一公共归档；[安装验收](../test/verify-desktop-package.mjs)只在一次性托管运行器执行。Windows x64 与 ARM64 均已验证未签名 NSIS 安装、工作台和卸载。macOS 验收从临时目录的真实路径启动，不关闭 Tauri 的符号链接保护。
 - [x] **M4.2** [同一提交 `adc059d` 的只读 CI](https://github.com/Yanhu007/rockfox-camp/actions/runs/50835480215) 九项全部通过：CLI 共用一次构建，Windows x64/ARM64 NSIS 与 macOS x64/ARM64 DMG 均在托管机实装未签名候选。逐个目标验证了两种安装顺序、同一任务及退出后查询；模拟供应商、客户端安装与会话，无发布凭据。此记录不替代后续版本 CI、真实授权或 M4.3 签名验收。
 - [x] **M4.3a** [原生组件范围](../test/release.test.mjs)限制为目标系统和架构，拒绝缺失、额外或 PE 架构错误。Windows x64 实际 Release 运行目录的 npm 原生文件从 20 个减至 4 个（46,895,032 → 4,563,776 字节），已核对保留的许可文本、Broker 装载、双顺序混装与服务修复。未改变系统安装或宣称已获得再分发批准。
 - [ ] **M4.3** Windows x64/ARM64 NSIS 实装、签名及时间戳；macOS x64/ARM64 DMG 实装、签名、公证及装订；核查再分发许可。
@@ -110,8 +110,9 @@
 - [x] **M4.4c.8** [Windows 换机入口](../scripts/production/restore-windows.ps1)和 [Camp 更新签名身份](release-and-updates.md#infisical-与-r2)。[隔离回归](../test/production.test.mjs)覆盖无工具、首次登录、重复执行、脏检出拒绝、公开信息不一致和恢复不等于发布。已核对 Windows 云端两项、Camp 三项及 GitHub 公开映射；使用一次性测试密钥、模拟 OIDC 和真实签名工具验过四个平台的更新签名及指针。
 - [ ] **M4.4c.9** [全新 Windows 实机恢复](release-and-updates.md#新电脑恢复发布环境)：不用旧机文件或离线副本，在新系统实装工具、重新登录并恢复，授权后核验真实 SimplySign 交接和受保护环境下的更新签名。模拟安装器不作为实机证据。
 - [x] **M4.4c.10** [App 标签发布](../.github/workflows/release.yml)与 [CLI 手动发布](../.github/workflows/release-npm.yml)分离。[预检回归](../test/production.test.mjs)覆盖无 npm 凭据、禁用 CLI、错误事件与版本；[清单回归](../test/release.test.mjs)覆盖四安装包、草稿、缺件和摘要冲突。内部共用归档不作为对外下载项。
-- [x] **M4.4c.11** [主线 CI](../.github/workflows/ci.yml) 与[发版检查](../scripts/production/identity.mjs)同步移除 macOS ARM64 的 Node 22.12.0 单独作业。保留三组 Node 24 网关验证和四个原生 App 目标，连同共用归档共八项；最低运行版本不变。
-- [ ] **M4.4c** [App 正式发布](release-and-updates.md#发布操作)实测：受保护标签、同提交主线 CI、一次本机 SimplySign 授权和四目标签后实装通过后，自动公开 GitHub 正式版，最后切换 CDN。验证超时和按摘要续跑。
+- [x] **M4.4c.11** [网关验证](../.github/workflows/ci.yml)移除 macOS ARM64 的 Node 22.12.0 单独作业，保留三个系统的 Node 24 验证；最低运行版本不变。
+- [x] **M4.4c.12** 仅 [App 正式标签](../.github/workflows/release.yml)自动触发，Gateway 和 npm 各自手动触发，普通推送和 PR 不启动工作流。[发布回归](../test/production.test.mjs)拒绝旧提交、其他分支或未保护的 `main`。四个原生目标的检查并入标签工作流，真实签名交付另验。
+- [ ] **M4.4c** [App 正式发布](release-and-updates.md#发布操作)实测：标签与受保护 `main` 最新提交一致、一次本机 SimplySign 授权和四目标签后实装通过后，自动公开 GitHub 正式版，最后切换 CDN。验证超时和按摘要续跑。
 - [ ] **M4.4d** [CLI 独立发布](release-and-updates.md#cli-独立发布)暂缓：另行核实 npm 所有权、首发授权、OIDC 与 `latest` 完整性，不阻塞 App。
 - [ ] **M4.4** 核实 App 受保护环境、GitHub 不可变发布、来源证明、依赖许可及部分失败恢复。
 - [x] **M4.5a** Windows x64 [双归档演练](ci-and-release.md#跨版本升级演练)：已实装 `8b6340a` → `7b154cd`、`7b154cd` → `e2cc626`，验证共享实例、失败恢复、兼容回退、损坏副本修复、依次卸载两个 CLI 后用户数据及私有备份字节不变。三个提交均为 `0.1.0`，以不同的源码提交和载荷摘要区分；使用模拟上游和启动登记。Windows/macOS Node 24 CI 增设固定基线，不代表签名 App 已完成升级。
