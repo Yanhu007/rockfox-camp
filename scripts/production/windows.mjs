@@ -8,16 +8,6 @@ import { releaseRun, repository, tag, version, windows } from './identity.mjs';
 
 export const windowsSigner = join(import.meta.dirname, 'sign-windows.ps1');
 
-export function checkSigningToolChanges(files) {
-  const allowed = new Set([
-    'scripts/production/local.mjs', 'scripts/production/windows.mjs',
-    'scripts/production/sign-windows.ps1', 'scripts/production/restore-windows.ps1',
-    'test/production.test.mjs', 'test/sign-windows.ps1', 'test/restore-windows.ps1',
-    '.github/prompts/release.prompt.md', 'docs/release-and-updates.md', 'docs/ci-and-release.md', 'docs/product-checklist.md',
-  ]);
-  if (files.some(file => file && !allowed.has(file))) throw new Error('Signing tools revision changes release inputs');
-}
-
 // The attested request covers the whole input, including Node and files outside the common JS payload.
 export async function signingRequest(directory, target, { revision, runId }) {
   const runtime = join(directory, 'runtime');
@@ -38,12 +28,16 @@ export async function signingRequest(directory, target, { revision, runId }) {
   return { format: 1, repository, tag, revision, runId, target, sha256: hash.digest('hex') };
 }
 
-export async function prepareBundle(folder, target, run) {
+export async function verifySigningInput(folder, target, run) {
   const request = JSON.parse(await readFile(join(folder, 'request.json'), 'utf8'));
   const expected = await signingRequest(join(folder, 'input'), target, run);
   if (JSON.stringify(request) !== JSON.stringify(expected)) throw new Error(`Signing input changed: ${target}`);
+  return expected;
+}
 
-  // Only data and native binaries come from Actions. Use local, reviewed configuration and hooks.
+export async function prepareBundle(folder, target, run) {
+  await verifySigningInput(folder, target, run);
+  // Only native inputs come from artifacts. Use the tag's reviewed configuration and hooks.
   const project = join(folder, 'project');
   await mkdir(project);
   for (const file of ['package.json', 'rust-toolchain.toml', 'docs/brand/camp', 'apps/desktop/Cargo.toml',

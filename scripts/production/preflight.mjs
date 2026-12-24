@@ -1,14 +1,13 @@
 import { owner, repository } from './identity.mjs';
 import { checkReleaseIdentities, releaseIds } from './infisical.mjs';
 
-export async function preflight({ api, gh, git, revision, remote, email, restoring = false }) {
+export async function preflight({ api, gh, git, revision, remote, restoring = false }) {
   const issues = [];
   if (gh('api', 'user', '--jq', '.login') !== owner) throw new Error(`Sign in to GitHub as ${owner}`);
   if (!/^(?:https:\/\/github\.com\/|git@github\.com:)Yanhu007\/rockfox-camp(?:\.git)?$/.test(git('remote', 'get-url', '--push', 'origin'))) {
     throw new Error(`Expected origin to point to ${repository}`);
   }
   if (git('status', '--porcelain')) issues.push('工作区有未提交的变更');
-  if (!restoring && !email?.trim()) issues.push('本机缺少 CERTUM_EMAIL');
   const main = api('branches/main');
   if ((!remote || restoring) && main.commit.sha !== revision) issues.push('当前提交与远端 main 不一致');
   if (!main.protected) issues.push('main 尚未受保护');
@@ -21,7 +20,7 @@ export async function preflight({ api, gh, git, revision, remote, email, restori
   }
 
   const environments = api('environments').environments;
-  for (const name of ['production', 'production-macos', 'production-cdn', 'production-tauri']) {
+  for (const name of ['production', 'production-windows', 'production-macos', 'production-cdn', 'production-tauri']) {
     const found = environments.find(item => item.name === name);
     if (!found) issues.push(`缺少发布环境 ${name}`);
     else if (!found.deployment_branch_policy?.custom_branch_policies) issues.push(`${name} 未限制为指定标签部署`);
@@ -49,5 +48,5 @@ export async function preflight({ api, gh, git, revision, remote, email, restori
   const publishIssues = [];
   if (variable('CAMP_RELEASE_ENABLED') !== 'true') publishIssues.push('完成 App 首发验收后才能开启 CAMP_RELEASE_ENABLED');
   if (!restoring) issues.push(...publishIssues);
-  return { issues, cert, publicKey, settings, publishIssues };
+  return { issues, publishIssues };
 }

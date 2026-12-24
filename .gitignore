@@ -159,3 +159,4 @@ claude-*-gateway.json
 # Desktop build resources and Cargo output
 /apps/desktop/gen/
 /apps/desktop/target/
+/scripts/production/windows-signer/target/

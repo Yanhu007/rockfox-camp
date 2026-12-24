@@ -1,0 +1,212 @@
+import { execFile, execFileSync, spawn } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { lstat, mkdir, realpath, rename } from 'node:fs/promises';
+import { createServer } from 'node:net';
+import { basename, join, resolve, sep } from 'node:path';
+import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { sha256 } from '../../packages/bootstrap/payload.mjs';
+import { checkTag } from './github.mjs';
+import { installer, owner, releaseRun, repository, required, tag, version, windows } from './identity.mjs';
+import { windowsApproval, windowsSigningAccount } from './infisical.mjs';
+import { prepareBundle, verifySigningInput, windowsSigner } from './windows.mjs';
+
+const execute = promisify(execFile);
+const worker = join(import.meta.dirname, 'windows-signer', 'target', 'release', 'camp-windows-signer.exe');
+
+// Never pass the Actions token, OIDC endpoint, or an ambient signing credential to a subprocess.
+export function toolEnvironment(env = process.env) {
+  const keys = /^(PATH|PATHEXT|SYSTEMROOT|SYSTEMDRIVE|WINDIR|COMSPEC|PROGRAMFILES(?:\(X86\))?|PROGRAMDATA|PROGRAMW6432|HOME|USERPROFILE|LOCALAPPDATA|APPDATA|TEMP|TMP|RUSTUP_HOME|CARGO_HOME|CAMP_WINDOWS_CERT_SHA256)$/i;
+  return Object.fromEntries(Object.entries(env).filter(([key]) => keys.test(key)));
+}
+
+function signingRun() {
+  const run = releaseRun();
+  const attempt = required('GITHUB_RUN_ATTEMPT');
+  if (process.platform !== 'win32' || process.arch !== 'x64' || process.env.GITHUB_ACTIONS !== 'true'
+    || process.env.CAMP_SIGN_HOST !== 'github-hosted' || process.env.GITHUB_TRIGGERING_ACTOR !== owner
+    || required('GITHUB_WORKFLOW_REF') !== `${repository}/.github/workflows/release.yml@refs/tags/${tag}`
+    || !/^[1-9]\d*$/.test(attempt)) throw new Error('Expected the protected Windows signing job');
+  return { ...run, attempt };
+}
+
+export function verifyProvenance(proofs, run, digest) {
+  const statement = proofs?.[0]?.verificationResult?.statement;
+  const url = `https://github.com/${repository}/actions/runs/${run.runId}/attempts/`;
+  const invocation = statement?.predicate?.runDetails?.metadata?.invocationId;
+  const attempt = invocation?.startsWith(url) && invocation.slice(url.length);
+  if (proofs?.length !== 1 || statement?.predicateType !== 'https://slsa.dev/provenance/v1'
+    || statement.subject?.length !== 1 || statement.subject[0].name !== 'request.json'
+    || statement.subject[0].digest?.sha256 !== digest || !/^[1-9]\d*$/.test(attempt)
+    || Number(attempt) > Number(run.attempt)) throw new Error('Windows input provenance does not match this release run');
+}
+
+export function approvalName(run, digests) {
+  const batch = createHash('sha256').update(JSON.stringify([repository, tag, run.revision, run.runId,
+    run.attempt, ...digests])).digest('hex').slice(0, 16).toUpperCase();
+  return `CAMP_SIGN_${version.replaceAll('.', '_')}_${run.runId}_${run.attempt}_${batch}`;
+}
+
+async function verifiedBatch() {
+  const run = signingRun();
+  const root = resolve(required('RUNNER_TEMP'), 'camp-signing');
+  const env = toolEnvironment();
+  const pathKey = Object.keys(env).find(key => key.toLowerCase() === 'path');
+  if (!pathKey) throw new Error('Missing Windows tool path');
+  env[pathKey] += `;${join(process.env.ProgramFiles, 'Git', 'usr', 'bin')}`;
+  const pin = required('CAMP_WINDOWS_CERT_SHA256');
+  await execute('pwsh', ['-NoProfile', '-NonInteractive', '-File', windowsSigner, '-CheckTools'], { env });
+  const digests = [pin, await sha256(worker)];
+  for (const target of windows) {
+    const folder = join(root, `sign-${target}`);
+    const file = join(folder, 'request.json');
+    const raw = execFileSync('env', ['-u', 'GH_TOKEN', '-u', 'GITHUB_TOKEN', 'gh', 'attestation', 'verify',
+      file, '--bundle', `${file}l`, '--repo', repository, '--signer-workflow', `${repository}/.github/workflows/release.yml`,
+      '--source-digest', run.revision, '--source-ref', `refs/tags/${tag}`, '--deny-self-hosted-runners', '--format', 'json'],
+      { env: { ...env, MSYS: 'noglob', GH_PROMPT_DISABLED: '1' }, encoding: 'utf8', timeout: 60_000 });
+    const digest = await sha256(file);
+    verifyProvenance(JSON.parse(raw), run, digest);
+    await verifySigningInput(folder, target, run);
+    digests.push(digest);
+  }
+  return { root, run, digests, name: approvalName(run, digests) };
+}
+
+export async function requestSigning(core) {
+  const { name, run, digests } = await verifiedBatch();
+  if ((await checkTag(run.revision))?.tag_name === tag) throw new Error('Cannot re-sign a published release');
+  await windowsSigningAccount(core);
+  const url = `https://github.com/${repository}/actions/runs/${run.runId}/attempts/${run.attempt}`;
+  const comment = `Rockfox Camp ${tag} | ${run.revision} | ${url}\nWindows x64 + ARM64: app, uninstaller and setup. `
+    + `Requests: ${digests.slice(2).join(', ')}. Save a fresh SimplySign code once, or DENY to cancel.`;
+  const id = await windowsApproval(core, name).create(comment);
+  core.setOutput('request', name);
+  core.setOutput('record', id);
+  core.notice(`Windows signing is ready: Infisical > rockfox-camp-windows-approval > prod > ${name}`);
+  await core.summary.addHeading(`Windows signing · ${tag}`).addLink('Open Infisical', `https://${process.env.INFISICAL_REGION || 'us'}.infisical.com`).addRaw(
+    ` → rockfox-camp-windows-approval → prod → ${name}. Check the run and both inputs. `
+    + 'Authorize in Infisical only. Never post a code to GitHub.').write();
+}
+
+async function withSigner(root, account, code, operation) {
+  const child = spawn(worker, [], {
+    stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true,
+    env: { SystemRoot: process.env.SystemRoot, CAMP_SIGN_ROOT: root,
+      CAMP_WINDOWS_CERT_SHA256: required('CAMP_WINDOWS_CERT_SHA256') },
+  });
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  const exit = new Promise(resolve => {
+    child.once('error', () => resolve(false));
+    child.once('close', status => resolve(status === 0));
+  });
+  child.stdin.on('error', () => child.kill());
+  async function send(value, expected) {
+    const timer = setTimeout(() => child.kill(), 180_000);
+    try {
+      child.stdin.write(`${value}\n`);
+      const reply = (await lines.next()).value;
+      if (reply !== expected) throw new Error(reply?.startsWith('error: ') ? reply : 'Windows signer stopped unexpectedly');
+    } finally { clearTimeout(timer); }
+  }
+  try {
+    await send(`${account}\n${code}`, 'ready');
+    const directory = await realpath(root);
+    await operation(async file => {
+      const info = await lstat(file);
+      if (!info.isFile() || info.nlink !== 1 || !(await realpath(file)).startsWith(directory + sep)) {
+        throw new Error('Unexpected Windows signing input path');
+      }
+      await send(file, 'signed');
+      await execute('pwsh', ['-NoProfile', '-NonInteractive', '-File', windowsSigner, '-Verify', file],
+        { env: toolEnvironment(), timeout: 60_000 });
+    });
+    child.stdin.end();
+    if (!await exit) throw new Error('Windows signing batch incomplete');
+  } finally {
+    if (child.exitCode === null) child.kill();
+    await exit;
+  }
+}
+
+// NSIS produces the temporary uninstaller during packaging, before the final installer exists.
+export async function signBundle(root, setup, sign, bundle) {
+  const pipe = `camp-sign-${randomUUID().replaceAll('-', '')}`;
+  let count = 0;
+  let pending = false;
+  let failure;
+  const server = createServer(socket => {
+    const fail = error => { failure ??= error; socket.destroy(); };
+    socket.on('error', fail);
+    socket.setTimeout(180_000, () => fail(new Error('Signing callback timed out')));
+    const lines = createInterface({ input: socket });
+    lines.on('error', fail);
+    lines.once('line', async name => {
+      try {
+        if (failure || pending || count >= 2 || (count === 0 ? !/^nst[0-9a-f]+\.tmp$/i.test(name) : name !== basename(setup))) {
+          throw new Error('Unexpected NSIS signing order or target');
+        }
+        pending = true;
+        await sign(count === 0 ? join(root, name) : setup);
+        count++;
+        pending = false;
+        socket.end('verified\n');
+      } catch (error) { fail(error); }
+    });
+  });
+  const endpoint = process.platform === 'win32' ? `\\\\.\\pipe\\${pipe}` : join(root, pipe);
+  server.listen(endpoint);
+  await once(server, 'listening');
+  try {
+    await bundle(pipe, endpoint);
+    if (failure) throw failure;
+    if (count !== 2 || pending) throw new Error('NSIS did not verify both uninstaller and installer');
+  } finally {
+    server.close();
+  }
+}
+
+async function packageWindows(root, batch, sign) {
+  for (const part of batch) await sign(part.app);
+  const tauri = fileURLToPath(import.meta.resolve('@tauri-apps/cli/tauri.js'));
+  const output = resolve('dist', 'signed');
+  await mkdir(output);
+  for (const { target, cwd, triple, out } of batch) {
+    const arch = target.slice('windows-'.length);
+    const setup = join(out, 'bundle', 'nsis', `Rockfox Camp_${version}_${arch}-setup.exe`);
+    await signBundle(root, setup, sign, pipe => execute(process.execPath,
+      [tauri, 'bundle', '--ci', '--bundles', 'nsis', '--target', triple, '--no-binary-patching'], {
+        cwd, timeout: 480_000, env: { ...toolEnvironment(), TEMP: root, TMP: root, CAMP_SIGN_ROOT: root,
+          CAMP_SIGN_SETUP: setup, CAMP_SIGN_PIPE: pipe },
+      }));
+    const file = join(output, installer(target));
+    await rename(setup, file);
+    await execute('pwsh', ['-NoProfile', '-NonInteractive', '-File', windowsSigner, '-Verify', file],
+      { env: toolEnvironment(), timeout: 60_000 });
+    console.log(`Verified signed ${target} installer, application and uninstaller.`);
+  }
+}
+
+export async function signWindows(core) {
+  const { root, run, name, digests } = await verifiedBatch();
+  if (name !== required('CAMP_APPROVAL_REQUEST')) throw new Error('Windows signing request changed');
+  const id = required('CAMP_APPROVAL_RECORD');
+  const approval = windowsApproval(core, name);
+  let account;
+  let code;
+  try {
+    account = await windowsSigningAccount(core);
+    code = await approval.consume(id);
+  } finally { await approval.remove(id, Boolean(code)); }
+  if (await sha256(worker) !== digests[1]) throw new Error('Signing binary changed during approval');
+  await withSigner(root, account, code, async sign => {
+    const batch = [];
+    for (const [index, target] of windows.entries()) {
+      const folder = join(root, `sign-${target}`);
+      if (await sha256(join(folder, 'request.json')) !== digests[index + 2]) throw new Error('Signing request changed');
+      batch.push(await prepareBundle(folder, target, run));
+    }
+    await packageWindows(root, batch, sign);
+  });
+}

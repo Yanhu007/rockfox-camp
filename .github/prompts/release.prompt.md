@@ -42,27 +42,27 @@ node -p "require('./package.json').version"
 
 ## 3. 正式发布
 
-在 Windows 签名机上执行。版本示例须替换为实际目标，不能照抄。
+在干净的版本检出中执行，macOS 用 `npm`。版本示例须替换为实际目标，不能照抄。
 
 ```powershell
 npm.cmd run release:check
 node .\scripts\production\cdn.mjs --dry-run
 ```
 
-预检有缺项则停止。首次接入或轮换时，按[授权表](../../docs/release-and-updates.md#infisical-与-r2)核对四个项目和三个只读机器身份，不查看密钥值。预检只校验配置，不能证明云端读取成功。不要自行打开发布开关或更改仓库保护。预检通过后在维护者可见的交互终端运行一次：
+预检有缺项则停止。首次接入或轮换时，按[授权表](../../docs/release-and-updates.md#infisical-与-r2)核对五个项目和四个机器身份，Windows 身份只在独立授权项目有写权限，不查看密钥值。预检只校验配置，不能证明云端读取成功。不要自行打开发布开关或更改仓库保护。预检通过后运行一次：
 
 ```powershell
 npm.cmd run release:production -- vX.Y.Z
 ```
 
 - 由本机助手创建并仅推送本次带注释的标签。不要手动推送所有标签、另行触发发布、重复运行助手或手工上传制品。
-- 跟踪同一批次的 Windows 和 macOS 双架构结果。出现 `When connected, press Enter here` 时，请维护者在本机 SimplySign Desktop 完成连接，再回终端只按回车。不要代按回车，禁止在终端、聊天、工作流参数、文件或日志中收集验证码。
-- 由助手自动回传 Windows 签名安装器。等待签后安装验收、汇总、GitHub 正式版和 CDN 依次完成，不代替工作流直接发布。
+- 跟踪原 Actions 运行。`Windows signing` 的 `Authorize in Infisical` 步骤开始时立即通知持证人，给出运行链接、授权项目 `rockfox-camp-windows-approval`、`prod` 环境、当前 `CAMP_SIGN_…` 项名和剩余时间。持证人只在 Infisical 将 `PENDING` 换成手机刚刷新的码并保存一次。不要代填或查看值，禁止在终端、聊天、工作流参数、文件或日志中收集验证码。
+- Windows 作业自动封装签名并交给两种架构实装。等待汇总、GitHub 正式版和 CDN 依次完成，不代替工作流直接发布；发起电脑可以离线。
 
 ## 4. 核对结果与处理失败
 
-成功必须同时满足：远端标签解析到目标提交、对应工作流的 `github-release` 和 `cdn` 作业成功、GitHub 最新正式版不可变且四个签名安装器及证明齐全、`https://cdn.rockfoxai.com/apps/camp/production/latest.json` 和版本文件均已回读验证。只打标成功或只看到 Release 都不算完成。
+成功必须同时满足：远端标签解析到目标提交、对应工作流的 `sign-windows`、`github-release` 和 `cdn` 作业成功、GitHub 最新正式版不可变且四个签名安装器及证明齐全、`https://cdn.rockfoxai.com/apps/camp/production/latest.json` 和版本文件均已回读验证。只打标成功或只看到 Release 都不算完成。
 
-中断时先核对实际状态。助手退出但原运行仍在等待且草稿为空，可在原提交重新连接；部分上传、状态不明或摘要不符时停止并报告。已完成签名交接则优先在原运行重试失败作业，不重签、不覆盖历史制品、不清空存储桶。
+中断时先核对实际状态。授权超时仅在原运行重试失败作业，重新通知新的授权项，绝不重放验证码。部分上传、状态不明或摘要不符时停止并报告。已完成签名时不重签、不覆盖历史制品、不清空存储桶。
 
 最后用中文给出版本、提交、Actions 与 Release 链接、各渠道状态、失败原因和必要的下一步。不输出秘密、个人路径或未脱敏的日志。

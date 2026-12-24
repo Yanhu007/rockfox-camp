@@ -1,41 +1,29 @@
-import { createReadStream, createWriteStream } from 'node:fs';
-import { mkdir } from 'node:fs/promises';
-import { join } from 'node:path';
-import { pipeline } from 'node:stream/promises';
-import { setTimeout as delay } from 'node:timers/promises';
+import { createReadStream } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { checkMainHead, checkVersions, compareVersion, installer, marker, owner, releaseRun,
-  repository, required, tag, version, windows } from './identity.mjs';
+import { checkMainHead, checkVersions, compareVersion, marker, releaseRun,
+  repository, required, tag, version } from './identity.mjs';
 import { checkReleaseIdentities } from './infisical.mjs';
 import { checkPackage, describe, githubFiles } from './package.mjs';
 
-async function api(path, { method = 'GET', body, file, download, allowMissing = false } = {}) {
+async function api(path, { method = 'GET', body, file, allowMissing = false } = {}) {
   const host = file ? 'uploads.github.com' : 'api.github.com';
-  const headers = { Accept: download ? 'application/octet-stream' : 'application/vnd.github+json',
+  const headers = { Accept: 'application/vnd.github+json',
     Authorization: `Bearer ${required('CAMP_API_TOKEN')}`, 'X-GitHub-Api-Version': '2022-11-28' };
   if (body) headers['Content-Type'] = 'application/json';
   if (file) {
     headers['Content-Type'] = 'application/octet-stream';
     headers['Content-Length'] = String((await describe(file)).size);
   }
-  let response = await fetch(`https://${host}/repos/${repository}/${path}`, {
+  const response = await fetch(`https://${host}/repos/${repository}/${path}`, {
     method, headers, body: file ? createReadStream(file) : JSON.stringify(body), duplex: 'half',
-    signal: AbortSignal.timeout(file || download ? 300_000 : 30_000), redirect: 'manual',
+    signal: AbortSignal.timeout(file ? 300_000 : 30_000), redirect: 'manual',
   });
   if (allowMissing && response.status === 404) return null;
-  if (download && response.status === 302) {
-    const url = new URL(response.headers.get('location'));
-    if (url.protocol !== 'https:' || url.hostname !== 'release-assets.githubusercontent.com') {
-      throw new Error('Unexpected release asset origin');
-    }
-    response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(300_000) });
-  }
   if (!response.ok) throw new Error(`GitHub ${method} ${path} failed: HTTP ${response.status}`);
-  if (download) return pipeline(response.body, createWriteStream(download, { flags: 'wx' }));
   return response.json();
 }
 
-async function checkTag(revision) {
+export async function checkTag(revision) {
   const ref = await api(`git/ref/tags/${tag}`);
   if (ref.object.type !== 'tag') throw new Error('Expected an annotated tag');
   const annotated = await api(`git/tags/${ref.object.sha}`);
@@ -46,6 +34,7 @@ async function checkTag(revision) {
   if (latest && (!latest.tag_name?.startsWith('v') || compareVersion(latest.tag_name.slice(1), version) > 0)) {
     throw new Error('Cannot supersede an unknown or newer release');
   }
+  return latest;
 }
 
 async function guard() {
@@ -81,34 +70,14 @@ export function verifyAsset(asset, file) {
     || asset.digest !== `sha256:${file.sha256}`) throw new Error(`Release asset conflict: ${file.name}`);
 }
 
-async function signingHandoff() {
-  const run = releaseRun();
-  await checkTag(run.revision);
-  const release = await lookup(run) ?? await api('releases', { method: 'POST', body: {
+async function createDraft(run) {
+  const release = await api('releases', { method: 'POST', body: {
     tag_name: tag, target_commitish: run.revision, name: `Rockfox Camp ${tag}`, draft: true, prerelease: false,
     generate_release_notes: true, body: `${marker(run.revision, run.runId)}\n\nDesktop installers: Windows (.exe) and macOS (.dmg), x64 and ARM64.`,
   } });
   verifyDraft(release, run);
-  console.log('Waiting for both signed installers from the local Windows release assistant.');
-  const names = windows.map(installer);
-  for (const deadline = Date.now() + 40 * 60_000; Date.now() < deadline;) {
-    const current = await api(`releases/${release.id}`);
-    verifyDraft(current, run);
-    if (!current.draft || current.assets.some(asset => !names.includes(asset.name) || asset.uploader.login !== owner)) {
-      throw new Error('Unexpected signing handoff');
-    }
-    if (names.every(name => current.assets.some(asset => asset.name === name && asset.state === 'uploaded'))) {
-      await mkdir(join('dist', 'signed'), { recursive: true });
-      for (const asset of current.assets) {
-        const file = join('dist', 'signed', asset.name);
-        await api(`releases/assets/${asset.id}`, { download: file });
-        verifyAsset(asset, await describe(file));
-      }
-      return;
-    }
-    await delay(15_000);
-  }
-  throw new Error('Windows signing timed out; the draft has not been published');
+  if (!release.draft) throw new Error('Expected an unpublished release draft');
+  return release;
 }
 
 async function verifyAttachments(release, upload = false) {
@@ -118,7 +87,7 @@ async function verifyAttachments(release, upload = false) {
     const info = await describe(file);
     let asset = remaining.get(info.name);
     if (!asset) {
-      if (!upload || !release.draft || file.endsWith('.exe')) throw new Error(`Missing asset: ${info.name}`);
+      if (!upload || !release.draft) throw new Error(`Missing asset: ${info.name}`);
       asset = await api(`releases/${release.id}/assets?name=${encodeURIComponent(info.name)}`, { method: 'POST', file });
     }
     verifyAsset(asset, info);
@@ -139,8 +108,7 @@ async function publish() {
   const run = releaseRun();
   await checkPackage(run.revision);
   await checkTag(run.revision);
-  const release = await lookup(run);
-  if (!release) throw new Error('Missing verified release draft');
+  const release = await lookup(run) ?? await createDraft(run);
   if (release.draft) {
     await verifyAttachments(release, true);
     const draft = await api(`releases/${release.id}`);
@@ -161,7 +129,7 @@ export async function confirmAppRelease() {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const operations = { guard, signingHandoff, publish, confirmAppRelease };
+  const operations = { guard, publish, confirmAppRelease };
   const action = process.argv[2];
   if (!Object.hasOwn(operations, action)) throw new Error('Unknown release operation');
   await operations[action]();

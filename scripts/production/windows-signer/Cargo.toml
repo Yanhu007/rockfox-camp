@@ -1,0 +1,11 @@
+[package]
+name = "camp-windows-signer"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "MIT"
+
+[dependencies]
+hex = "0.4"
+ssign-core = "=0.1.9"
+zeroize = "1.9"

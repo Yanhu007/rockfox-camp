@@ -17,7 +17,6 @@ function Update-ToolPath {
         [Environment]::GetEnvironmentVariable('Path', 'Machine')
         [Environment]::GetEnvironmentVariable('Path', 'User')
         "$env:ProgramFiles\Git\usr\bin"
-        "$env:USERPROFILE\.cargo\bin"
         "$env:LOCALAPPDATA\Microsoft\WinGet\Links"
     ) -split ';' | Where-Object { $_ } | Select-Object -Unique
     $env:Path = $paths -join ';'
@@ -42,37 +41,20 @@ function Initialize-ReleaseTools {
     $tools = [ordered]@{
         'git.exe' = 'Git.Git'
         'gh.exe' = 'GitHub.cli'
-        'pwsh.exe' = 'Microsoft.PowerShell'
         'node.exe' = 'OpenJS.NodeJS.24'
-        'rustup.exe' = 'Rustlang.Rustup'
     }
     foreach ($tool in $tools.Keys) {
         if (!(Get-Command $tool -CommandType Application -ErrorAction SilentlyContinue)) {
             Install-ReleaseTool $tools[$tool]
         }
     }
-    if (!(Get-Command infisical.exe -CommandType Application -ErrorAction SilentlyContinue)) {
-        Install-ReleaseTool infisical.infisical --version 0.45.21
-    }
-    if (!(Get-Command signtool.exe -CommandType Application -ErrorAction SilentlyContinue) -and
-        !(Test-Path "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe")) {
-        Install-ReleaseTool Microsoft.WindowsSDK.10.0.26100
-    }
-    $desktop = Join-Path $env:ProgramFiles 'Certum\SimplySign Desktop\SimplySignDesktop.exe'
-    if (!(Get-Command $desktop -CommandType Application -ErrorAction SilentlyContinue)) {
-        Install-ReleaseTool Certum.SmartSignSimplySignDesktop --version 9.4.7.95
-    }
-    foreach ($tool in @($tools.Keys) + @('env.exe','tar.exe','npm.cmd','cargo.exe','infisical.exe',$desktop)) {
+    foreach ($tool in @($tools.Keys) + @('env.exe','npm.cmd')) {
         if (!(Get-Command $tool -CommandType Application -ErrorAction SilentlyContinue)) {
             throw "Cannot find $tool. Check the installation and re-run in a fresh terminal."
         }
     }
     $node = [version](Invoke-ReleaseTool node.exe -p 'process.versions.node')
     if ($node -lt [version]'22.12.0') { throw 'Node.js 22.12 or newer is required. Install Node.js 24 LTS and retry.' }
-    $help = Invoke-ReleaseTool gh attestation verify --help
-    foreach ($option in '--source-ref','--source-digest','--signer-workflow','--deny-self-hosted-runners') {
-        if (!($help -match $option)) { throw "Update GitHub CLI: missing gh attestation verify $option." }
-    }
 }
 
 function Initialize-ReleaseCheckout([string]$Destination) {
@@ -120,22 +102,13 @@ function Initialize-ReleaseCheckout([string]$Destination) {
 
 function Restore-Camp {
     $ErrorActionPreference = 'Stop'
-    if ($env:OS -ne 'Windows_NT' -or $env:CI) { throw 'Use an interactive Windows signing workstation.' }
+    if ($env:OS -ne 'Windows_NT' -or $env:CI) { throw 'Use an interactive Windows terminal.' }
     foreach ($name in 'GH_TOKEN','GITHUB_TOKEN','GH_HOST','INFISICAL_TOKEN','INFISICAL_UNIVERSAL_AUTH_ACCESS_TOKEN',
         'NODE_OPTIONS','NODE_PATH','CARGO_TARGET_DIR') {
         [Environment]::SetEnvironmentVariable($name, $null, 'Process')
     }
     Initialize-ReleaseTools
     Initialize-ReleaseCheckout $Directory
-    $toolchain = Select-String -LiteralPath .\rust-toolchain.toml -Pattern '^channel = "(\d+\.\d+\.\d+)"$'
-    if (!$toolchain) { throw 'Expected a pinned Rust release.' }
-    $version = $toolchain.Matches[0].Groups[1].Value
-    Invoke-ReleaseTool rustup.exe toolchain install $version --profile minimal --no-self-update
-    if ((Invoke-ReleaseTool rustup.exe show active-toolchain) -notlike "$version-*") {
-        throw "Rust override detected. The checkout requires toolchain $version."
-    }
-    Invoke-ReleaseTool npm.cmd ci --ignore-scripts --no-audit --no-fund
-    Invoke-ReleaseTool node.exe .\node_modules\@tauri-apps\cli\tauri.js --version
     & node.exe .\scripts\production\local.mjs --restore
     $result = $LASTEXITCODE
     if ($result -notin 0,2) { throw "Release workstation recovery failed (exit $result)." }
@@ -145,6 +118,5 @@ function Restore-Camp {
 
 if ($MyInvocation.InvocationName -ne '.') {
     Restore-Camp
-    $env:CERTUM_EMAIL = [Environment]::GetEnvironmentVariable('CERTUM_EMAIL', 'User')
     exit $restoreExitCode
 }

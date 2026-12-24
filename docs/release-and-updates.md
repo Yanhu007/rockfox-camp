@@ -4,27 +4,53 @@
 
 **Camp 只对外发布 Production 正式版。** 不发布 Dev 或 RC，不设独立预览版、安装目录或渠道切换开关。桌面应用沿用 `com.rockfox.camp`，CLI 沿用 `rockfox-camp-cli` 和命令 `rockfox-camp`。
 
-**App 和 CLI 分开发版。** 普通分支推送、合入 `main` 和 PR 都不自动运行 Actions。先合入版本提交，再由 Windows 本机助手推送指向受保护 `main` 最新提交的 `vX.Y.Z` 标签。正常流程只在 SimplySign 请求验证码时等人。签名和安装验收通过后，Actions 公开 GitHub 正式 Release，再更新 Cloudflare R2/CDN。交付已验收的原件，不重编、不重签。
+**App 和 CLI 分开发版。** 普通分支推送、合入 `main` 和 PR 都不自动运行 Actions。先合入版本提交，再推送指向受保护 `main` 最新提交的 `vX.Y.Z` 注释标签。Windows 签名准备好后，只在 Infisical 授权一次。签名和安装验收通过后，Actions 公开 GitHub 正式 Release，再更新 Cloudflare R2/CDN。交付已验收的原件，不重编、不重签。
 
 App 构建仍用 npm 安装依赖、打包和验证共享代码。四个桌面目标使用同一份内部归档，不依赖 `rockfox-camp-cli` 在 npm 上存在、同版或可发布。[CLI 独立发布](#cli-独立发布)目前暂缓；两者共用源码版本，不要求发布节奏一致。更新任一入口都不直接替换运行中的 Camp Server。
 
+## Windows 云签名：一次授权，零本机签名环境
+
+`v0.1.0` 使用了本机签名助手。`release patch` 增加修订号，即从 `v0.1.0` 到 `v0.1.1`，不重发旧版。保留原 Certum 证书和四个原生目标。标签推送完成后，发起电脑可以关机。持证人在手机或其他电脑上登录 Infisical，为本次签名授权一次，不安装 SimplySign Desktop、Windows SDK、Rust 或本地签名助手，不下载或回传制品。
+
+```mermaid
+flowchart TD
+    T[受保护 main 最新提交 → 正式标签] --> W[Windows x64 和 ARM64 原生构建及来源证明]
+    T --> M[macOS 两架构签名、公证及实装]
+    W --> B[独立的 Windows 签名作业核实两份输入]
+    M --> B
+    B --> A[通知持证人 → 在受保护的入口授权这一批]
+    A --> S[两份主程序 → 各自卸载器 → 各自安装器]
+    S --> V[两台原生 Windows 运行器分别验签、实装、升级和卸载]
+    V --> R[签署更新、生成证明 → 不可变 GitHub Release]
+    R --> C[逐件回读 CDN → 最后切换 latest.json]
+```
+
+1. **只授权已核验的批次。** 独立作业使用固定版本的签名与封装工具。核验两个 `request.json` 的 GitHub 来源证明、仓库、受保护标签、完整提交、运行 ID、平台、原生架构及全部输入字节。授权绑定本次尝试和两份输入的摘要。不同尝试可以复用同一运行内已验收的输入，不可复用旧授权。
+2. **准备好再通知。** 两个 Windows 输入、两个 Mac 作业和封装工具都就绪才通知。持证人能查看产品、版本、来源提交、运行链接和签名范围。只在可信的授权入口确认；不在聊天、GitHub 参数、评论、日志、工作流制品或仓库中传递验证码、种子或个人会话。GitHub [环境审批](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/review-deployments)只能放行作业，不能代替证书服务授权。OIDC 证明运行身份，不代表持证人同意。
+3. **一次授权覆盖六个文件。** 两架构的主程序先签后封装；每个 NSIS 卸载器在生成时签名并验签，最终再签安装器。授权仅限本批这六项、短时有效，不能成为任意文件或摘要的签名服务。固定证书 SHA-256、RFC 3161 时间戳、签后不可修补二进制、保留第三方原签名。任一步失败都不提交部分结果。
+4. **分权和恢复。** 签名作业不获得 GitHub Release 写权限或 CDN 凭据。只有两份签名安装器都验收通过后才进入汇总和发布。拒绝、过期、来源或身份不符、签名不全时明确停止，绝不自动降级到本机签名或只签外壳。恢复时保留原标签，先核对原运行和制品摘要。签名已完成时只重试失败的后续阶段。
+
+**签名实现。** [ssign](https://le-syl21.github.io/ssign/faq.html) 是第三方工具。原 [v0.1.8](https://docs.rs/crate/ssign/0.1.8/source/src/main.rs) 在使用缓存前先检查认证参数，不能按原方式反复调用 CLI。[批签进程](../scripts/production/windows-signer/src/main.rs)使用锁定的 `ssign-core`，只在内存中建立一次 SimplySign 授权，不加载或保存登录缓存。上线前须核对入口、权限、来源和拒绝路径；真实证书、托管运行器和线上交付的验收见 [M4](product-checklist.md#m4--制品与发布演练)，不能以模拟签名代替。
+
 ## 发布操作
 
-可在支持仓库提示词的编辑器中使用 [`/release`](../.github/prompts/release.prompt.md) 引导 App 发布。只核对配置用 `/release check`，或在 Windows 终端运行 `npm.cmd run release:check`。预检检查本机、工作区、远端保护、App 环境和公开变量，不查询 npm 包及发布凭据，不创建标签、不签名或发布。配置齐全不等于真实签名或分发已经成功。
+可在支持仓库提示词的编辑器中使用 [`/release patch`](../.github/prompts/release.prompt.md) 引导 App 补丁发布。只核对配置用 `/release check` 或 `npm run release:check`。预检检查工作区、远端保护、App 环境和公开变量，不查询 npm 包及发布凭据，不创建标签、不签名或发布。配置齐全不等于真实签名或分发已经成功。
 
-版本变更经过评审并合入 `main` 后，在签名电脑的干净检出中执行下列命令。示例版本需替换为根包的实际版本。**这是正式发布命令，不是演练**：它会创建并推送带注释的标签，授权自动发布该提交。
+版本变更经过评审并合入 `main` 后，在干净检出中执行下列命令（macOS 使用 `npm`）。示例版本需替换为根包的实际版本。**这是正式发布命令，不是演练**：它会创建并推送带注释的标签，授权自动发布该提交。
 
 ```powershell
 npm.cmd run release:production -- v0.2.0
 ```
 
-1. 保持终端打开。助手再次核对干净检出与受保护 `main` 的最新提交，推送带注释标签并输出 Actions 链接。不等待分支 CI 或手动 Gateway 验证。无需手动下载、改名、传包或在 GitHub 点批准。
-2. 两个 Windows 构建和 macOS 签名实装通过后，助手核验来源证明。看到 `When connected, press Enter here` 时，在 Windows 通知区域打开 **SimplySign Desktop → Connect**。只在 Certum 客户端输入手机验证码；已连接时不重复登录。确认连接成功后，回到终端**直接按回车**，不输入验证码。签名期间保持连接，遵守证书提供方的授权提示。
-3. 助手自动封装并回传两个 Windows 安装器，随后由 Actions 接管。`github-release` 和 `cdn` 均成功且终端显示 `published` 才是 App 发布完成，不能据此推断 CLI 已发布。
+1. [发版命令](../scripts/production/local.mjs)核对工作区与受保护 `main`，只推送一个标签，输出 Actions 链接后退出。后续不依赖原终端。
+2. 看到 **Windows signing → Authorize in Infisical** 就绪通知后，在 Infisical 打开 **rockfox-camp-windows-approval → prod**。核对 `CAMP_SIGN_…` 名称、备注中的版本、提交和运行链接，只编辑对应行。将 `PENDING` 替换为手机上刚刷新的六位 SimplySign 码并保存一次。拒绝则改成 `DENY`。勿在聊天、GitHub、终端输入，不要上传二维码、种子或长期凭据。
+3. 签名作业只接受本次尝试中新建的记录及首次修改。读到有效授权后先删除该项，再启动一次登录。成功后自动封装、验签、实装并发布。`github-release` 和 `cdn` 均成功且实际下载匹配才算交付，不能据此推断 CLI 已发布。
+
+授权等待最多 40 分钟。超过窗口、重复修改、错码或授权失效时停止，不重放验证码。不同尝试使用不同入口；不要编辑旧条目。删除不等于擦除 [Infisical 历史版本](https://infisical.com/docs/documentation/platform/secret-versioning)。签名作业会短暂接触本次验证码，GitHub Secrets、参数、输出、日志和制品不存储其值。
 
 ### 新电脑恢复发布环境
 
-**换机不等于重新签发密钥。** 在一台能使用 [WinGet](https://learn.microsoft.com/windows/package-manager/winget/) 的 Windows 电脑上，打开新的 Windows PowerShell 窗口，整段粘贴执行。无需预装 Git、Node 或复制旧电脑文件。只在系统要求时确认安装，按提示用仓库所有者账号登录 GitHub 和有相应读取权限的 Rockfox Infisical 账号。恢复不需要 SimplySign 验证码。
+**只做签名授权时不需要恢复任何工具。** 如需从新 Windows 电脑发起版本发布，打开支持 [WinGet](https://learn.microsoft.com/windows/package-manager/winget/) 的 Windows PowerShell，整段粘贴执行。只在系统要求时确认安装，按提示用仓库所有者账号登录 GitHub。恢复不要求登录 Infisical 或输入 SimplySign 验证码。
 
 ```powershell
 & {
@@ -32,7 +58,7 @@ npm.cmd run release:production -- v0.2.0
     $path = Join-Path $env:TEMP ("camp-restore-" + [guid]::NewGuid() + ".ps1")
     try {
         Invoke-WebRequest -UseBasicParsing -Uri 'https://raw.githubusercontent.com/Yanhu007/rockfox-camp/main/scripts/production/restore-windows.ps1' -OutFile $path
-        if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne '027392ed14cba159e136060d61092616705aef0c9bbdb1a19b5f4d0f41dbd81a') {
+        if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne '5937c02e63b8589a5fce5f27e58a1604288001fe472715aacd557377a73c0dfe') {
             throw 'Unexpected recovery script. Check the current release handbook on main.'
         }
         & $path
@@ -42,13 +68,13 @@ npm.cmd run release:production -- v0.2.0
 }
 ```
 
-[入口脚本](../scripts/production/restore-windows.ps1)补齐下表工具，克隆到 `$HOME\rockfox-camp-release`。重跑只接受同一 HTTPS 仓库、干净的 `main` 和快进更新。已有专用检出和 npm 时，也可在该目录执行 `npm.cmd run release:restore`。两种入口都重新按锁文件安装依赖，不要在有本地改动的开发目录运行。下载校验失败时重新查看 `main` 的本页；系统策略阻止脚本或安装时按组织政策处理，不关闭安全检查。维护脚本时同步更新上方 Git 原始文件的 SHA-256。
+[入口脚本](../scripts/production/restore-windows.ps1)补齐 Git、GitHub CLI、Node.js，克隆到 `$HOME\rockfox-camp-release`。重跑只接受同一 HTTPS 仓库、干净的 `main` 和快进更新。已有专用检出和 npm 时，也可在该目录执行 `npm.cmd run release:restore`。下载校验失败时重新查看 `main` 的本页；系统策略阻止脚本或安装时按组织政策处理，不关闭安全检查。维护脚本时同步更新上方 Git 原始文件的 SHA-256。
 
-恢复只按名读取 Windows 登录邮箱、签名证书指纹、Camp 更新公钥。两项公开信息必须与 GitHub 一致，才将 `CERTUM_EMAIL` 写入 Windows 当前用户环境。已有不同邮箱时停止，不自动覆盖。私钥、密码、Apple 和 R2 凭据不下载到新电脑，不需要离线副本。前提是云端项目、授权及手机签名能力仍可用；云端密钥被删除后，脚本不能重建原密钥。
+恢复只检查公开配置，不读取、生成或写入任何签名凭据。前提是云端项目、授权及手机签名能力仍可用；云端密钥被删除后，脚本不能重建原密钥。
 
 | 结果 | 含义与处理 |
 |---|---|
-| `Windows 发布环境已恢复`，退出码 `0` | 本机与发布配置预检通过；真实签名、实装和交付仍须独立验收。 |
+| `发布工具已恢复`，退出码 `0` | 本机与发布配置预检通过；真实签名、实装和交付仍须独立验收。 |
 | 已恢复，退出码 `2` | 本机可用，App 正式发布仍被列出的条件阻止，例如发布尚未启用。不要重新生成密钥。 |
 | 恢复失败 | 根据提示核对账号、安装权限、检出目录、云端映射和指纹后重跑。不会替换旧密钥或修改发布渠道。 |
 
@@ -56,14 +82,14 @@ npm.cmd run release:production -- v0.2.0
 
 ### 一次性配置
 
-在仓库 **Settings → Rules** 保护 `main`，对 `v*` 限制创建者并禁止修改和删除；开启 [不可变 Release](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases)。在 **Settings → Environments** 为 `production`、`production-macos`、`production-tauri` 和 `production-cdn` 分别配置仅允许 `v*.*.*` 标签部署，作业再严格校验正式版本。不增加重复的人工批准步骤。现有组织审批策略仍须遵守。签名机不注册为公开仓库运行器。
+在仓库 **Settings → Rules** 保护 `main`，对 `v*` 限制创建者并禁止修改和删除；开启 [不可变 Release](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases)。在 **Settings → Environments** 为 `production`、`production-windows`、`production-macos`、`production-tauri` 和 `production-cdn` 分别配置仅允许 `v*.*.*` 标签部署，作业再严格校验正式版本。不增加重复的人工批准步骤，现有组织审批策略仍须遵守。
 
 | 位置 | 所需配置 |
 |---|---|
-| Windows 签名机 | PowerShell 7、Git for Windows、支持 `gh attestation verify` 的 GitHub CLI、Windows SDK SignTool、[Certum SimplySign Desktop](https://support.certum.eu/en/cert-offer-software-and-libraries/)、Rustup 和仓库锁定的 Rust/Cargo、独立 Node（新装 24 LTS）及 Tauri CLI。换机另需 Infisical CLI。恢复入口通过 WinGet 补齐缺失的 `Certum.SmartSignSimplySignDesktop`，不自动登录或调用证书。 |
+| Windows 签名作业 | `windows-latest` 托管机使用 PowerShell、Git for Windows、`gh attestation verify`、Windows SDK SignTool 和锁定的 Rust/Cargo、Tauri、`ssign-core`。不安装桌面签名客户端。 |
 | Actions 仓库变量 | `CAMP_WINDOWS_CERT_SHA256` 为预期签名证书的 64 位十六进制 SHA-256 指纹；`TAURI_SIGNING_PUBLIC_KEY` 为 Tauri 公钥文件内容。CDN 桶、域名和目录由[发布代码](../scripts/production/identity.mjs)固定，不需要再填。 |
 | Camp 更新签名 | 首次授权时用 Tauri 生成带随机密码的密钥对，核对签名后只将公钥、加密私钥、密码写入 Camp 专属 Infisical 项目。GitHub 只登记公钥和 ID，不保存私钥或密码。已有密钥时禁止自动覆盖。 |
-| Infisical | 分别填写[四个项目和三个 Camp 机器身份](#infisical-与-r2)的 ID，都是仓库变量。`INFISICAL_REGION` 默认 `us`，欧洲区填 `eu`。 |
+| Infisical | 分别填写[五个项目和四个 Camp 机器身份](#infisical-与-r2)的 ID，都是仓库变量。`INFISICAL_REGION` 默认 `us`，欧洲区填 `eu`。 |
 
 完成[首发放行条件](#首发放行条件)并确认以上权限后，最后将仓库变量 `CAMP_RELEASE_ENABLED` 设为 `true`。此开关只控制新的 App 发布，不触发 npm，也不撤回已有发布。
 
@@ -83,13 +109,14 @@ npm.cmd run release:production -- v0.2.0
 |---|---|---|---|
 | `rockfox-production-macos` · `/macos-signing` | `INFISICAL_MACOS_PROJECT_ID` | `camp-production-macos` · `INFISICAL_MACOS_IDENTITY_ID` | `production-macos` |
 | `rockfox-production-cdn` · `/` | `INFISICAL_CDN_PROJECT_ID` | `camp-production-cdn` · `INFISICAL_CDN_IDENTITY_ID` | `production-cdn` |
-| `rockfox-production-windows` · `/` | `INFISICAL_WINDOWS_PROJECT_ID` | 仅换机时由维护者登录，不授予 CI 访问权限 | 无 |
+| `rockfox-production-windows` · `/` | `INFISICAL_WINDOWS_PROJECT_ID` | `camp-production-windows` · `INFISICAL_WINDOWS_IDENTITY_ID` · Viewer | `production-windows` |
+| `rockfox-camp-windows-approval` · `/` | `INFISICAL_WINDOWS_APPROVAL_PROJECT_ID` | 同一 Windows 身份 · 仅在此独立项目为 Member | `production-windows` |
 | `rockfox-camp` · `/tauri-signing` | `INFISICAL_TAURI_PROJECT_ID` | `camp-production-tauri` · `INFISICAL_TAURI_IDENTITY_ID` | `production-tauri` |
 
 Windows 项目仅存 `CERTUM_EMAIL`、`CERTUM_CERT_SHA256`，后者对应 GitHub 的 `CAMP_WINDOWS_CERT_SHA256`。不保存动态验证码或种子。Camp 项目仅存 `TAURI_SIGNING_PUBLIC_KEY`、`TAURI_SIGNING_PRIVATE_KEY` 和 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`；`assemble` 在核对制品和依赖清单后读取三项，公钥与 GitHub 不符即停止。只有签名子进程获得私钥及密码，签名后用公钥复验。
 
-1. 在 Infisical **Access Control → Machine Identities** 为每个机器身份设置组织角色 `No Access`，只在对应项目授予 `Viewer`。[Viewer 可读整个项目](https://infisical.com/docs/documentation/platform/access-controls/role-based-access-controls)，不是按路径授权。每个项目只存本用途的配置，其他环境留空，不添加管理令牌或其他产品的私有资料。原 `rockfox` 项目不授予读取权限，也不是回退源。原项目与新项目不自动同步；轮换时须更新实际使用的项目。
-2. 只启用 [GitHub OIDC](https://infisical.com/docs/documentation/platform/identities/oidc-auth/github)。Issuer 和 Discovery URL 均为 `https://token.actions.githubusercontent.com`，Audience 为 `https://github.com/Yanhu007`。将本仓库[不可变 Subject](https://docs.github.com/en/actions/reference/security/oidc#immutable-subject-claims) 的 `sub_claim_prefix` 拼接 `:environment:` 和表中对应环境名。限定 `workflow_ref` 为 `Yanhu007/rockfox-camp/.github/workflows/release.yml@refs/tags/v*.*.*`、`event_name` 为 `push`、`actor_id` 为仓库所有者 ID、`runner_environment` 为 `github-hosted`。访问令牌有效期和最长有效期均为 5 分钟；Apple、CDN 各最多使用 5 次，更新签名最多 3 次。
+1. 在 Infisical **Access Control → Machine Identities** 为每个身份设置组织角色 `No Access`，仅对各自的长期配置项目授予 `Viewer`。[项目角色](https://infisical.com/docs/documentation/platform/access-controls/role-based-access-controls)不是按路径授权。唯一的写权限是 Windows 身份在独立临时授权项目中创建、读取和删除本批条目。该项目只允许本产品持证人和专用身份访问，不得放其他配置。其他环境留空，原 `rockfox` 项目不授予读取权限，也不是回退源。
+2. 只启用 [GitHub OIDC](https://infisical.com/docs/documentation/platform/identities/oidc-auth/github)。Issuer 和 Discovery URL 均为 `https://token.actions.githubusercontent.com`，Audience 为 `https://github.com/Yanhu007`。将本仓库[不可变 Subject](https://docs.github.com/en/actions/reference/security/oidc#immutable-subject-claims) 的 `sub_claim_prefix` 拼接 `:environment:` 和表中对应环境名。限定 `workflow_ref` 为 `Yanhu007/rockfox-camp/.github/workflows/release.yml@refs/tags/v*.*.*`、`event_name` 为 `push`、`actor_id` 为仓库所有者 ID、`runner_environment` 为 `github-hosted`。访问令牌有效期和最长有效期均为 5 分钟；Apple、CDN 各最多使用 5 次，更新签名最多 3 次。Windows 额外限制 `ref_type=tag`，每枚访问令牌最多 90 次，等待授权期间每 4 秒检查本批条目、每 3 分钟重新申请短期访问。
 3. 本机预检和 `prepare` 只检查 ID 格式、项目和身份是否分开，不能证明云端授权。各作业只接收自己的项目和身份 ID。[读取器](../scripts/production/infisical.mjs)逐项按名读取并校验返回的项目、环境与路径，不展开引用或导入其他目录。macOS 读取 `CSC_LINK`（Base64 编码的 P12，不能是 URL）、`CSC_KEY_PASSWORD`、`APPLE_ID`、`APPLE_TEAM_ID`、`APPLE_APP_SPECIFIC_PASSWORD`。仅签名子进程接收完整五项，验收进程仅接收 Team ID。CDN 在不可变 GitHub Release 及其附件核对通过后才读取下表五项，不读取 `CLOUDFLARE_R2_API_TOKEN`。Windows 本机发布不需要登录 Infisical。
 4. R2 凭据至少要能读取和写入 `rockfoxai-cdn` 中的 Camp 对象，不授予账户管理权限。**共享桶的目录不是权限边界。** 脚本仅允许操作本次版本清单列出的对象和正式更新指针，不列桶、不删除其他产品文件。若要求存储端也强制限制前缀，需另外部署[按前缀授权的临时凭据](https://developers.cloudflare.com/r2/api/s3/temporary-credentials/#paths)等控制。
 
@@ -126,40 +153,25 @@ Windows 项目仅存 `CERTUM_EMAIL`、`CERTUM_CERT_SHA256`，后者对应 GitHub
 
 ## CI 与签名交接
 
-```mermaid
-flowchart TD
-    T[先合入 main → 推送 App 正式标签] --> P[核对 main 最新提交 → 打包一次内部运行代码]
-    P --> W[Windows 双架构编译和来源证明]
-    P --> M[macOS 双架构签名、公证、装订和实装]
-    W --> D[Actions 建立 GitHub 草稿]
-    M --> D
-    D --> A[本机核对两个输入 → 一次 SimplySign 验证码]
-    A --> V[本机签名封装 → 自动回传 → Actions 双架构验签实装]
-    V --> F[核对内部归档与四个安装包、签署更新包、生成证明]
-    F --> G[GitHub 正式 Release：四个签名安装包及校验附件]
-    G --> B[核对不可变附件 → 上传并回读 CDN 文件]
-    B --> L[最后更新正式版 latest.json]
-```
-
 | 阶段 | 输入、行为与放行条件 |
 |---|---|
 | 手动网关检查 | [Gateway Checks](../.github/workflows/ci.yml) 仅接受手动触发，可选单个系统或全部系统。只读，不申请签名或发布权限，不构建桌面安装包，不是发版前置。 |
 | 标签构建 | `prepare` 运行发布回归，并通过 `pack:cli` 生成一次当前 `.tgz` 与 `.camp.json`。四个原生目标均核对 CPU 架构，执行 `stage:desktop:from-cli`、Rust 测试和桌面窗口验收；Windows 另测 PowerShell 与 ACL。随后正式封装并验证签名安装包，不再另外申请一批机器制作未签名候选。历史升级基线在独立目录，仅作输入。 |
 | 原生装配 | 拆开 [Tauri 编译与封装](https://v2.tauri.app/distribute/#bundling)。无密钥作业生成目标程序、运行资源、逐文件摘要和来源证明；受保护步骤只接收已核验的本批输入。正式路径缺签名或公证即失败，不能回退到日常 `--no-sign`。 |
 | 签后验收 | 在对应架构 GitHub 托管机用 `verify:cli`、`verify:bundle -- --signed --upgrade-from …` 验收最终字节。核对主程序、内置 Node、Windows 原生库、Broker 装载、Portal、双顺序混装与共享服务回退。这不替代单独的旧签名 App → 新签名 App 覆盖升级验收。 |
-| 汇总 | [实装记录](../test/verify-desktop-package.mjs)和[依赖清单](../scripts/inventory.mjs)只取完整作业成功的结果。检查再分发许可、签名与时间戳、公证和装订结果、SHA-256、来源证明及恢复说明。标明 Windows 外部签名环节，不把 CI 对返回文件的验收说成 CI 全程构建。 |
+| 汇总 | [实装记录](../test/verify-desktop-package.mjs)和[依赖清单](../scripts/inventory.mjs)只取完整作业成功的结果。检查再分发许可、签名与时间戳、公证和装订结果、SHA-256、来源证明及恢复说明。 |
 
 **复用同一套平台签名认证，单独限定 Camp 的使用权限。**
 
 | 用途 | 签名与验收 |
 |---|---|
 | [macOS](https://v2.tauri.app/distribute/sign/macos/) | [签名脚本](../scripts/production/sign-macos.sh)将 Developer ID 证书导入临时钥匙串，先签内置 Node，再由 Tauri 签名、公证和装订 `.app`，封装并签名 DMG。单独公证、装订 DMG，核对 Team、Gatekeeper 及公证票据。挂载最终 DMG，从同一 `.app` 制作更新归档并复验。 |
-| [Windows](https://v2.tauri.app/distribute/sign/windows/#custom-sign-command) | 沿用 Certum SimplySign 和持证人的交互授权。两架构编译结果交给受控 Windows 签名机，核验批次和输入证明，用固定 `signCommand` 签 Camp 主程序，封装当前用户 NSIS，签卸载器及最终 EXE，使用 SHA-256 和可信 RFC 3161 时间戳。保留第三方原始签名。按批次回传，托管机以 `signtool` 核对信任链、预期发布者和时间戳。无人授权时等待，不把 OTP、种子或个人会话交给 CI。 |
+| [Windows](https://v2.tauri.app/distribute/sign/windows/#custom-sign-command) | 两架构共用一个受保护的 `sign-windows` 作业。`ssign-core` 只登录一次，先签两个主程序，再由 Tauri 依次封装当前用户 NSIS，逐个签卸载器及最终 EXE。保留第三方原始签名，使用 SHA-256 和 RFC 3161 时间戳。每个文件均以 `signtool` 核对信任链、预期发布者和时间戳。 |
 | 更新包 | [汇总脚本](../scripts/production/package.mjs)用 Camp 的 Tauri 更新密钥签最终 EXE、`.app.tar.gz` 和更新指针，绑定文件名和版本，并用 Minisign 复验。平台签名不能替代更新签名。首个能自动更新的客户端须内置公钥；换钥先用旧钥签发内置新公钥的过渡版。 |
 
-Windows 的两个[签名请求](../scripts/production/windows.mjs)绑定仓库、标签、提交、运行 ID、架构及完整输入摘要。助手用 `gh attestation verify` 校验来源，再用已评审的本地配置封装。[本机签名脚本](../scripts/production/sign-windows.ps1)通过同一次 SimplySign Desktop 连接签署两种架构的主程序、卸载器及安装器。每次均按 SHA-256 指纹从当前用户证书库锁定有效证书；[SignTool](https://learn.microsoft.com/windows/win32/seccrypto/signtool) 的 `/sha1` 只用于选择该证书，文件和 RFC 3161 时间戳摘要均为 SHA-256。未生成对应架构的卸载器验签记录时，不签署安装器。连接失效即停止，不读取、保存或重放验证码。
+两个[签名请求](../scripts/production/windows.mjs)绑定仓库、标签、提交、运行 ID、架构及完整输入摘要。[协调器](../scripts/production/sign-windows.mjs)用 `gh attestation verify` 校验来源，将签名程序、证书指纹、两个请求摘要与运行、尝试编号绑定到唯一授权项。仅通过子进程标准输入交付本批登录资料，不传给 Tauri 或 NSIS。[封装回调](../scripts/production/sign-windows.ps1)只在当前运行器本机管道提交文件名，由协调器按顺序确定允许的文件。任一架构缺少卸载器验签即失败。
 
-`handoff` 作业在托管机上最多等 40 分钟。两个安装器都通过本机验签后，助手自动上传到本批次的 Release 草稿；Actions 只接收所有者上传的预期文件，核对摘要后在各自架构验签、安装并检查主程序和卸载器。公开仓库的 Actions 制品可被读者下载，不能存放任何私有资料；Windows 编译输入不是正式安装器。
+签名输入保留 7 天，不是发行包。两个 Windows 安装器都验签通过后才上传为内部制品，由 x64 和 ARM64 托管机分别实装。GitHub 草稿不再中转签名请求，只在所有目标验收与汇总成功后由 `github-release` 创建。
 
 签名、npm、GitHub 发布和 CDN 写入分别授权。仓库间不继承 Secrets；由持证人通过受保护环境或既有保管库授权，签名机不运行 PR 作业。工具固定到经审查版本，Actions 固定完整提交，安装依赖与执行候选都不带发布凭据，临时钥匙串和证书在退出时清理。只有写 Release 的作业获 `contents: write`，来源证明和 npm 发布按作业授予所需的 OIDC 权限。制品、日志和证明不含密钥或用户状态。
 
@@ -203,10 +215,8 @@ apps/camp/production/
 
 1. **GitHub。** [发布作业](../scripts/production/github.mjs)核对标签、批次和全部附件：四个已签名安装器、`SHA256SUMS`、`release.json`、`dependencies.json`、`provenance.jsonl`。草稿齐套后自动公开为不可变正式版，确认是 Latest 且非预发布。草稿仅用于交接，不要求人手工点发布。
 2. **CDN。** 重新检查标签、提交、批次、不可变 Latest 和八个附件的名称、大小及摘要。[R2 作业](../scripts/production/cdn.mjs)上传四个安装器、两个 macOS 更新归档、四份更新签名和两份清单，逐件从对外 HTTPS 地址下载并复算摘要。全部一致才[条件写入](https://developers.cloudflare.com/r2/api/s3/conditional-operations/)已签名的 `latest.json`，首次要求不存在，后续匹配旧 ETag；回读成功才算完成。
-3. **中断续跑。** 保留原运行和标签。助手意外退出、任务仍在等待且草稿为空时，重新执行同一命令。若仅上传一份或结果不明，先[核对草稿](ci-and-release.md#渠道中断后的离线核对)，不盲目覆盖。已回传两份时，在原 Actions 运行中选 **Re-run failed jobs**，不重跑成功的签名作业。冻结的 `production` 制品保留 30 天。已存在的版本文件必须逐字节相同；原件丢失或摘要冲突时停止，用新版本修复。
+3. **中断续跑。** 保留原运行和标签。未授权或已超时的批次不能重复使用原验证码。在原 Actions 运行中仅重试失败作业，每次签名尝试重新建立授权项；不重跑已成功的签名作业。若部分上传或结果不明，先[核对草稿](ci-and-release.md#渠道中断后的离线核对)，不盲目覆盖。冻结的 `production` 制品保留 30 天。已存在的版本文件必须逐字节相同；原件丢失或摘要冲突时停止，用新版本修复。
 4. **撤回推荐。** 先以更高 `generation` 暂停自动更新并回读，再把 GitHub 推荐版恢复到上一已验版本，给问题版本加说明。若没有可回退版本，保持暂停并公告。保留原标签和资产；已安装设备不自动降级，修复走更高版本。不改变 CLI 的 npm 分发状态。
-
-**仅本机助手需要修复时：** 同一仓库保留两个干净检出。在原标签提交的检出根目录运行 `node <已评审的助手检出>\scripts\production\local.mjs vX.Y.Z`。助手提交必须是原提交的后代，只允许[列出的本机签名工具、测试和说明](../scripts/production/windows.mjs)发生变化。此模式只连接已存在的标签；封装配置来自原提交，输入必须通过原批次来源证明。仅交接超时且草稿仍为空时，可在原运行重试 `Wait for local SimplySign batch`，不重跑已成功的原生作业。
 
 ## 用户如何更新
 
@@ -238,4 +248,4 @@ apps/camp/production/
 | 2 · 四目标签名实装 | 两个系统各 x64 / ARM64，逐个核对系统信任、签名时间戳或公证装订、实装、两种混装顺序、升级、回退、卸载和数据保留；完成许可审查和[产品实机验收](product-checklist.md)。 |
 | 3 · 隔离更新演练 | 首发前使用仅限测试环境的较低版本签名安装包作为基线，不对外发布；后续使用上一正式版。测试驱动在隔离环境提供本批次清单和签名原件，验证覆盖安装、仅版本变化、错误签名、断网、缓存损坏、暂停、安装失败及重开核对。保留[不同载荷的服务升级基线](../test/cli-install.mjs)，不能用它替代 App 覆盖升级。 |
 | 4 · 发布恢复演练 | 演练 GitHub 已公开而 CDN 写入失败、旧任务迟到、签名交接中断。确认可按原摘要续跑或撤回推荐后，才启用 App 正式发布。CLI 的独立发布失败不参与 App 放行。 |
-| 5 · 全新 Windows 签名机 | 不使用旧电脑的文件、登录缓存或离线密钥，在干净系统上用账号和手机完成[一键恢复](#新电脑恢复发布环境)。确认重复执行不改密钥、不发布；再单独验收同一身份的 Windows 签名和四目标更新验签。 |
+| 5 · 换机授权 | 不使用旧电脑文件、登录缓存或离线密钥，在手机或新设备上授权同一批次；单独验收[发版工具恢复](#新电脑恢复发布环境)不改密钥、不触发发布，以及四目标更新验签。 |

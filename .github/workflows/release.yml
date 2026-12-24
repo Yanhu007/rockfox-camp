@@ -46,6 +46,8 @@ jobs:
           INFISICAL_TAURI_PROJECT_ID: ${{ vars.INFISICAL_TAURI_PROJECT_ID }}
           INFISICAL_TAURI_IDENTITY_ID: ${{ vars.INFISICAL_TAURI_IDENTITY_ID }}
           INFISICAL_WINDOWS_PROJECT_ID: ${{ vars.INFISICAL_WINDOWS_PROJECT_ID }}
+          INFISICAL_WINDOWS_IDENTITY_ID: ${{ vars.INFISICAL_WINDOWS_IDENTITY_ID }}
+          INFISICAL_WINDOWS_APPROVAL_PROJECT_ID: ${{ vars.INFISICAL_WINDOWS_APPROVAL_PROJECT_ID }}
           INFISICAL_REGION: ${{ vars.INFISICAL_REGION || 'us' }}
           TAURI_SIGNING_PUBLIC_KEY: ${{ vars.TAURI_SIGNING_PUBLIC_KEY }}
         run: node scripts/production/github.mjs guard
@@ -133,7 +135,7 @@ jobs:
         with:
           name: sign-windows-${{ matrix.arch }}
           path: dist/windows
-          retention-days: 1
+          retention-days: 7
           if-no-files-found: error
 
   macos:
@@ -193,20 +195,56 @@ jobs:
           compression-level: 0
           retention-days: 7
 
-  handoff:
-    name: Wait for local SimplySign batch
+  sign-windows:
+    name: Windows signing · x64 + ARM64
     needs: [windows, macos]
-    runs-on: ubuntu-latest
-    environment: production
-    timeout-minutes: 48
+    if: github.triggering_actor == github.repository_owner && vars.CAMP_RELEASE_ENABLED == 'true'
+    runs-on: windows-latest
+    environment: production-windows
+    timeout-minutes: 75
     permissions:
-      contents: write
+      contents: read
+      id-token: write
     steps:
       - *checkout
       - *node
-      - run: node scripts/production/github.mjs signingHandoff
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Build the pinned ssign-core batch signer
+        run: cargo build --locked --release --manifest-path scripts/production/windows-signer/Cargo.toml
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: sign-windows-*
+          path: ${{ runner.temp }}/camp-signing
+      - name: Verify both attestations and open the Infisical request
+        id: approval
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
         env:
           CAMP_API_TOKEN: ${{ github.token }}
+          CAMP_SIGN_HOST: ${{ runner.environment }}
+          INFISICAL_WINDOWS_PROJECT_ID: ${{ vars.INFISICAL_WINDOWS_PROJECT_ID }}
+          INFISICAL_WINDOWS_IDENTITY_ID: ${{ vars.INFISICAL_WINDOWS_IDENTITY_ID }}
+          INFISICAL_WINDOWS_APPROVAL_PROJECT_ID: ${{ vars.INFISICAL_WINDOWS_APPROVAL_PROJECT_ID }}
+          INFISICAL_REGION: ${{ vars.INFISICAL_REGION || 'us' }}
+        with:
+          script: |
+            const { pathToFileURL } = require('node:url');
+            const { requestSigning } = await import(pathToFileURL('scripts/production/sign-windows.mjs').href);
+            await requestSigning(core);
+      - name: Authorize in Infisical · ${{ steps.approval.outputs.request }}
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          CAMP_SIGN_HOST: ${{ runner.environment }}
+          CAMP_APPROVAL_REQUEST: ${{ steps.approval.outputs.request }}
+          CAMP_APPROVAL_RECORD: ${{ steps.approval.outputs.record }}
+          INFISICAL_WINDOWS_PROJECT_ID: ${{ vars.INFISICAL_WINDOWS_PROJECT_ID }}
+          INFISICAL_WINDOWS_IDENTITY_ID: ${{ vars.INFISICAL_WINDOWS_IDENTITY_ID }}
+          INFISICAL_WINDOWS_APPROVAL_PROJECT_ID: ${{ vars.INFISICAL_WINDOWS_APPROVAL_PROJECT_ID }}
+          INFISICAL_REGION: ${{ vars.INFISICAL_REGION || 'us' }}
+        with:
+          script: |
+            const { pathToFileURL } = require('node:url');
+            const { signWindows } = await import(pathToFileURL('scripts/production/sign-windows.mjs').href);
+            await signWindows(core);
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: release-part-windows
@@ -216,7 +254,7 @@ jobs:
           retention-days: 7
 
   verify-windows:
-    needs: handoff
+    needs: sign-windows
     strategy: *windows
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45

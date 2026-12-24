@@ -2,38 +2,18 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
+import { createConnection } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { publishCDN, r2, verifyDownload } from '../scripts/production/cdn.mjs';
 import { checkMainHead, latestKey, marker, tag, version } from '../scripts/production/identity.mjs';
 import { checkReleaseIdentities, loadMacOSCredentials, loadR2Credentials, loadTauriCredentials,
-  workstationEmail } from '../scripts/production/infisical.mjs';
+  windowsApproval, windowsSigningAccount } from '../scripts/production/infisical.mjs';
 import { verifyAsset, verifyDraft } from '../scripts/production/github.mjs';
 import { checkNpm, npmRun } from '../scripts/production/registry.mjs';
 import { preflight } from '../scripts/production/preflight.mjs';
-import { checkSigningToolChanges } from '../scripts/production/windows.mjs';
-
-test('an updated local signing helper cannot resume with different App inputs or release workflow', () => {
-  const changes = ['scripts/production/sign-windows.ps1', 'scripts/production/local.mjs', 'test/production.test.mjs'];
-  checkSigningToolChanges(changes);
-  for (const file of ['apps/desktop/tauri.conf.json', 'package.json', '.github/workflows/release.yml', 'scripts/production/identity.mjs']) {
-    assert.throws(() => checkSigningToolChanges([...changes, file]), /changes release inputs/);
-  }
-});
-
-test('one SimplySign Desktop connection covers both installers and requires verified uninstallers',
-  { skip: process.platform !== 'win32' }, async t => {
-    const home = await mkdtemp(join(tmpdir(), 'camp-sign-test-'));
-    t.after(() => rm(home, { recursive: true, force: true }));
-    const { SystemRoot, ComSpec, PATH } = process.env;
-    execFileSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-File', resolve('test', 'sign-windows.ps1'), home], {
-      cwd: home,
-      env: { SystemRoot, windir: SystemRoot, ComSpec, PATH, OS: 'Windows_NT', HOME: home, USERPROFILE: home,
-        APPDATA: home, LOCALAPPDATA: home, TEMP: home, TMP: home, ProgramFiles: home, CAMP_SIGN_ROOT: home },
-      timeout: 30_000,
-    });
-  });
+import { approvalName, signBundle, toolEnvironment, verifyProvenance } from '../scripts/production/sign-windows.mjs';
 
 test('Windows bootstrap installs missing tools, authenticates and recovers without touching a dirty checkout',
   { skip: process.platform !== 'win32' }, async t => {
@@ -68,15 +48,16 @@ test('App preflight reports missing protections without requiring npm provisioni
   const report = issues.join('\n');
   assert(!report.includes('CSC_LINK') && !report.includes('TAURI_SIGNING_PRIVATE_KEY'));
   assert.doesNotMatch(report, /CAMP_FIRST_|npm/i);
-  for (const field of ['CERTUM_EMAIL', 'CAMP_WINDOWS_CERT_SHA256', 'production-cdn', 'production-macos', 'release.yml',
+  assert.doesNotMatch(report, /CERTUM_EMAIL|SimplySign Desktop/);
+  for (const field of ['production-windows', 'CAMP_WINDOWS_CERT_SHA256', 'production-cdn', 'production-macos', 'release.yml',
     'INFISICAL_MACOS_PROJECT_ID', 'INFISICAL_MACOS_IDENTITY_ID', 'INFISICAL_CDN_PROJECT_ID', 'INFISICAL_CDN_IDENTITY_ID',
     'production-tauri', 'INFISICAL_TAURI_PROJECT_ID', 'INFISICAL_TAURI_IDENTITY_ID', 'INFISICAL_WINDOWS_PROJECT_ID',
-    'CAMP_RELEASE_ENABLED']) {
+    'INFISICAL_WINDOWS_IDENTITY_ID', 'INFISICAL_WINDOWS_APPROVAL_PROJECT_ID', 'CAMP_RELEASE_ENABLED']) {
     assert(report.includes(field), field);
   }
 });
 
-test('App release and recovery keep the tag gate but need neither an npm account nor registry access', async t => {
+test('App release and recovery require neither local signing tools nor an npm account', async t => {
   t.mock.method(globalThis, 'fetch', () => assert.fail('App preflight must not query a registry'));
   const revision = '1'.repeat(40);
   const env = { ...infisical().env, CAMP_WINDOWS_CERT_SHA256: 'b'.repeat(64) };
@@ -84,7 +65,7 @@ test('App release and recovery keep the tag gate but need neither an npm account
   const resources = { 'branches/main': { commit: { sha: revision }, protected: true },
     rulesets: [{ target: 'tag', enforcement: 'active' }], 'immutable-releases': { enabled: true },
     'actions/workflows': { workflows: [{ path: '.github/workflows/release.yml', state: 'active' }] },
-    environments: { environments: ['production', 'production-macos', 'production-cdn', 'production-tauri']
+    environments: { environments: ['production', 'production-macos', 'production-cdn', 'production-tauri', 'production-windows']
       .map(name => ({ name, deployment_branch_policy: { custom_branch_policies: true } })) } };
   const options = {
     revision,
@@ -99,11 +80,11 @@ test('App release and recovery keep the tag gate but need neither an npm account
   const restored = await preflight({ ...options, restoring: true });
   assert.deepEqual(restored.issues, []);
   assert.match(restored.publishIssues.join(' '), /CAMP_RELEASE_ENABLED/);
-  assert.match((await preflight(options)).issues.join(' '), /CERTUM_EMAIL.*CAMP_RELEASE_ENABLED/);
+  assert.match((await preflight(options)).issues.join(' '), /CAMP_RELEASE_ENABLED/);
   env.CAMP_RELEASE_ENABLED = 'true';
-  assert.deepEqual((await preflight({ ...options, email: 'test@example.invalid' })).issues, []);
+  assert.deepEqual((await preflight(options)).issues, []);
   policy.type = 'branch';
-  assert.match((await preflight({ ...options, restoring: true })).issues.join(' '), /production-tauri/);
+  assert.match((await preflight({ ...options, restoring: true })).issues.join(' '), /production-windows/);
 });
 
 test('npm only accepts its own enabled manual release for this exact version on protected main', () => {
@@ -219,11 +200,14 @@ function infisical(target = 'cdn') {
     INFISICAL_CDN_IDENTITY_ID: '22222222-2222-2222-2222-222222222222',
     INFISICAL_MACOS_PROJECT_ID: 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb',
     INFISICAL_WINDOWS_PROJECT_ID: 'cccccccc-cccc-cccc-cccc-cccccccccccc',
+    INFISICAL_WINDOWS_APPROVAL_PROJECT_ID: 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee',
+    INFISICAL_WINDOWS_IDENTITY_ID: '55555555-5555-5555-5555-555555555555',
     INFISICAL_TAURI_PROJECT_ID: 'dddddddd-dddd-dddd-dddd-dddddddddddd',
     INFISICAL_TAURI_IDENTITY_ID: '44444444-4444-4444-4444-444444444444', TAURI_SIGNING_PUBLIC_KEY: 'fixture-public',
     INFISICAL_MACOS_IDENTITY_ID: '33333333-3333-3333-3333-333333333333', AWS_ACCESS_KEY_ID: 'ambient',
     AWS_SESSION_TOKEN: 'ambient', CLOUDFLARE_R2_API_TOKEN: 'ambient', CLOUDFLARE_R2_DEFAULT_ENDPOINT: 'https://other.invalid' };
   const [projectId, identityId, path] = {
+    windows: [env.INFISICAL_WINDOWS_PROJECT_ID, env.INFISICAL_WINDOWS_IDENTITY_ID, '/'],
     macos: [env.INFISICAL_MACOS_PROJECT_ID, env.INFISICAL_MACOS_IDENTITY_ID, '/macos-signing'],
     cdn: [env.INFISICAL_CDN_PROJECT_ID, env.INFISICAL_CDN_IDENTITY_ID, '/'],
     tauri: [env.INFISICAL_TAURI_PROJECT_ID, env.INFISICAL_TAURI_IDENTITY_ID, '/tauri-signing'],
@@ -272,30 +256,132 @@ test('release requires distinct projects and identities and cannot fall back to 
   assert.deepEqual(masked, []);
 });
 
-test('recovery reads only the two Windows fields and updater public key and refuses mismatches', () => {
-  const { env: settings } = infisical();
-  const options = { settings, cert: 'a'.repeat(64), publicKey: settings.TAURI_SIGNING_PUBLIC_KEY };
-  const login = domain => assert.equal(domain, 'https://app.infisical.com/api');
-  const values = { CERTUM_EMAIL: 'test@example.invalid', CERTUM_CERT_SHA256: options.cert.toUpperCase(),
-    TAURI_SIGNING_PUBLIC_KEY: options.publicKey };
+test('Windows signing reads only the expected account and refuses a shared approval project or wrong pin', async () => {
+  const { env, core, values, request, calls } = infisical('windows');
+  env.CAMP_WINDOWS_CERT_SHA256 = 'a'.repeat(64);
+  Object.assign(values, { CERTUM_EMAIL: 'fixture@example.invalid', CERTUM_CERT_SHA256: 'A'.repeat(64) });
+  assert.equal(await windowsSigningAccount(core, env, request), values.CERTUM_EMAIL);
+  assert.deepEqual(calls.sort(), ['CERTUM_CERT_SHA256', 'CERTUM_EMAIL']);
+  values.CERTUM_CERT_SHA256 = 'b'.repeat(64);
+  await assert.rejects(windowsSigningAccount(core, env, request), /fingerprint mismatch/);
+  env.INFISICAL_WINDOWS_APPROVAL_PROJECT_ID = env.INFISICAL_WINDOWS_PROJECT_ID;
+  await assert.rejects(windowsSigningAccount(core, env, request), /different Infisical projects/);
+});
+
+test('earlier attested inputs within a run are valid, but each signing attempt has a new approval', () => {
+  const run = { runId: '12', attempt: '3', revision: '1'.repeat(40) };
+  const digest = 'a'.repeat(64);
+  const prefix = 'https://github.com/Yanhu007/rockfox-camp/actions/runs/';
+  const proof = id => [{ verificationResult: { statement: { predicateType: 'https://slsa.dev/provenance/v1',
+    subject: [{ name: 'request.json', digest: { sha256: digest } }],
+    predicate: { runDetails: { metadata: { invocationId: `${prefix}${id}` } } } } } }];
+  verifyProvenance(proof('12/attempts/1'), run, digest);
+  for (const source of ['13/attempts/1', '12/attempts/4', '12/attempts/1/more']) {
+    assert.throws(() => verifyProvenance(proof(source), run, digest), /provenance/);
+  }
+  assert.throws(() => verifyProvenance(proof('12/attempts/1'), run, 'b'.repeat(64)), /provenance/);
+  assert.notEqual(approvalName(run, [digest]), approvalName({ ...run, attempt: '4' }, [digest]));
+  assert.notEqual(approvalName(run, [digest]), approvalName(run, [digest, digest]));
+});
+
+test('only a fresh edit to this request is accepted; a replacement is never consumed or removed', async () => {
+  const { core, env, masked } = infisical('windows');
+  const name = approvalName({ runId: '100', attempt: '2', revision: 'a'.repeat(40) }, ['x64', 'arm64']);
+  const scope = { projectId: env.INFISICAL_WINDOWS_APPROVAL_PROJECT_ID, secretPath: '/', environment: 'prod', type: 'shared' };
+  const entry = { id: 'batch', workspace: scope.projectId, secretPath: '/', environment: 'prod', type: 'shared',
+    secretKey: name, secretValue: 'PENDING', version: 1, secretValueHidden: false };
+  const events = [];
   const requests = [];
-  const run = args => {
-    const i = args.indexOf('--projectId');
-    const keys = args.slice(3, i);
-    requests.push([args.slice(0, 3).join(' '), args[i + 1], args[args.indexOf('--path') + 1], keys]);
-    assert.equal(args[args.indexOf('--env') + 1], 'prod');
-    for (const flag of ['--include-imports=false', '--secret-overriding=false', '--expand=false']) assert(args.includes(flag));
-    return JSON.stringify(keys.toReversed().map(secretKey => ({ secretKey, secretValue: values[secretKey] })));
+  const request = async (input, args) => {
+    const url = new URL(input);
+    requests.push(JSON.stringify(args));
+    if (url.pathname === '/api/v1/auth/oidc-auth/login') {
+      assert.equal(JSON.parse(args.body).identityId, env.INFISICAL_WINDOWS_IDENTITY_ID);
+      return Response.json({ accessToken: 'test-access' });
+    }
+    assert.equal(args.headers.Authorization, 'Bearer test-access');
+    assert.equal(url.pathname, `/api/v4/secrets/${name}`);
+    assert.equal(args.redirect, 'error');
+    events.push(args.method);
+    if (args.method === 'GET') {
+      assert.equal(url.searchParams.get('projectId'), scope.projectId);
+      assert.equal(url.searchParams.get('expandSecretReferences'), 'false');
+      return Response.json({ secret: entry });
+    }
+    assert.deepEqual(JSON.parse(args.body), args.method === 'DELETE' ? scope
+      : { ...scope, secretValue: 'PENDING', secretComment: 'batch metadata' });
+    const { secretPath, ...saved } = entry;
+    return Response.json({ secret: saved });
   };
-  assert.equal(workstationEmail(options, login, run), values.CERTUM_EMAIL);
-  assert.deepEqual(requests, [
-    ['secrets-manager secrets get', settings.INFISICAL_WINDOWS_PROJECT_ID, '/', ['CERTUM_EMAIL', 'CERTUM_CERT_SHA256']],
-    ['secrets-manager secrets get', settings.INFISICAL_TAURI_PROJECT_ID, '/tauri-signing', ['TAURI_SIGNING_PUBLIC_KEY']],
-  ]);
-  assert.throws(() => workstationEmail({ ...options, cert: 'b'.repeat(64) }, login, run), /fingerprint mismatch/);
-  assert.throws(() => workstationEmail({ ...options, publicKey: 'wrong' }, login, run), /public key mismatch/);
-  assert.throws(() => workstationEmail(options, login, () => { throw new Error(values.CERTUM_EMAIL); }),
-    error => error.message.includes('Infisical') && !error.message.includes(values.CERTUM_EMAIL));
+  const approval = windowsApproval(core, name, env, request);
+  const id = await approval.create('batch metadata');
+  const fresh = { ...entry, version: 2, updatedAt: new Date().toISOString(), secretValue: '012345' };
+  const code = await approval.consume(id, async () => Object.assign(entry, fresh));
+  assert.equal(code, fresh.secretValue);
+  assert(masked.includes(code));
+  assert(!requests.some(body => body.includes(code)));
+  await assert.rejects(approval.consume(id), /already consumed/);
+  for (const change of [{ version: 3 }, { secretValue: 'DENY' }, { secretValue: 'not-a-code' },
+    { updatedAt: new Date(0).toISOString() }, { secretValueHidden: true }, { id: 'other' }]) {
+    Object.assign(entry, fresh, change);
+    await assert.rejects(windowsApproval(core, name, env, request).consume(id),
+      error => /fresh Windows authorization|declined|replaced or hidden/.test(error.message) && !error.message.includes(code));
+  }
+  await assert.rejects(approval.remove(id), /replaced/);
+  assert(!events.includes('DELETE'));
+  Object.assign(entry, fresh);
+  await approval.remove(id, true);
+  assert.equal(events.at(-1), 'DELETE');
+});
+
+test('unanswered approvals renew only the short OIDC grant and expire without signing', async t => {
+  const { core, env } = infisical('windows');
+  const name = approvalName({ runId: '12', attempt: '1', revision: 'a'.repeat(40) }, ['fixture']);
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  let logins = 0;
+  const approval = windowsApproval(core, name, env, async (input, options) => {
+    if (options.method === 'POST') {
+      logins++;
+      return Response.json({ accessToken: 'test-access' });
+    }
+    return Response.json({ secret: { id: 'batch', workspace: env.INFISICAL_WINDOWS_APPROVAL_PROJECT_ID,
+      environment: 'prod', secretPath: '/', type: 'shared', secretKey: name, secretValueHidden: false,
+      version: 1, secretValue: 'PENDING' } });
+  });
+  await assert.rejects(approval.consume('batch', async () => { now += 20 * 60_000; }), /timed out/);
+  assert(logins > 1);
+});
+
+test('the packaging hook can only sign one uninstaller followed by the expected installer', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'camp-hook-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const name = 'Rockfox Camp_1.0.2_x64-setup.exe';
+  const setup = join(root, 'bundle', name);
+  const signed = [];
+  const sign = async path => signed.push(path);
+  const hook = async (endpoint, file) => {
+    const socket = createConnection(endpoint);
+    socket.write(`${file}\n`);
+    let result = '';
+    for await (const chunk of socket) result += chunk;
+    return result;
+  };
+  await signBundle(root, setup, sign, async (_, endpoint) => {
+    assert.equal(await hook(endpoint, 'nstAb2.tmp'), 'verified\n');
+    assert.equal(await hook(endpoint, name), 'verified\n');
+  });
+  assert.deepEqual(signed, [join(root, 'nstAb2.tmp'), setup]);
+  signed.length = 0;
+  for (const file of [name, '../nsta.tmp', 'unrelated.exe']) {
+    await assert.rejects(signBundle(root, setup, sign, (_, endpoint) => hook(endpoint, file)), /order or target/);
+  }
+  assert.deepEqual(signed, []);
+  await assert.rejects(signBundle(root, setup, sign, async () => {}), /did not verify/);
+  await assert.rejects(signBundle(root, setup, async () => { throw new Error('wrong timestamp'); },
+    (_, endpoint) => hook(endpoint, 'nst0.tmp')), /wrong timestamp/);
+  assert.deepEqual(toolEnvironment({ PATH: 'bin', CERTUM_TOKEN: 'fixture', GITHUB_TOKEN: 'fixture',
+    ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'fixture', 'INPUT_GITHUB-TOKEN': 'fixture', INFISICAL_TOKEN: 'fixture' }), { PATH: 'bin' });
 });
 
 test('only the update signer requests the three Camp fields and it pins the public key', async () => {
