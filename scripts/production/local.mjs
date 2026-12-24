@@ -1,16 +1,16 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtemp, readdir, rename, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { githubEnvironment } from '../../auth.mjs';
-import { checkRevision, sha256 } from '../../packages/bootstrap/payload.mjs';
-import { checkMainHead, checkVersions, installer, owner, repository, tag, windows } from './identity.mjs';
+import { checkRevision } from '../../packages/bootstrap/payload.mjs';
+import { checkMainHead, checkVersions, installer, owner, repository, tag, version, windows } from './identity.mjs';
 import { workstationEmail } from './infisical.mjs';
 import { preflight } from './preflight.mjs';
 import { verifyDraft } from './github.mjs';
-import { prepareBundle } from './windows.mjs';
+import { checkSigningToolChanges, prepareBundle, windowsSigner } from './windows.mjs';
 
 const restoring = process.argv[2] === '--restore';
 const checkOnly = restoring || process.argv[2] === '--check';
@@ -27,6 +27,8 @@ for (const key of Object.keys(env)) {
 }
 env.GH_PROMPT_DISABLED = '1';
 env.GIT_TERMINAL_PROMPT = '0';
+// Git for Windows env.exe otherwise expands the braces in annotated tag references.
+env.MSYS = 'noglob';
 const run = (tool, ...args) => execFileSync('env', ['-u', 'GH_TOKEN', '-u', 'GITHUB_TOKEN', tool, ...args],
   { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], timeout: 600_000, maxBuffer: 16 * 1024 * 1024 }).trim();
 const git = (...args) => run('git', '--no-pager', ...args);
@@ -34,10 +36,24 @@ const gh = (...args) => run('gh', ...args);
 const api = path => JSON.parse(gh('api', `repos/${repository}/${path}`));
 const revision = git('rev-parse', 'HEAD');
 checkRevision(revision);
-const signer = resolve('scripts', 'production', 'sign-windows.ps1');
 const tauri = fileURLToPath(import.meta.resolve('@tauri-apps/cli/tauri.js'));
 const ref = `refs/tags/${tag}`;
 const remote = git('ls-remote', 'origin', ref, `${ref}^{}`);
+const tools = join(import.meta.dirname, '..', '..');
+const toolsRevision = git('-C', tools, 'rev-parse', 'HEAD');
+function checkSigningSource() {
+  if (git('rev-parse', 'HEAD') !== revision || git('status', '--porcelain')
+    || git('-C', tools, 'rev-parse', 'HEAD') !== toolsRevision || git('-C', tools, 'status', '--porcelain')) {
+    throw new Error('Expected clean, unchanged release and signing tool checkouts');
+  }
+}
+if (git('-C', tools, 'rev-parse', '--show-toplevel') !== git('rev-parse', '--show-toplevel')) {
+  // A signing-only fix may resume an existing release, never change its sources or create a tag.
+  if (!remote) throw new Error('Separate signing tools can only resume an existing tag');
+  git('merge-base', '--is-ancestor', revision, toolsRevision);
+  checkSigningToolChanges(git('diff', '--name-only', '--no-renames', revision, toolsRevision).split(/\r?\n/));
+  checkSigningSource();
+}
 const email = restoring ? undefined : process.env.CERTUM_EMAIL || execFileSync('pwsh', ['-NoProfile', '-NonInteractive',
   '-Command', "[Environment]::GetEnvironmentVariable('CERTUM_EMAIL','User')"], { env, encoding: 'utf8' }).trim();
 const report = await preflight({ api, gh, git, revision, remote, restoring, email });
@@ -49,8 +65,8 @@ if (issues.length) {
   console.error(`Camp App ${tag} 发布预检未通过，未写入任何渠道：\n- ${issues.join('\n- ')}\n参见 docs/release-and-updates.md`);
   process.exit(1);
 }
-const signing = { ...env, CAMP_WINDOWS_CERT_SHA256: cert, CERTUM_EMAIL: email };
-const pwsh = (...args) => execFileSync('pwsh', ['-NoProfile', '-File', signer, ...args], { env: signing, stdio: 'inherit' });
+const signing = { ...env, CAMP_WINDOWS_CERT_SHA256: cert };
+const pwsh = (...args) => execFileSync('pwsh', ['-NoProfile', '-File', windowsSigner, ...args], { env: signing, stdio: 'inherit' });
 
 function restoreWorkstation() {
   const recovered = workstationEmail(report, domain => {
@@ -124,23 +140,20 @@ async function prepareInput(root, target, runId) {
 async function sign(root, runId, draftId) {
   const batch = [];
   for (const target of windows) batch.push(await prepareInput(root, target, runId));
-  const zip = 'ssign-windows-x86_64.zip';
-  gh('release', 'download', 'v0.1.8', '--repo', 'Le-Syl21/ssign', '--pattern', zip, '--dir', root);
-  if (await sha256(join(root, zip)) !== '89cbac647d19819a1a82645d2254ac51d2b34050835421294584385dadde1298') {
-    throw new Error('Unexpected signing tool archive');
-  }
-  execFileSync('tar.exe', ['-xf', zip, 'ssign.exe'], { cwd: root, env });
   checkHandoff(draftId);
-  if (git('rev-parse', 'HEAD') !== revision || git('status', '--porcelain')) {
-    throw new Error('The local checkout changed while waiting for the signing request');
-  }
+  checkSigningSource();
   Object.assign(signing, { CAMP_SIGN_ROOT: root, TEMP: root, TMP: root });
+  pwsh('-Connect');
+  checkHandoff(draftId);
+  checkSigningSource();
   pwsh('-FirstApp', batch[0].app, '-SecondApp', batch[1].app);
   const installers = [];
   for (const { target, cwd, triple, out } of batch) {
+    checkHandoff(draftId);
+    checkSigningSource();
     // Patching the already signed executable would invalidate its Authenticode signature.
     execFileSync(process.execPath, [tauri, 'bundle', '--ci', '--bundles', 'nsis', '--target', triple, '--no-binary-patching'],
-      { cwd, env: signing, stdio: 'inherit', timeout: 480_000 });
+      { cwd, env: { ...signing, CAMP_SIGN_TARGET: target, CAMP_SIGN_VERSION: version }, stdio: 'inherit', timeout: 480_000 });
     const nsis = join(out, 'bundle', 'nsis');
     const found = (await readdir(nsis)).filter(file => file.endsWith('-setup.exe'));
     if (found.length !== 1) throw new Error('Expected one signed NSIS installer');
@@ -186,6 +199,7 @@ if (ready !== true && ready.draft && !windows.every(target => ready.assets.some(
   try {
     const files = await sign(root, runId, ready.id);
     checkHandoff(ready.id);
+    checkSigningSource();
     gh('release', 'upload', tag, ...files, '--repo', repository);
   } finally {
     await rm(root, { recursive: true, force: true, maxRetries: 5 });

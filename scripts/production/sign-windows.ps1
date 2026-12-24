@@ -1,6 +1,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory, ParameterSetName='Tools')][switch]$CheckTools,
+    [Parameter(Mandatory, ParameterSetName='Connect')][switch]$Connect,
     [Parameter(Mandatory, ParameterSetName='Batch')][string]$FirstApp,
     [Parameter(Mandatory, ParameterSetName='Batch')][string]$SecondApp,
     [Parameter(Mandatory, ParameterSetName='Bundle')][string]$Path,
@@ -16,7 +17,11 @@ if (-not $sdk) {
         Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
 }
 if (-not $sdk) { throw 'Install the Windows SDK signing tools' }
-if ($CheckTools) { return }
+$desktop = Join-Path $env:ProgramFiles 'Certum\SimplySign Desktop\SimplySignDesktop.exe'
+if ($CheckTools) {
+    if (!(Test-Path -LiteralPath $desktop -PathType Leaf)) { throw 'Install Certum SimplySign Desktop on the signing workstation' }
+    return
+}
 
 function Confirm-Signature([string]$File) {
     $signature = Get-AuthenticodeSignature -LiteralPath $File
@@ -32,16 +37,32 @@ if ($Verify) {
     Confirm-Signature $Verify
     return
 }
-if ($env:CI -or -not $IsWindows -or -not $env:CAMP_SIGN_ROOT -or -not $env:CERTUM_EMAIL) {
+if ($env:CI -or -not $IsWindows -or -not $env:CAMP_SIGN_ROOT) {
     throw 'Signing requires the local Camp release assistant'
+}
+if ($Connect) {
+    if (!(Get-Process -Name SimplySignDesktop -ErrorAction SilentlyContinue)) {
+        Start-Process -FilePath $desktop
+    }
+    Write-Host 'Connect in SimplySign Desktop from the Windows notification area. Enter the code ONLY in the Certum app.'
+    $confirmation = Read-Host 'When connected, press Enter here (no code) to sign both architectures' -AsSecureString
+    try {
+        if ($confirmation.Length) { throw 'Expected Enter only. Never enter a code in this terminal.' }
+    } finally { $confirmation.Dispose() }
+    return
 }
 $x64 = 'windows-x64\project\apps\desktop\target\x86_64-pc-windows-msvc\release'
 $arm64 = 'windows-arm64\project\apps\desktop\target\aarch64-pc-windows-msvc\release'
 if ($Path) {
+    $target = switch ($env:CAMP_SIGN_TARGET) {
+        'windows-x64' { $x64 }
+        'windows-arm64' { $arm64 }
+        default { throw 'Expected the active Camp bundle target' }
+    }
     $Path = [IO.Path]::GetFullPath($Path)
     $relative = [IO.Path]::GetRelativePath($env:CAMP_SIGN_ROOT, $Path)
     $name = [IO.Path]::GetFileName($Path)
-    if ($name -eq 'rockfox-camp.exe') {
+    if ($relative -eq "$target\rockfox-camp.exe") {
         Confirm-Signature $Path
         return
     }
@@ -50,11 +71,15 @@ if ($Path) {
         Write-Host "Preserving vendor plugin $name"
         return
     }
-    # makensis passes a temporary uninstaller to !uninstfinalize before producing the setup EXE.
-    $setup = [IO.Path]::GetDirectoryName($relative) -in "$x64\bundle\nsis","$arm64\bundle\nsis"
-    if ($relative -notmatch '^nst[0-9a-f]+\.tmp$' -and
-        -not ($setup -and $name -match '^Rockfox Camp_\d+\.\d+\.\d+_(x64|arm64)-setup\.exe$')) {
+    # makensis can continue after a failing !uninstfinalize hook. Require positive verification per target.
+    $receipt = Join-Path $env:CAMP_SIGN_ROOT "$env:CAMP_SIGN_TARGET.uninstaller-verified"
+    $uninstaller = $relative -match '^nst[0-9a-f]+\.tmp$'
+    $arch = $env:CAMP_SIGN_TARGET.Split('-')[-1]
+    if (!$uninstaller -and $relative -ne "$target\bundle\nsis\Rockfox Camp_$($env:CAMP_SIGN_VERSION)_$arch-setup.exe") {
         throw "Unexpected signing target: $name"
+    }
+    if (!$uninstaller -and !(Test-Path -LiteralPath $receipt -PathType Leaf)) {
+        throw "Missing verified NSIS uninstaller for $arch"
     }
     $files = @($Path)
 } else {
@@ -65,38 +90,14 @@ if ($Path) {
     $files = @($FirstApp, $SecondApp)
 }
 
-$tool = Join-Path $env:CAMP_SIGN_ROOT 'ssign.exe'
-if ((Get-FileHash -LiteralPath $tool).Hash -ne '31D47F1034646CA62491BB5523F612BB98E3B35446D244E710B79C450B47F9F7') {
-    throw 'Unexpected ssign executable'
-}
-$start = [Diagnostics.ProcessStartInfo]::new($tool)
-$start.UseShellExecute = $false
-$start.RedirectStandardOutput = $true
-$start.RedirectStandardError = $true
-$start.Environment.Clear()
-$start.Environment['SystemRoot'] = $env:SystemRoot
-$start.Environment['CERTUM_EMAIL'] = $env:CERTUM_EMAIL
-foreach ($key in 'USERPROFILE','HOME','APPDATA','LOCALAPPDATA','XDG_CACHE_HOME','TEMP','TMP') {
-    $start.Environment[$key] = $env:CAMP_SIGN_ROOT
-}
-foreach ($file in $files) { $start.ArgumentList.Add([IO.Path]::GetFullPath($file)) }
-if ($FirstApp) {
-    $code = Read-Host 'Rockfox Camp (x64 + ARM64) - SimplySign code' -AsSecureString
-    try {
-        if (-not $code.Length) { throw 'Signing cancelled' }
-        $start.Environment['CERTUM_TOKEN'] = ConvertFrom-SecureString $code -AsPlainText
-    } finally { $code.Dispose() }
-}
-try {
-    $process = [Diagnostics.Process]::Start($start)
-} finally { $start.Environment.Clear() }
-try {
-    $process.BeginOutputReadLine()
-    $process.BeginErrorReadLine()
-    if (-not $process.WaitForExit(180000)) {
-        Stop-Process -Id $process.Id
-        throw 'SimplySign timed out'
-    }
-    if ($process.ExitCode -ne 0) { throw 'SimplySign failed; no installer will be published' }
-} finally { $process.Dispose() }
+$now = Get-Date
+$matchesCert = @(Get-ChildItem Cert:\CurrentUser\My -CodeSigningCert | Where-Object {
+    $_.HasPrivateKey -and $_.NotBefore -le $now -and $_.NotAfter -gt $now -and
+        $_.GetCertHashString('SHA256') -eq $fingerprint
+})
+if ($matchesCert.Count -ne 1) { throw 'Connect SimplySign Desktop with the expected valid signing certificate' }
+# /sha1 is the Windows store selector only. Both the file and the timestamp use SHA-256.
+& $sdk sign /q /s My /sha1 $matchesCert[0].Thumbprint /fd SHA256 /tr http://time.certum.pl /td SHA256 @files
+if ($LASTEXITCODE -ne 0) { throw "SignTool failed (exit $LASTEXITCODE). Check the SimplySign Desktop connection and timestamp service." }
 foreach ($file in $files) { Confirm-Signature $file }
+if ($Path -and $uninstaller) { New-Item -ItemType File -Path $receipt -ErrorAction Stop | Out-Null }

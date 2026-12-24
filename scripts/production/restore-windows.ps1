@@ -58,7 +58,11 @@ function Initialize-ReleaseTools {
         !(Test-Path "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe")) {
         Install-ReleaseTool Microsoft.WindowsSDK.10.0.26100
     }
-    foreach ($tool in @($tools.Keys) + @('env.exe','tar.exe','npm.cmd','cargo.exe','infisical.exe')) {
+    $desktop = Join-Path $env:ProgramFiles 'Certum\SimplySign Desktop\SimplySignDesktop.exe'
+    if (!(Get-Command $desktop -CommandType Application -ErrorAction SilentlyContinue)) {
+        Install-ReleaseTool Certum.SmartSignSimplySignDesktop --version 9.4.7.95
+    }
+    foreach ($tool in @($tools.Keys) + @('env.exe','tar.exe','npm.cmd','cargo.exe','infisical.exe',$desktop)) {
         if (!(Get-Command $tool -CommandType Application -ErrorAction SilentlyContinue)) {
             throw "Cannot find $tool. Check the installation and re-run in a fresh terminal."
         }

@@ -4,7 +4,7 @@
 
 **网关按需验证：** 进入 [Actions → Gateway Checks](https://github.com/Yanhu007/rockfox-camp/actions/workflows/ci.yml)，选择 **Run workflow** 和分支，再选 `macos`、`windows`、`ubuntu` 或 `all`。这个[只读工作流](../.github/workflows/ci.yml)使用 Node 24，不构建桌面安装包，不签名或发布。macOS 和 Windows 执行全量回归，macOS 还从独立安装包运行 Chromium、WebKit；Ubuntu 做构建、客户端可移植契约和模拟 Broker 测试。App 和 npm 发版都不等待这项手动检查。
 
-**App 正式发布（默认关闭）：** 先将版本提交合入受保护的 `main`，完成[一次性配置](release-and-updates.md#一次性配置)后，在 Windows 用[本机助手](release-and-updates.md#发布操作)推送指向最新提交的带注释 `vX.Y.Z` 标签。[Camp App Production](../.github/workflows/release.yml) 的运行标题为 `Camp App · Build & Release · vX.Y.Z`。打包前核对标签、版本与 `main` 最新提交。正常流程只在本机输入一次 SimplySign 验证码。四目标验签、实装和汇总完成后，Actions 自动公开 GitHub Release，再上传并核对 R2/CDN。App 使用本次构建的内部 CLI 归档，不依赖 npm 上的同名包。
+**App 正式发布（默认关闭）：** 先将版本提交合入受保护的 `main`，完成[一次性配置](release-and-updates.md#一次性配置)后，在 Windows 用[本机助手](release-and-updates.md#发布操作)推送指向最新提交的带注释 `vX.Y.Z` 标签。[Camp App Production](../.github/workflows/release.yml) 的运行标题为 `Camp App · Build & Release · vX.Y.Z`。打包前核对标签、版本与 `main` 最新提交。正常流程只在本机 SimplySign Desktop 完成一次连接，终端仅按回车。四目标验签、实装和汇总完成后，Actions 自动公开 GitHub Release，再上传并核对 R2/CDN。App 使用本次构建的内部 CLI 归档，不依赖 npm 上的同名包。
 
 **CLI 发布（暂缓）：** [Camp CLI · npm](../.github/workflows/release-npm.yml) 只接受受保护 `main` 上的手动请求，使用[独立开关、授权和归档](release-and-updates.md#cli-独立发布)。`npm pack` 仍只在本地打包，不能替代发布。
 

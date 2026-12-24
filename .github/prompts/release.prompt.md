@@ -56,7 +56,7 @@ npm.cmd run release:production -- vX.Y.Z
 ```
 
 - 由本机助手创建并仅推送本次带注释的标签。不要手动推送所有标签、另行触发发布、重复运行助手或手工上传制品。
-- 跟踪同一批次的 Windows 和 macOS 双架构结果。只在本机出现 `SimplySign code` 提示时等维护者输入，禁止在聊天、工作流参数、文件或日志中收集验证码。
+- 跟踪同一批次的 Windows 和 macOS 双架构结果。出现 `When connected, press Enter here` 时，请维护者在本机 SimplySign Desktop 完成连接，再回终端只按回车。不要代按回车，禁止在终端、聊天、工作流参数、文件或日志中收集验证码。
 - 由助手自动回传 Windows 签名安装器。等待签后安装验收、汇总、GitHub 正式版和 CDN 依次完成，不代替工作流直接发布。
 
 ## 4. 核对结果与处理失败

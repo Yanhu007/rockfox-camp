@@ -112,6 +112,7 @@
 - [x] **M4.4c.10** [App 标签发布](../.github/workflows/release.yml)与 [CLI 手动发布](../.github/workflows/release-npm.yml)分离。[预检回归](../test/production.test.mjs)覆盖无 npm 凭据、禁用 CLI、错误事件与版本；[清单回归](../test/release.test.mjs)覆盖四安装包、草稿、缺件和摘要冲突。内部共用归档不作为对外下载项。
 - [x] **M4.4c.11** [网关验证](../.github/workflows/ci.yml)移除 macOS ARM64 的 Node 22.12.0 单独作业，保留三个系统的 Node 24 验证；最低运行版本不变。
 - [x] **M4.4c.12** 仅 [App 正式标签](../.github/workflows/release.yml)自动触发，Gateway 和 npm 各自手动触发，普通推送和 PR 不启动工作流。[发布回归](../test/production.test.mjs)拒绝旧提交、其他分支或未保护的 `main`。四个原生目标的检查并入标签工作流，真实签名交付另验。
+- [x] **M4.4c.13** [本机 Windows 签名](../scripts/production/sign-windows.ps1)改用 SimplySign Desktop 和 SDK SignTool；旧工具在 NSIS 回调中因缺少认证参数退出。[隔离回归](../test/sign-windows.ps1)验证一次连接、双架构签名、指纹和时间戳检查、未验签卸载器阻断安装器；[恢复回归](../test/restore-windows.ps1)覆盖自动补齐桌面客户端。原标签可用仅修复助手的干净检出续接，真实交接另验。
 - [ ] **M4.4c** [App 正式发布](release-and-updates.md#发布操作)实测：标签与受保护 `main` 最新提交一致、一次本机 SimplySign 授权和四目标签后实装通过后，自动公开 GitHub 正式版，最后切换 CDN。验证超时和按摘要续跑。
 - [ ] **M4.4d** [CLI 独立发布](release-and-updates.md#cli-独立发布)暂缓：另行核实 npm 所有权、首发授权、OIDC 与 `latest` 完整性，不阻塞 App。
 - [ ] **M4.4** 核实 App 受保护环境、GitHub 不可变发布、来源证明、依赖许可及部分失败恢复。

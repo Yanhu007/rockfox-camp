@@ -1,10 +1,22 @@
 import { createHash } from 'node:crypto';
 import { copyFile, cp, mkdir, readFile, readdir, rename, writeFile } from 'node:fs/promises';
-import { join, relative, resolve, sep } from 'node:path';
+import { join, relative, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { sha256, verifyPayload } from '../../packages/bootstrap/payload.mjs';
 import { nativeTarget, verifyNativeModules } from '../release.mjs';
 import { releaseRun, repository, tag, version, windows } from './identity.mjs';
+
+export const windowsSigner = join(import.meta.dirname, 'sign-windows.ps1');
+
+export function checkSigningToolChanges(files) {
+  const allowed = new Set([
+    'scripts/production/local.mjs', 'scripts/production/windows.mjs',
+    'scripts/production/sign-windows.ps1', 'scripts/production/restore-windows.ps1',
+    'test/production.test.mjs', 'test/sign-windows.ps1', 'test/restore-windows.ps1',
+    '.github/prompts/release.prompt.md', 'docs/release-and-updates.md', 'docs/ci-and-release.md', 'docs/product-checklist.md',
+  ]);
+  if (files.some(file => file && !allowed.has(file))) throw new Error('Signing tools revision changes release inputs');
+}
 
 // The attested request covers the whole input, including Node and files outside the common JS payload.
 export async function signingRequest(directory, target, { revision, runId }) {
@@ -40,8 +52,7 @@ export async function prepareBundle(folder, target, run) {
   }
   const cwd = join(project, 'apps', 'desktop');
   const config = JSON.parse(await readFile(join('apps', 'desktop', 'tauri.conf.json'), 'utf8'));
-  const signer = resolve('scripts', 'production', 'sign-windows.ps1');
-  config.bundle.windows.signCommand = { cmd: 'pwsh', args: ['-NoProfile', '-NonInteractive', '-File', signer, '-Path', '%1'] };
+  config.bundle.windows.signCommand = { cmd: 'pwsh', args: ['-NoProfile', '-NonInteractive', '-File', windowsSigner, '-Path', '%1'] };
   await writeFile(join(cwd, 'tauri.conf.json'), JSON.stringify(config));
   const triple = target === 'windows-x64' ? 'x86_64-pc-windows-msvc' : 'aarch64-pc-windows-msvc';
   const out = join(cwd, 'target', triple, 'release');

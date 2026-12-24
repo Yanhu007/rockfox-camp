@@ -12,6 +12,28 @@ import { checkReleaseIdentities, loadMacOSCredentials, loadR2Credentials, loadTa
 import { verifyAsset, verifyDraft } from '../scripts/production/github.mjs';
 import { checkNpm, npmRun } from '../scripts/production/registry.mjs';
 import { preflight } from '../scripts/production/preflight.mjs';
+import { checkSigningToolChanges } from '../scripts/production/windows.mjs';
+
+test('an updated local signing helper cannot resume with different App inputs or release workflow', () => {
+  const changes = ['scripts/production/sign-windows.ps1', 'scripts/production/local.mjs', 'test/production.test.mjs'];
+  checkSigningToolChanges(changes);
+  for (const file of ['apps/desktop/tauri.conf.json', 'package.json', '.github/workflows/release.yml', 'scripts/production/identity.mjs']) {
+    assert.throws(() => checkSigningToolChanges([...changes, file]), /changes release inputs/);
+  }
+});
+
+test('one SimplySign Desktop connection covers both installers and requires verified uninstallers',
+  { skip: process.platform !== 'win32' }, async t => {
+    const home = await mkdtemp(join(tmpdir(), 'camp-sign-test-'));
+    t.after(() => rm(home, { recursive: true, force: true }));
+    const { SystemRoot, ComSpec, PATH } = process.env;
+    execFileSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-File', resolve('test', 'sign-windows.ps1'), home], {
+      cwd: home,
+      env: { SystemRoot, windir: SystemRoot, ComSpec, PATH, OS: 'Windows_NT', HOME: home, USERPROFILE: home,
+        APPDATA: home, LOCALAPPDATA: home, TEMP: home, TMP: home, ProgramFiles: home, CAMP_SIGN_ROOT: home },
+      timeout: 30_000,
+    });
+  });
 
 test('Windows bootstrap installs missing tools, authenticates and recovers without touching a dirty checkout',
   { skip: process.platform !== 'win32' }, async t => {

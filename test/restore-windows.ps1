@@ -19,6 +19,7 @@ function Install-ReleaseTool([string]$Id) {
         'Git.Git' = 'git.exe','env.exe'; 'GitHub.cli' = 'gh.exe'; 'Microsoft.PowerShell' = 'pwsh.exe'
         'OpenJS.NodeJS.24' = 'node.exe','npm.cmd'; 'Rustlang.Rustup' = 'rustup.exe','cargo.exe'
         'infisical.infisical' = 'infisical.exe'; 'Microsoft.WindowsSDK.10.0.26100' = 'signtool.exe'
+        'Certum.SmartSignSimplySignDesktop' = (Join-Path $env:ProgramFiles 'Certum\SimplySign Desktop\SimplySignDesktop.exe')
     }
     foreach ($tool in $tools[$Id]) { $available[$tool] = $true }
 }
@@ -60,12 +61,12 @@ function node.exe {
     $global:LASTEXITCODE = 2
 }
 Restore-Camp
-if (!$signedIn -or $installed.Count -ne 7 -or $events[-1] -ne 'restore' -or $restoreExitCode -ne 2) {
+if (!$signedIn -or $installed.Count -ne 8 -or $events[-1] -ne 'restore' -or $restoreExitCode -ne 2) {
     throw 'Incomplete first recovery or publication blocker concealed'
 }
 $events = @()
 Restore-Camp
-if ($installed.Count -ne 7 -or $events -like 'gh auth login *' -or $events -notcontains 'git merge --ff-only FETCH_HEAD') {
+if ($installed.Count -ne 8 -or $events -like 'gh auth login *' -or $events -notcontains 'git merge --ff-only FETCH_HEAD') {
     throw 'Repeat recovery should reuse existing tools, login and checkout'
 }
 $dirty = $true

@@ -19,7 +19,7 @@ npm.cmd run release:production -- v0.2.0
 ```
 
 1. 保持终端打开。助手再次核对干净检出与受保护 `main` 的最新提交，推送带注释标签并输出 Actions 链接。不等待分支 CI 或手动 Gateway 验证。无需手动下载、改名、传包或在 GitHub 点批准。
-2. 两个 Windows 构建和 macOS 签名实装通过后，助手核验来源证明。在本机的 `SimplySign code` 隐藏输入提示中输入一次当前验证码。不要将验证码放到工作流参数、Secrets、工单或聊天里。
+2. 两个 Windows 构建和 macOS 签名实装通过后，助手核验来源证明。看到 `When connected, press Enter here` 时，在 Windows 通知区域打开 **SimplySign Desktop → Connect**。只在 Certum 客户端输入手机验证码；已连接时不重复登录。确认连接成功后，回到终端**直接按回车**，不输入验证码。签名期间保持连接，遵守证书提供方的授权提示。
 3. 助手自动封装并回传两个 Windows 安装器，随后由 Actions 接管。`github-release` 和 `cdn` 均成功且终端显示 `published` 才是 App 发布完成，不能据此推断 CLI 已发布。
 
 ### 新电脑恢复发布环境
@@ -32,7 +32,7 @@ npm.cmd run release:production -- v0.2.0
     $path = Join-Path $env:TEMP ("camp-restore-" + [guid]::NewGuid() + ".ps1")
     try {
         Invoke-WebRequest -UseBasicParsing -Uri 'https://raw.githubusercontent.com/Yanhu007/rockfox-camp/main/scripts/production/restore-windows.ps1' -OutFile $path
-        if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne 'fb15a707ecd17443b491f6df212c6f1b360df7a93de17f068a6c25b911a14388') {
+        if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne '027392ed14cba159e136060d61092616705aef0c9bbdb1a19b5f4d0f41dbd81a') {
             throw 'Unexpected recovery script. Check the current release handbook on main.'
         }
         & $path
@@ -60,7 +60,7 @@ npm.cmd run release:production -- v0.2.0
 
 | 位置 | 所需配置 |
 |---|---|
-| Windows 签名机 | PowerShell 7、Git for Windows、支持 `gh attestation verify` 的 GitHub CLI、Windows SDK SignTool、Rustup 和仓库锁定的 Rust/Cargo、独立 Node（新装 24 LTS）及 Tauri CLI。换机另需 Infisical CLI。Windows 签名仍使用 Certum 云端证书和手机授权。 |
+| Windows 签名机 | PowerShell 7、Git for Windows、支持 `gh attestation verify` 的 GitHub CLI、Windows SDK SignTool、[Certum SimplySign Desktop](https://support.certum.eu/en/cert-offer-software-and-libraries/)、Rustup 和仓库锁定的 Rust/Cargo、独立 Node（新装 24 LTS）及 Tauri CLI。换机另需 Infisical CLI。恢复入口通过 WinGet 补齐缺失的 `Certum.SmartSignSimplySignDesktop`，不自动登录或调用证书。 |
 | Actions 仓库变量 | `CAMP_WINDOWS_CERT_SHA256` 为预期签名证书的 64 位十六进制 SHA-256 指纹；`TAURI_SIGNING_PUBLIC_KEY` 为 Tauri 公钥文件内容。CDN 桶、域名和目录由[发布代码](../scripts/production/identity.mjs)固定，不需要再填。 |
 | Camp 更新签名 | 首次授权时用 Tauri 生成带随机密码的密钥对，核对签名后只将公钥、加密私钥、密码写入 Camp 专属 Infisical 项目。GitHub 只登记公钥和 ID，不保存私钥或密码。已有密钥时禁止自动覆盖。 |
 | Infisical | 分别填写[四个项目和三个 Camp 机器身份](#infisical-与-r2)的 ID，都是仓库变量。`INFISICAL_REGION` 默认 `us`，欧洲区填 `eu`。 |
@@ -157,7 +157,7 @@ flowchart TD
 | [Windows](https://v2.tauri.app/distribute/sign/windows/#custom-sign-command) | 沿用 Certum SimplySign 和持证人的交互授权。两架构编译结果交给受控 Windows 签名机，核验批次和输入证明，用固定 `signCommand` 签 Camp 主程序，封装当前用户 NSIS，签卸载器及最终 EXE，使用 SHA-256 和可信 RFC 3161 时间戳。保留第三方原始签名。按批次回传，托管机以 `signtool` 核对信任链、预期发布者和时间戳。无人授权时等待，不把 OTP、种子或个人会话交给 CI。 |
 | 更新包 | [汇总脚本](../scripts/production/package.mjs)用 Camp 的 Tauri 更新密钥签最终 EXE、`.app.tar.gz` 和更新指针，绑定文件名和版本，并用 Minisign 复验。平台签名不能替代更新签名。首个能自动更新的客户端须内置公钥；换钥先用旧钥签发内置新公钥的过渡版。 |
 
-Windows 的两个 [签名请求](../scripts/production/windows.mjs)绑定仓库、标签、提交、运行 ID、架构及完整输入摘要。助手用 `gh attestation verify` 校验来源，再用已评审的本地配置封装。它只使用固定版本、压缩包与可执行文件摘要均匹配的第三方 [ssign](https://github.com/Le-Syl21/ssign/releases/tag/v0.1.8)。[本机签名脚本](../scripts/production/sign-windows.ps1)只向签名子进程提供当前验证码；不传给构建器、GitHub、日志或制品。依赖签名工具在同一批次内保持授权，失效即停止，不自动重试验证码。
+Windows 的两个[签名请求](../scripts/production/windows.mjs)绑定仓库、标签、提交、运行 ID、架构及完整输入摘要。助手用 `gh attestation verify` 校验来源，再用已评审的本地配置封装。[本机签名脚本](../scripts/production/sign-windows.ps1)通过同一次 SimplySign Desktop 连接签署两种架构的主程序、卸载器及安装器。每次均按 SHA-256 指纹从当前用户证书库锁定有效证书；[SignTool](https://learn.microsoft.com/windows/win32/seccrypto/signtool) 的 `/sha1` 只用于选择该证书，文件和 RFC 3161 时间戳摘要均为 SHA-256。未生成对应架构的卸载器验签记录时，不签署安装器。连接失效即停止，不读取、保存或重放验证码。
 
 `handoff` 作业在托管机上最多等 40 分钟。两个安装器都通过本机验签后，助手自动上传到本批次的 Release 草稿；Actions 只接收所有者上传的预期文件，核对摘要后在各自架构验签、安装并检查主程序和卸载器。公开仓库的 Actions 制品可被读者下载，不能存放任何私有资料；Windows 编译输入不是正式安装器。
 
@@ -205,6 +205,8 @@ apps/camp/production/
 2. **CDN。** 重新检查标签、提交、批次、不可变 Latest 和八个附件的名称、大小及摘要。[R2 作业](../scripts/production/cdn.mjs)上传四个安装器、两个 macOS 更新归档、四份更新签名和两份清单，逐件从对外 HTTPS 地址下载并复算摘要。全部一致才[条件写入](https://developers.cloudflare.com/r2/api/s3/conditional-operations/)已签名的 `latest.json`，首次要求不存在，后续匹配旧 ETag；回读成功才算完成。
 3. **中断续跑。** 保留原运行和标签。助手意外退出、任务仍在等待且草稿为空时，重新执行同一命令。若仅上传一份或结果不明，先[核对草稿](ci-and-release.md#渠道中断后的离线核对)，不盲目覆盖。已回传两份时，在原 Actions 运行中选 **Re-run failed jobs**，不重跑成功的签名作业。冻结的 `production` 制品保留 30 天。已存在的版本文件必须逐字节相同；原件丢失或摘要冲突时停止，用新版本修复。
 4. **撤回推荐。** 先以更高 `generation` 暂停自动更新并回读，再把 GitHub 推荐版恢复到上一已验版本，给问题版本加说明。若没有可回退版本，保持暂停并公告。保留原标签和资产；已安装设备不自动降级，修复走更高版本。不改变 CLI 的 npm 分发状态。
+
+**仅本机助手需要修复时：** 同一仓库保留两个干净检出。在原标签提交的检出根目录运行 `node <已评审的助手检出>\scripts\production\local.mjs vX.Y.Z`。助手提交必须是原提交的后代，只允许[列出的本机签名工具、测试和说明](../scripts/production/windows.mjs)发生变化。此模式只连接已存在的标签；封装配置来自原提交，输入必须通过原批次来源证明。仅交接超时且草稿仍为空时，可在原运行重试 `Wait for local SimplySign batch`，不重跑已成功的原生作业。
 
 ## 用户如何更新
 
