@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { createConnection } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -13,7 +13,7 @@ import { checkReleaseIdentities, loadMacOSCredentials, loadR2Credentials, loadTa
 import { verifyAsset, verifyDraft } from '../scripts/production/github.mjs';
 import { checkNpm, npmRun } from '../scripts/production/registry.mjs';
 import { preflight } from '../scripts/production/preflight.mjs';
-import { approvalName, signBundle, toolEnvironment, verifyProvenance } from '../scripts/production/sign-windows.mjs';
+import { approvalName, reserveSigningOutput, signBundle, stageInstaller, toolEnvironment, verifyProvenance } from '../scripts/production/sign-windows.mjs';
 
 test('Windows bootstrap installs missing tools, authenticates and recovers without touching a dirty checkout',
   { skip: process.platform !== 'win32' }, async t => {
@@ -351,6 +351,22 @@ test('unanswered approvals renew only the short OIDC grant and expire without si
   });
   await assert.rejects(approval.consume('batch', async () => { now += 20 * 60_000; }), /timed out/);
   assert(logins > 1);
+});
+
+test('a fresh Windows runner reserves signed output without accepting stale installers', async t => {
+  const workspace = await mkdtemp(join(tmpdir(), 'camp-clean-signer-'));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  const output = join(workspace, 'dist', 'signed');
+  await reserveSigningOutput(output);
+  assert.deepEqual(await readdir(output), []);
+  const setup = join(workspace, 'setup.exe');
+  const previous = join(output, 'previous.exe');
+  await writeFile(setup, 'previous');
+  await stageInstaller(setup, previous);
+  await writeFile(setup, 'different');
+  await assert.rejects(stageInstaller(setup, previous), { code: 'EEXIST' });
+  await assert.rejects(reserveSigningOutput(output), { code: 'EEXIST' });
+  assert.equal(await readFile(previous, 'utf8'), 'previous');
 });
 
 test('the packaging hook can only sign one uninstaller followed by the expected installer', async t => {

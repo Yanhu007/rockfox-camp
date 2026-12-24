@@ -1,9 +1,9 @@
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { lstat, mkdir, realpath, rename } from 'node:fs/promises';
+import { constants, copyFile, lstat, mkdir, readdir, realpath } from 'node:fs/promises';
 import { createServer } from 'node:net';
-import { basename, join, resolve, sep } from 'node:path';
+import { basename, dirname, join, resolve, sep } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -15,6 +15,13 @@ import { prepareBundle, verifySigningInput, windowsSigner } from './windows.mjs'
 
 const execute = promisify(execFile);
 const worker = join(import.meta.dirname, 'windows-signer', 'target', 'release', 'camp-windows-signer.exe');
+const signedOutput = resolve('dist', 'signed');
+
+export async function reserveSigningOutput(output = signedOutput) {
+  // Only the private input directory is downloaded on this runner. Never reuse an earlier batch's output.
+  await mkdir(dirname(output), { recursive: true });
+  await mkdir(output);
+}
 
 // Never pass the Actions token, OIDC endpoint, or an ambient signing credential to a subprocess.
 export function toolEnvironment(env = process.env) {
@@ -58,6 +65,8 @@ async function verifiedBatch() {
   env[pathKey] += `;${join(process.env.ProgramFiles, 'Git', 'usr', 'bin')}`;
   const pin = required('CAMP_WINDOWS_CERT_SHA256');
   await execute('pwsh', ['-NoProfile', '-NonInteractive', '-File', windowsSigner, '-CheckTools'], { env });
+  await execute(process.execPath, [fileURLToPath(import.meta.resolve('@tauri-apps/cli/tauri.js')), '--version'],
+    { env, timeout: 30_000 });
   const digests = [pin, await sha256(worker)];
   for (const target of windows) {
     const folder = join(root, `sign-${target}`);
@@ -77,6 +86,7 @@ async function verifiedBatch() {
 export async function requestSigning(core) {
   const { name, run, digests } = await verifiedBatch();
   if ((await checkTag(run.revision))?.tag_name === tag) throw new Error('Cannot re-sign a published release');
+  await reserveSigningOutput();
   await windowsSigningAccount(core);
   const url = `https://github.com/${repository}/actions/runs/${run.runId}/attempts/${run.attempt}`;
   const comment = `Rockfox Camp ${tag} | ${run.revision} | ${url}\nWindows x64 + ARM64: app, uninstaller and setup. `
@@ -88,6 +98,11 @@ export async function requestSigning(core) {
   await core.summary.addHeading(`Windows signing · ${tag}`).addLink('Open Infisical', `https://${process.env.INFISICAL_REGION || 'us'}.infisical.com`).addRaw(
     ` → rockfox-camp-windows-approval → prod → ${name}. Check the run and both inputs. `
     + 'Authorize in Infisical only. Never post a code to GitHub.').write();
+}
+
+async function verifySignature(file) {
+  await execute('pwsh', ['-NoProfile', '-NonInteractive', '-File', windowsSigner, '-Verify', file],
+    { env: toolEnvironment(), timeout: 60_000 });
 }
 
 async function withSigner(root, account, code, operation) {
@@ -119,8 +134,7 @@ async function withSigner(root, account, code, operation) {
         throw new Error('Unexpected Windows signing input path');
       }
       await send(file, 'signed');
-      await execute('pwsh', ['-NoProfile', '-NonInteractive', '-File', windowsSigner, '-Verify', file],
-        { env: toolEnvironment(), timeout: 60_000 });
+      await verifySignature(file);
     });
     child.stdin.end();
     if (!await exit) throw new Error('Windows signing batch incomplete');
@@ -167,11 +181,16 @@ export async function signBundle(root, setup, sign, bundle) {
   }
 }
 
+export async function stageInstaller(setup, file) {
+  // RUNNER_TEMP and the checkout may be on different volumes.
+  const digest = await sha256(setup);
+  await copyFile(setup, file, constants.COPYFILE_EXCL);
+  if (await sha256(file) !== digest) throw new Error('Windows installer changed during staging');
+}
+
 async function packageWindows(root, batch, sign) {
-  for (const part of batch) await sign(part.app);
   const tauri = fileURLToPath(import.meta.resolve('@tauri-apps/cli/tauri.js'));
-  const output = resolve('dist', 'signed');
-  await mkdir(output);
+  for (const part of batch) await sign(part.app);
   for (const { target, cwd, triple, out } of batch) {
     const arch = target.slice('windows-'.length);
     const setup = join(out, 'bundle', 'nsis', `Rockfox Camp_${version}_${arch}-setup.exe`);
@@ -180,10 +199,9 @@ async function packageWindows(root, batch, sign) {
         cwd, timeout: 480_000, env: { ...toolEnvironment(), TEMP: root, TMP: root, CAMP_SIGN_ROOT: root,
           CAMP_SIGN_SETUP: setup, CAMP_SIGN_PIPE: pipe },
       }));
-    const file = join(output, installer(target));
-    await rename(setup, file);
-    await execute('pwsh', ['-NoProfile', '-NonInteractive', '-File', windowsSigner, '-Verify', file],
-      { env: toolEnvironment(), timeout: 60_000 });
+    const file = join(signedOutput, installer(target));
+    await stageInstaller(setup, file);
+    await verifySignature(file);
     console.log(`Verified signed ${target} installer, application and uninstaller.`);
   }
 }
@@ -196,6 +214,9 @@ export async function signWindows(core) {
   let account;
   let code;
   try {
+    if (!(await lstat(signedOutput)).isDirectory() || (await readdir(signedOutput)).length) {
+      throw new Error('Expected an empty Windows signing output directory');
+    }
     account = await windowsSigningAccount(core);
     code = await approval.consume(id);
   } finally { await approval.remove(id, Boolean(code)); }
