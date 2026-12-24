@@ -1,7 +1,7 @@
 [[permission]]
 identifier = "local-pages"
 description = "Connect from recovery or manage settings from the bundled settings page."
-commands.allow = ["connect", "settings_action"]
+commands.allow = ["connect", "settings_action", "desktop_update"]
 
 [[permission]]
 identifier = "window-caption"

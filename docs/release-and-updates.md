@@ -1,6 +1,6 @@
 # Rockfox Camp 发布与自动更新设计
 
-> [App v0.1.2](https://github.com/Yanhu007/rockfox-camp/releases/tag/v0.1.2) 已于 2026-12-24 完成四目标签名实装、GitHub 正式发布和 CDN 交付。[Windows 托管作业](https://github.com/Yanhu007/rockfox-camp/actions/runs/51558346419/job/159376048841)用一次授权签署了两个架构的主程序、卸载器和安装器。[发布端](../.github/workflows/release.yml)已生成更新包和清单；[客户端更新体验](#用户如何更新)仍是设计，不能把 CDN 上线当作客户端已经能自动安装。验收进度见 [M4](product-checklist.md#m4--制品与发布演练)。
+> [App v0.1.2](https://github.com/Yanhu007/rockfox-camp/releases/tag/v0.1.2) 已于 2026-12-24 完成四目标签名实装、GitHub 正式发布和 CDN 交付。[Windows 托管作业](https://github.com/Yanhu007/rockfox-camp/actions/runs/51558346419/job/159376048841)用一次授权签署了两个架构的主程序、卸载器和安装器。**该版本提供更新包，但不包含更新器。** [桌面更新](#用户如何更新)已在后续源码中接入，尚未随正式版发布。签名覆盖安装和恢复验收进度见 [M4](product-checklist.md#m4--制品与发布演练)。
 
 **Camp 只对外发布 Production 正式版。** 不发布 Dev 或 RC，不设独立预览版、安装目录或渠道切换开关。桌面应用沿用 `com.rockfox.camp`，CLI 沿用 `rockfox-camp-cli` 和命令 `rockfox-camp`。
 
@@ -130,7 +130,7 @@ Windows 项目仅存 `CERTUM_EMAIL`、`CERTUM_CERT_SHA256`，后者对应 GitHub
 
 ## 与手动 Gateway 验证的区别
 
-[基线 `1a2e2ec` 的九项 CI](https://github.com/Yanhu007/rockfox-camp/actions/runs/50938679169) 已覆盖公共归档、四个原生安装目标和四组网关检查。[打包脚本](../scripts/bundle-desktop.mjs)默认使用 `--no-sign`；[桌面设置](../apps/desktop/src/preferences.rs)的 `Update` 调用的是 `service update`，不会联网获取新版本。[桌面依赖](../apps/desktop/Cargo.toml)尚未接入更新插件。
+[基线 `1a2e2ec` 的九项 CI](https://github.com/Yanhu007/rockfox-camp/actions/runs/50938679169) 已覆盖公共归档、四个原生安装目标和四组网关检查。[打包脚本](../scripts/bundle-desktop.mjs)默认使用 `--no-sign`。[本机服务切换](../apps/desktop/src/preferences.rs)调用 `service update`，不联网获取版本；[桌面应用更新](../apps/desktop/src/updates/mod.rs)仅在桌面壳中运行，不依赖网关工作流或 npm 发行版。
 
 [首次 App 发布](https://github.com/Yanhu007/rockfox-camp/actions/runs/51351066192)使用原标签 `v0.1.0` 和提交 `e81224e`。Windows 交接超时后仅重开交接作业，用本机助手 `3af1395` 在原标签的干净检出中完成签名，未重编四个目标、未发布 npm 包。
 
@@ -169,7 +169,7 @@ Windows 项目仅存 `CERTUM_EMAIL`、`CERTUM_CERT_SHA256`，后者对应 GitHub
 |---|---|
 | [macOS](https://v2.tauri.app/distribute/sign/macos/) | [签名脚本](../scripts/production/sign-macos.sh)将 Developer ID 证书导入临时钥匙串，先签内置 Node，再由 Tauri 签名、公证和装订 `.app`，封装并签名 DMG。单独公证、装订 DMG，核对 Team、Gatekeeper 及公证票据。挂载最终 DMG，从同一 `.app` 制作更新归档并复验。 |
 | [Windows](https://v2.tauri.app/distribute/sign/windows/#custom-sign-command) | 两架构共用一个受保护的 `sign-windows` 作业。`ssign-core` 只登录一次，先签两个主程序，再由 Tauri 依次封装当前用户 NSIS，逐个签卸载器及最终 EXE。保留第三方原始签名，使用 SHA-256 和 RFC 3161 时间戳。每个文件均以 `signtool` 核对信任链、预期发布者和时间戳。 |
-| 更新包 | [汇总脚本](../scripts/production/package.mjs)用 Camp 的 Tauri 更新密钥签最终 EXE、`.app.tar.gz` 和更新指针，绑定文件名和版本，并用 Minisign 复验。平台签名不能替代更新签名。首个能自动更新的客户端须内置公钥；换钥先用旧钥签发内置新公钥的过渡版。 |
+| 更新包 | [汇总脚本](../scripts/production/package.mjs)用 Camp 的 Tauri 更新密钥签最终 EXE、`.app.tar.gz` 和更新指针，绑定文件名和版本，并用 Minisign 复验。平台签名不能替代更新签名。本机预检、标签门禁和汇总签名均须匹配[内置公钥](../apps/desktop/tauri.conf.json)；轮换须单独设计用旧钥签发过渡版的流程，不能只替换云端配置。 |
 
 两个[签名请求](../scripts/production/windows.mjs)绑定仓库、标签、提交、运行 ID、架构及完整输入摘要。[协调器](../scripts/production/sign-windows.mjs)用 `gh attestation verify` 校验来源，将签名程序、证书指纹、两个请求摘要与运行、尝试编号绑定到唯一授权项。仅通过子进程标准输入交付本批登录资料，不传给 Tauri 或 NSIS。[封装回调](../scripts/production/sign-windows.ps1)只在当前运行器本机管道提交文件名，由协调器按顺序确定允许的文件。任一架构缺少卸载器验签即失败。
 
@@ -222,22 +222,28 @@ apps/camp/production/
 
 ## 用户如何更新
 
-以下是客户端的目标体验，不是本次发布工作流提供的命令或界面。
+**首次升级。** `v0.1.2` 及更早版本不会发现新版本。首个含更新器的正式版发布后，需先从 [GitHub Releases](https://github.com/Yanhu007/rockfox-camp/releases) 手动安装一次。下面的桌面功能适用于含更新器的版本，不代表四目标覆盖安装已验收。
 
-**桌面应用。** 托盘 / 菜单栏和「桌面设置 → 版本更新」显示当前 App、运行中的服务和可用正式版。首次打开后异步检查，运行期间每 6 小时带随机延迟复查；允许手动检查、关闭自动下载和稍后提醒。退出 App 后不新建常驻进程。离线、无更新和验签失败分别提示，不阻塞工作台。
+**日常使用。** Windows 右键托盘图标、macOS 点击菜单栏图标，选「检查应用更新…」，或打开「桌面设置 → 版本更新 → 检查更新」。应用启动后异步检查，运行期间每 6 小时加不到 15 分钟的随机延迟再检查。退出应用后不留更新进程。本机服务停止时仍能检查。
 
-1. 原生 Rust 层只从固定入口获取适配当前架构的更高正式版本。拒绝错误产品、预发布版本、过期代次、缺件、非允许来源及重定向。校验两份清单和协议、状态兼容性；把不可变 `updater.json` 交给插件，核对其返回的版本、下载 URL 和签名与已验内容一致。
-2. 在私有临时目录缓存，限制时间、体积和并发；校验长度、摘要、Tauri 签名和平台身份。展示「新版已准备好 · 重启桌面应用以更新」及「稍后」。安装前重读 `latest.json` 并重验缓存；暂停、撤回、校验失败或无法确认时不安装。浏览器 Portal 不获得任何下载执行权限，沿用[仅内置设置页可调用](../apps/desktop/src/preferences.rs)的限制。
-3. 用户确认后结束 App 自己的[菜单监视器](../apps/desktop/monitor.mjs)，等待释放内置 Node 文件；不停止独立服务或外部客户端。Windows 在调用安装前落盘待核对记录，因插件安装会退出应用；macOS 仅替换可写的正确应用。重开后按实际版本、提交和载荷确认成功，不以下载完毕或安装器启动为准。失败保留诊断，提供同架构已签名 EXE / DMG 的手动恢复入口。
+1. 默认自动下载。关掉「自动下载更新」后只提示可用版本，点「下载更新」才下载。进度与结果在设置页显示，系统菜单同步状态；允许系统通知时也提醒用户。「稍后提醒」对本批次推迟至少 6 小时，期间仍可主动操作。
+2. 验签完成才显示「重启并更新」。只有用户点击该按钮才安装。退出或更新桌面应用不会替换正在运行的本机服务，也不会重启外部客户端。
+3. 重开后核对结果；未完成时可重新检查，或用「重新下载当前版本」打开对应系统与架构的官方安装包。不自动重装或降级。
+
+**更新信任边界。** [原生更新器](../apps/desktop/src/updates/mod.rs)只接受内置设置页的固定操作，不接受网页传入的 URL、路径、公钥或安装命令。浏览器 Portal 没有更新权限。
+
+- [清单核对](../apps/desktop/src/updates/manifest.rs)：固定 HTTPS 源，不跟随重定向。先用 Minisign 验证指针，持久化最高代次及签名载荷摘要；只选更高的三段正式版。核实两份清单、提交、协议、状态格式、四个目标和签名中的文件名与版本。Tauri `restore_update` 直接解析已验清单，不另取远程元数据。
+- [下载与安装](../apps/desktop/src/updates/platform.rs)：每次一个任务，单包上限 256 MiB，下载超时 180 秒。校验大小、SHA-256 和 Tauri 签名；Windows 用系统 PowerShell 对照当前程序与安装器的有效签名、签名证书和时间戳；macOS 只允许可写的应用目录，限制解包范围并核对 Apple 团队、标识和 Gatekeeper。Windows 换证后旧客户端须用官方安装包手动过渡。
+- [本机状态](../apps/desktop/src/updates/storage.rs)：在应用自己的 `updates` 目录原子保存偏好、已验代次、缓存和待核对记录。用户确认绑定当前批次；安装前重新验签、核对缓存并再次获取指针。断网、暂停、撤回或内容变化时不安装。等待内置命令释放运行时并结束菜单监视器后，才交给系统安装流程。重开时核对版本、提交、公共载荷清单及逐文件摘要，不以启动安装器代替成功。
 
 **CLI。** 拟新增 `rockfox-camp update check --json` 和交互式 `rockfox-camp update`，自动化沿用 `--plan` / `--apply PLAN_ID --no-input --json`。独立核对 CLI 发布证明、npm `latest`、归档完整性和当前 npm 全局安装前缀，不使用 App 的 `latest.json`。只安装更高的正式版，并从原入口复核。其他安装方式提供对应指引，不提权、不改另一份 CLI。App 不代装全局 npm 包；`status`、`doctor`、帮助和脚本不附带联网检查。
 
-**共享服务。** 新 App / CLI 先复用兼容实例。桌面设置分别读取应用版本和 [`server.info`](../packages/server/control.mjs) 的实际运行版本，不把内置 CLI 当成系统全局 CLI。例如「桌面应用已更新至 0.2.0，本机服务仍运行 0.1.0。切换服务会短暂停止模型接入。」用户选择「切换本机服务」时，复用 [`service update`](cli.md#切换已托管的服务版本) 与[版本切换逻辑](../packages/bootstrap/transition.mjs)，不增加第三个下载器。
+**共享服务。** 新 App / CLI 先复用兼容实例。桌面设置分别显示桌面应用版本和 [`server.info`](../packages/server/control.mjs) 的实际运行版本，不把内置 CLI 当成系统全局 CLI。用户选择「切换本机服务版本」时，复用 [`service update`](cli.md#切换已托管的服务版本) 与[版本切换逻辑](../packages/bootstrap/transition.mjs)，不增加第三个下载器。
 
 | 场景 | 必须发生的结果 |
 |---|---|
 | 已停、旧式启动项、来源未知或代次不兼容 | 已停的保持停止；运行中的不接管、不自动迁移。只有可确认的旧启动项才引导[预览迁移](deployment.md#迁移已有登录启动项)。 |
-| 旧入口遇到更新的服务 | 复用兼容实例，不把旧入口自带的版本当成升级。现有 `inspectChange` 判断身份是否相同，不比较版本高低；实施时须在预览和提交两处防止 `update` 降级，回退只走 `rollback`。 |
+| 旧入口遇到更新的服务 | 复用兼容实例。新实现的 `update` 和 `repair` 在预览及持锁执行时均拒绝较低版本；显式回退只走 `rollback`。旧安装包本身不会获得这项保护。 |
 | 仍有请求、授权、安装、同步，或另一入口先切换 | 忙时提示稍后重试。绑定状态目录、端口、实例与前后版本；持锁复核，旧计划失效，不强杀、不重放。 |
 | 可切换 | 准备版本目录，安全停机并私有备份；原端口启动候选，核验健康、Portal、目录与同步预演，通过才激活。保留账户、密钥、客户端配置、用量和 Antigravity HTTPS 身份。 |
 | 激活失败或需回退 | `RUNTIME_ROLLED_BACK` 表示已恢复旧服务；`RUNTIME_RECOVERY_REQUIRED` 表示恢复未确认，停止重试。`service rollback` 仅回到上一兼容服务，不倒退用户数据或桌面版本。 |

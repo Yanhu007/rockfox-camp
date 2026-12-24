@@ -1,0 +1,240 @@
+use super::*;
+use manifest::{digest, Identity};
+use serde_json::{json, Value};
+use std::fs;
+
+// The public v0.1.2 signed feed, with no keys for signing and no executable files.
+const POINTER: &[u8] = include_bytes!("../../../../test/fixtures/updates/latest.json");
+const RELEASE: &str = include_str!("../../../../test/fixtures/updates/release.json");
+const CATALOG: &str = include_str!("../../../../test/fixtures/updates/updater.json");
+
+fn config() -> Value {
+    let config: Value = serde_json::from_str(include_str!("../../tauri.conf.json")).unwrap();
+    config["plugins"]["updater"].clone()
+}
+
+fn pointer() -> (Pointer, Stamp) {
+    Pointer::verify(POINTER, config()["pubkey"].as_str().unwrap()).unwrap()
+}
+
+fn local() -> Runtime {
+    let mut runtime: Runtime =
+        serde_json::from_str(include_str!("../../gen/runtime/package.json")).unwrap();
+    runtime.version = "0.1.0".into();
+    runtime
+}
+
+fn resolve(pointer: &Pointer, target: &str, local: &Runtime) -> Result<Plan> {
+    pointer.resolve(
+        RELEASE.replace("\r\n", "\n").as_bytes(),
+        CATALOG.replace("\r\n", "\n").as_bytes(),
+        target,
+        local,
+    )
+}
+
+#[test]
+fn signed_feed_selects_the_correct_native_package_without_another_request() {
+    use tauri::test::{mock_builder, mock_context, noop_assets};
+    let local = local();
+    let (pointer, _) = pointer();
+    let mut context = mock_context(noop_assets());
+    context
+        .config_mut()
+        .plugins
+        .0
+        .insert("updater".into(), config());
+    context.package_info_mut().version = local.version.parse().unwrap();
+    let app = mock_builder()
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .build(context)
+        .unwrap();
+    for native in ["windows-x64", "windows-arm64", "macos-x64", "macos-arm64"] {
+        let plan = resolve(&pointer, native, &local).unwrap();
+        let builder = app
+            .updater_builder()
+            .configure_client(|_| panic!("unexpected network request"));
+        let update = plugin_update(builder, &pointer, &plan, &local.version).unwrap();
+        let extension = if native.starts_with("macos") {
+            "app.tar.gz"
+        } else {
+            "exe"
+        };
+        assert!(update
+            .download_url
+            .path()
+            .ends_with(&format!("-{native}.{extension}")));
+        assert!(update.verify(b"corrupted file").is_err());
+        assert_eq!(plan.check_bytes(b"truncated"), Err(Problem::Corrupt));
+        if let Some(dir) = std::env::var_os("CAMP_TEST_UPDATE_ASSETS") {
+            let name = format!("Rockfox-Camp-0.1.2-{native}.{extension}");
+            let bytes = fs::read(std::path::Path::new(&dir).join(&name)).unwrap();
+            plan.check_bytes(&bytes).unwrap();
+            update.verify(&bytes).unwrap();
+            if native.starts_with("macos") {
+                let scratch = tempfile::tempdir().unwrap();
+                platform::unpack_mac(scratch.path(), &bytes).unwrap();
+            }
+            println!("Verified offline update: {name}");
+        }
+    }
+}
+
+#[test]
+fn changed_metadata_pause_downgrade_and_incompatible_service_block_updates() {
+    let (mut pointer, _) = pointer();
+    let mut changed: Value = serde_json::from_slice(POINTER).unwrap();
+    let mut payload = changed["payload"].as_str().unwrap().to_owned();
+    payload.replace_range(40..44, "AAAA");
+    changed["payload"] = json!(payload);
+    assert!(matches!(
+        Pointer::verify(
+            &serde_json::to_vec(&changed).unwrap(),
+            config()["pubkey"].as_str().unwrap()
+        ),
+        Err(Problem::Invalid)
+    ));
+    let local = local();
+    assert!(matches!(
+        pointer.resolve(b"{}", CATALOG.as_bytes(), "windows-x64", &local),
+        Err(Problem::Invalid)
+    ));
+    assert!(!pointer.newer_than("0.1.2").unwrap());
+    assert!(!pointer.newer_than("0.1.10").unwrap());
+    pointer.paused = true;
+    assert!(matches!(
+        resolve(&pointer, "windows-x64", &local),
+        Err(Problem::Changed)
+    ));
+    pointer.paused = false;
+    let mut data: Value =
+        serde_json::from_str(include_str!("../../gen/runtime/package.json")).unwrap();
+    data["version"] = json!(local.version);
+    data["camp"]["stateFormat"] = json!(999);
+    assert!(matches!(
+        resolve(
+            &pointer,
+            "windows-x64",
+            &serde_json::from_value(data).unwrap()
+        ),
+        Err(Problem::Incompatible)
+    ));
+    pointer.version = "0.2.0-rc.1".into();
+    assert_eq!(pointer.newer_than("0.1.0"), Err(Problem::Invalid));
+}
+
+#[test]
+fn even_a_catalog_matching_the_pointer_must_use_the_exact_production_targets() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let envelope: Value = serde_json::from_slice(POINTER).unwrap();
+    let raw = STANDARD
+        .decode(envelope["payload"].as_str().unwrap())
+        .unwrap();
+    let mut fields: Value = serde_json::from_slice(&raw).unwrap();
+    let release = RELEASE.replace("\r\n", "\n");
+    let local = local();
+    for field in ["url", "signature", "size", "sha256"] {
+        let mut catalog: Value = serde_json::from_str(CATALOG).unwrap();
+        let entry = &mut catalog["platforms"]["windows-x86_64"];
+        entry[field] = match field {
+            "url" => json!("https://example.invalid/setup.exe"),
+            "signature" => json!("not-a-signature"),
+            "size" => json!(0),
+            _ => json!("1".repeat(64)),
+        };
+        let bytes = serde_json::to_vec(&catalog).unwrap();
+        fields["updaterSha256"] = json!(digest(&bytes));
+        let pointer: Pointer = serde_json::from_value(fields.clone()).unwrap();
+        assert!(matches!(
+            pointer.resolve(release.as_bytes(), &bytes, "macos-arm64", &local),
+            Err(Problem::Invalid)
+        ));
+    }
+}
+
+#[test]
+fn the_accepted_generation_reminder_and_cache_survive_restarts_but_not_replacement() {
+    let dir = tempfile::tempdir().unwrap();
+    let open = || Store::open(dir.path().join("updates")).unwrap();
+    let (_, stamp) = pointer();
+    let mut store = open();
+    store.accept(&stamp).unwrap();
+    store.cache(b"previous").unwrap();
+    store.set_automatic(false).unwrap();
+    assert!(store.should_notify(10).unwrap());
+    assert!(!open().should_notify(20).unwrap());
+    store.defer(50).unwrap();
+    let mut reopened = open();
+    assert!(!reopened.should_notify(40).unwrap());
+    assert!(reopened.should_notify(50).unwrap());
+    assert_eq!(
+        reopened.accept(&Stamp {
+            generation: stamp.generation - 1,
+            ..stamp.clone()
+        }),
+        Err(Problem::Replay)
+    );
+    assert_eq!(
+        reopened.accept(&Stamp {
+            digest: digest(b"conflict"),
+            ..stamp.clone()
+        }),
+        Err(Problem::Replay)
+    );
+    assert_eq!(reopened.cached(8).unwrap().unwrap(), b"previous");
+    assert_eq!(reopened.cached(7), Err(Problem::Corrupt));
+    reopened
+        .accept(&Stamp {
+            generation: stamp.generation + 1,
+            digest: digest(b"replacement"),
+        })
+        .unwrap();
+    assert!(!open().automatic());
+    assert!(open().cached(8).unwrap().is_none());
+    assert!(open().should_notify(51).unwrap());
+}
+
+#[test]
+fn installation_needs_a_ready_matching_offer_and_a_verified_restart() {
+    let mut view = View::new(true);
+    view.proof = Some("offer".into());
+    view.phase = Phase::Available;
+    assert_eq!(
+        view.authorize(Action::Install, Some("offer")),
+        Err(Problem::Changed)
+    );
+    view.phase = Phase::Ready;
+    assert_eq!(
+        view.authorize(Action::Install, Some("other")),
+        Err(Problem::Changed)
+    );
+    assert!(view.authorize(Action::Install, Some("offer")).is_ok());
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut store = Store::open(root.join("updates")).unwrap();
+    let revision = "a".repeat(40);
+    let hash = digest(format!("page.js\0{}\n", digest(b"original")).as_bytes());
+    let data = json!({"version":"0.1.2","camp":{"revision":revision, "payloadSha256":hash,
+        "files":["page.js"], "protocol":1, "stateFormat":1}});
+    let expected = Identity {
+        version: "0.1.2".into(),
+        revision,
+        payload_sha256: hash,
+    };
+    fs::write(root.join("package.json"), data.to_string()).unwrap();
+    let local = serde_json::from_value(data).unwrap();
+    for (file, ok) in [("original", true), ("tampered", false)] {
+        fs::write(root.join("page.js"), file).unwrap();
+        store.pending(Some(expected.clone())).unwrap();
+        let mut reopened = Store::open(root.join("updates")).unwrap();
+        assert_eq!(reopened.reconcile(&local, root).unwrap(), Some(ok));
+        assert_eq!(reopened.reconcile(&local, root).unwrap(), None);
+    }
+    store
+        .pending(Some(Identity {
+            version: "0.1.3".into(),
+            ..expected
+        }))
+        .unwrap();
+    assert_eq!(store.reconcile(&local, root).unwrap(), Some(false));
+}

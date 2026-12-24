@@ -3,10 +3,12 @@ import { join } from 'node:path';
 import { checkRevision } from '../../packages/bootstrap/payload.mjs';
 import { artifactName, checkReleaseTag } from '../release.mjs';
 import source from '../../package.json' with { type: 'json' };
+import desktopConfig from '../../apps/desktop/tauri.conf.json' with { type: 'json' };
 
 export const repository = 'Yanhu007/rockfox-camp';
 export const owner = repository.split('/')[0];
 export const version = source.version;
+export const updatePublicKey = desktopConfig.plugins.updater.pubkey;
 export const tag = `v${version}`;
 export const cdnOrigin = 'https://cdn.rockfoxai.com';
 export const cdnBucket = 'rockfoxai-cdn';
@@ -36,8 +38,8 @@ export async function checkVersions(ref) {
   const lock = JSON.parse(await readFile('package-lock.json', 'utf8'));
   const cargo = await readFile(join(desktop, 'Cargo.toml'), 'utf8');
   const crates = await readFile(join(desktop, 'Cargo.lock'), 'utf8');
-  const tauri = JSON.parse(await readFile(join(desktop, 'tauri.conf.json'), 'utf8'));
-  if (source.private !== true || tauri.version !== '../../package.json' || tauri.identifier !== 'com.rockfox.camp'
+  if (source.private !== true || desktopConfig.version !== '../../package.json' || desktopConfig.identifier !== 'com.rockfox.camp'
+    || !updatePublicKey || desktopConfig.plugins.updater.requireSignedVersion !== true
     || lock.version !== version || lock.packages[''].version !== version
     || /^version = "([^"]+)"\s*$/m.exec(cargo)?.[1] !== version
     || /^name = "rockfox-camp"\r?\nversion = "([^"]+)"/m.exec(crates)?.[1] !== version) {
@@ -65,13 +67,4 @@ export function checkMainHead(main, revision) {
   }
 }
 
-export function compareVersion(left, right) {
-  checkReleaseTag(`v${left}`, left);
-  checkReleaseTag(`v${right}`, right);
-  const a = left.split('.').map(BigInt);
-  const b = right.split('.').map(BigInt);
-  for (let i = 0; i < a.length; i++) {
-    if (a[i] !== b[i]) return a[i] > b[i] ? 1 : -1;
-  }
-  return 0;
-}
+export { compareVersion } from '../../packages/bootstrap/payload.mjs';

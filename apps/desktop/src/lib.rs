@@ -1,5 +1,9 @@
 use serde_json::Value;
-use std::{path::Path, process::Command, sync::Mutex};
+use std::{
+    path::Path,
+    process::Command,
+    sync::{Mutex, RwLock},
+};
 use tauri::{
     image::Image,
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
@@ -11,7 +15,11 @@ mod menu;
 mod preferences;
 #[cfg(windows)]
 mod titlebar;
+mod updates;
 pub use menu::{handle_menu, notify};
+
+// An installer must not replace the embedded Node while a desktop command is using it.
+static RUNTIME_USE: RwLock<()> = RwLock::new(());
 
 struct Endpoint {
     url: Url,
@@ -103,6 +111,9 @@ fn node(runtime: &Path) -> Command {
 }
 
 fn cli(runtime: &Path, args: &[&str]) -> Result<Value, String> {
+    let _runtime = RUNTIME_USE
+        .try_read()
+        .map_err(|_| "SERVER_BUSY".to_owned())?;
     let output = node(runtime)
         .arg(runtime.join("cli.mjs"))
         .args(args)
@@ -246,11 +257,13 @@ pub fn build(
                 .build(),
         )
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(menu::Feedback(send))
         .manage(Portal::default())
         .invoke_handler(tauri::generate_handler![
             connect,
             preferences::settings_action,
+            updates::desktop_update,
             #[cfg(windows)]
             titlebar::window_action
         ])
@@ -263,6 +276,7 @@ pub fn build(
             }
         })
         .setup(|app| {
+            updates::initialize(app.handle());
             install_tray(app)?;
             let handle = app.handle().clone();
             let links: Vec<String> = serde_json::from_str(include_str!("../gen/links.json"))?;
@@ -304,6 +318,7 @@ pub fn build(
                 .on_download(|_, _| false)
                 .build()?;
             menu::watch(app.handle());
+            updates::start(app.handle());
             Ok(())
         })
         .build(context)

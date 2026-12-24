@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { githubEnvironment } from '../auth.mjs';
 import { nativeModuleFile, windowsNativeModules } from '../packages/bootstrap/dependencies.mjs';
-import { checkRevision, CLI_PACKAGE, sha256, verifyPayload } from '../packages/bootstrap/payload.mjs';
+import { checkRevision, CLI_PACKAGE, isProductionVersion, sha256, verifyPayload } from '../packages/bootstrap/payload.mjs';
 import { CONTROL_VERSION, STATE_FORMAT } from '../packages/contracts/operations.mjs';
 import source from '../package.json' with { type: 'json' };
 
@@ -16,8 +16,7 @@ const suffix = '.camp.json';
 const semver = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([\w-]+(?:\.[\w-]+)*))?(?:\+([a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*))?$/;
 
 export function checkReleaseTag(tag, version = source.version) {
-  if (typeof version !== 'string' || !/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version)
-    || tag !== `v${version}`) {
+  if (!isProductionVersion(version) || tag !== `v${version}`) {
     throw new Error('Expected a production tag vX.Y.Z matching the package version');
   }
 }

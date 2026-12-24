@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { publishCDN, r2, verifyDownload } from '../scripts/production/cdn.mjs';
-import { checkMainHead, latestKey, marker, tag, version } from '../scripts/production/identity.mjs';
+import { checkMainHead, latestKey, marker, tag, updatePublicKey, version } from '../scripts/production/identity.mjs';
 import { checkReleaseIdentities, loadMacOSCredentials, loadR2Credentials, loadTauriCredentials,
   windowsApproval, windowsSigningAccount } from '../scripts/production/infisical.mjs';
 import { verifyAsset, verifyDraft } from '../scripts/production/github.mjs';
@@ -60,7 +60,7 @@ test('App preflight reports missing protections without requiring npm provisioni
 test('App release and recovery require neither local signing tools nor an npm account', async t => {
   t.mock.method(globalThis, 'fetch', () => assert.fail('App preflight must not query a registry'));
   const revision = '1'.repeat(40);
-  const env = { ...infisical().env, CAMP_WINDOWS_CERT_SHA256: 'b'.repeat(64) };
+  const env = { ...infisical().env, CAMP_WINDOWS_CERT_SHA256: 'b'.repeat(64), TAURI_SIGNING_PUBLIC_KEY: updatePublicKey };
   const policy = { type: 'tag', name: 'v*.*.*' };
   const resources = { 'branches/main': { commit: { sha: revision }, protected: true },
     rulesets: [{ target: 'tag', enforcement: 'active' }], 'immutable-releases': { enabled: true },
@@ -83,6 +83,9 @@ test('App release and recovery require neither local signing tools nor an npm ac
   assert.match((await preflight(options)).issues.join(' '), /CAMP_RELEASE_ENABLED/);
   env.CAMP_RELEASE_ENABLED = 'true';
   assert.deepEqual((await preflight(options)).issues, []);
+  env.TAURI_SIGNING_PUBLIC_KEY = 'other-key';
+  assert.match((await preflight(options)).issues.join(' '), /TAURI_SIGNING_PUBLIC_KEY/);
+  env.TAURI_SIGNING_PUBLIC_KEY = updatePublicKey;
   policy.type = 'branch';
   assert.match((await preflight({ ...options, restoring: true })).issues.join(' '), /production-windows/);
 });
@@ -403,13 +406,15 @@ test('the packaging hook can only sign one uninstaller followed by the expected 
 test('only the update signer requests the three Camp fields and it pins the public key', async () => {
   const { core, env, request, calls, values, masked } = infisical('tauri');
   const signer = { INFISICAL_TAURI_PROJECT_ID: env.INFISICAL_TAURI_PROJECT_ID,
-    INFISICAL_TAURI_IDENTITY_ID: env.INFISICAL_TAURI_IDENTITY_ID, TAURI_SIGNING_PUBLIC_KEY: env.TAURI_SIGNING_PUBLIC_KEY };
+    INFISICAL_TAURI_IDENTITY_ID: env.INFISICAL_TAURI_IDENTITY_ID, TAURI_SIGNING_PUBLIC_KEY: updatePublicKey };
   const credentials = { TAURI_SIGNING_PRIVATE_KEY: 'fixture-private', TAURI_SIGNING_PRIVATE_KEY_PASSWORD: 'fixture-pass' };
   Object.assign(values, credentials, { TAURI_SIGNING_PUBLIC_KEY: signer.TAURI_SIGNING_PUBLIC_KEY });
   assert.deepEqual(await loadTauriCredentials(core, signer, request), credentials);
   assert.deepEqual(calls.sort(), [...Object.keys(credentials), 'TAURI_SIGNING_PUBLIC_KEY'].sort());
   assert(Object.values(credentials).every(value => masked.includes(value)));
   values.TAURI_SIGNING_PUBLIC_KEY = 'different-public-key';
+  await assert.rejects(loadTauriCredentials(core, signer, request), /public key mismatch/);
+  signer.TAURI_SIGNING_PUBLIC_KEY = values.TAURI_SIGNING_PUBLIC_KEY;
   await assert.rejects(loadTauriCredentials(core, signer, request), /public key mismatch/);
 });
 

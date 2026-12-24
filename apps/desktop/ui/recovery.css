@@ -25,5 +25,10 @@ button:disabled { opacity: .55; cursor: default; }
 .settings .actions:not(:has(button:not([hidden]))) { margin-top: 0; }
 .settings button { padding: 7px 13px; }
 .settings .primary { color: white; background: #243d30; }
+#appUpdates .actions { margin-bottom: 14px; }
+#appVersion { color: #243d30; font-weight: 650; }
+#appUpdates progress { width: 100%; accent-color: #243d30; }
+#appUpdates .warning { color: #943508; }
+#appUpdates p { overflow-wrap: anywhere; }
 #plan { margin-top: 16px; border-left: 3px solid #e34c21; padding-left: 14px; }
 #back { margin-right: auto; }

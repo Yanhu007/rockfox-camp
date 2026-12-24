@@ -62,9 +62,26 @@ async function checkPreferences(browser) {
     await page.addInitScript(() => {
       const state = { menu: false, service: true };
       window.writes = [];
+      window.updates = [];
+      const update = { phase: 'current', current: '0.1.2', automatic: true, percent: 0 };
       window.__TAURI__ = { core: { invoke: async (name, { action, proof }) => {
+        if (name === 'desktop_update') {
+          if (action !== 'status') window.updates.push([action, proof]);
+          if (action === 'auto-off') update.automatic = false;
+          if (action === 'check') Object.assign(update, { phase: 'available', version: '0.2.0', proof: 'offer' });
+          if (action === 'download') {
+            update.phase = 'downloading';
+            update.percent = 50;
+            await new Promise(resolve => { window.finishDownload = resolve; });
+            update.phase = 'ready';
+          }
+          if (action === 'later') update.deferred = true;
+          if (action === 'install') Object.assign(update, { phase: 'paused', proof: null });
+          return { ...update };
+        }
         if (name !== 'settings_action') throw new Error(name);
-        if (action === 'doctor') return { status: 'running', active: 0, instance: 'original', dependencies: { githubCli: false } };
+        if (action === 'doctor') return { status: 'running', serverVersion: '0.1.0', active: 0,
+          instance: 'original', dependencies: { githubCli: false } };
         if (action === 'service' || action === 'menu') return { enabled: state[action], managed: true };
         window.writes.push([action, proof]);
         if (action === 'stop') throw 'SERVER_INSTANCE_CHANGED';
@@ -77,6 +94,27 @@ async function checkPreferences(browser) {
     await page.locator('#menu:enabled').waitFor();
     assert.equal(await page.locator('#getCli').getAttribute('href'), 'https://cli.github.com/');
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await page.getByText('当前桌面应用 0.1.2').waitFor();
+    await page.getByText('暂无可用更新。').waitFor();
+    assert.match(await page.locator('#state').textContent(), /0\.1\.0/);
+    await page.getByRole('checkbox', { name: '自动下载更新' }).uncheck();
+    await page.getByRole('button', { name: '检查更新' }).click();
+    await page.getByRole('button', { name: '下载更新' }).click();
+    await page.getByText('正在下载 0.2.0 · 50%').waitFor();
+    assert.equal(await page.locator('#downloadProgress').evaluate(progress => progress.value), 50);
+    assert(await page.locator('#checkApp').isDisabled());
+    assert(await page.locator('#installApp').isHidden());
+    await page.evaluate(() => window.finishDownload());
+    await page.getByRole('button', { name: '稍后提醒' }).click();
+    await page.getByText(/已推迟提醒/).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.updates), [
+      ['auto-off', null], ['check', null], ['download', 'offer'], ['later', 'offer'],
+    ]);
+    await page.getByRole('button', { name: '重启并更新' }).click();
+    await page.getByText(/发布方已暂停更新/).waitFor();
+    assert(await page.locator('#installApp').isHidden());
+    assert.deepEqual(await page.evaluate(() => window.updates.at(-1)), ['install', 'offer']);
+    assert.deepEqual(await page.evaluate(() => window.writes), []);
     await page.locator('#menu').check();
     await page.locator('#service:enabled').waitFor();
     assert(await page.locator('#service').isChecked());

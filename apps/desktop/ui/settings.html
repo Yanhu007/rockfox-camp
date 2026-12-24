@@ -12,6 +12,22 @@
     <header><img src="camp.svg" width="36" height="36" alt="">Rockfox Camp</header>
     <h1>桌面设置</h1>
     <p id="message" role="status" aria-live="polite">正在检查本机设置…</p>
+    <section id="appUpdates" aria-labelledby="updateTitle">
+      <h2 id="updateTitle">版本更新</h2>
+      <p id="appVersion"></p>
+      <p id="installResult" hidden></p>
+      <p id="updateMessage" role="status" aria-live="polite">正在读取更新状态…</p>
+      <progress id="downloadProgress" aria-label="下载应用更新" max="100" hidden></progress>
+      <div class="actions">
+        <button id="checkApp" disabled>检查更新</button>
+        <button id="downloadApp" class="primary" hidden>下载更新</button>
+        <button id="installApp" class="primary" aria-describedby="updateMessage" hidden>重启并更新</button>
+        <button id="laterApp" hidden>稍后提醒</button>
+        <button id="recoverApp" hidden>重新下载当前版本</button>
+      </div>
+      <label><input id="autoDownload" type="checkbox" aria-describedby="downloadHint" disabled> 自动下载更新</label>
+      <p id="downloadHint">仅在你确认后重启桌面应用，不会自动切换本机服务。</p>
+    </section>
     <section>
       <h2>登录时</h2>
       <label><input type="checkbox" id="service" aria-describedby="serviceHint" disabled> 启动本机服务</label>
@@ -24,7 +40,7 @@
       <p id="state"></p>
       <div class="actions">
         <button id="migrate" hidden>预览迁移</button>
-        <button id="update" hidden>检查版本切换</button>
+        <button id="update" hidden>切换本机服务版本</button>
         <button id="rollback" hidden>预览回退</button>
         <button id="repair" hidden>修复服务副本</button>
         <button id="stop" hidden>停止服务</button>

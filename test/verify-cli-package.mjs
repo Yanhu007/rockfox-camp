@@ -173,7 +173,7 @@ try {
   const candidatePrefix = join(prefix, 'candidate');
   const next = cliInstallation(candidatePrefix, directory, home);
   const candidate = upgrade ? next.root : candidatePrefix;
-  const nextVersion = target?.version ?? '0.0.0-fixture';
+  const nextVersion = target?.version ?? initialVersion.replace(/\d+$/, patch => String(BigInt(patch) + 1n));
   if (upgrade) {
     await mkdir(candidatePrefix);
     next.install(upgrade);
@@ -208,6 +208,12 @@ try {
   failActivation = false;
   const change = await applyRuntimeChange(options, (await planRuntimeChange(options)).planId);
   assert.equal(change.version, nextVersion);
+  if (!upgrade) {
+    const older = await import(pathToFileURL(join(root, 'packages', 'bootstrap', 'transition.mjs')));
+    await assert.rejects(older.planRuntimeChange(options), { code: 'RUNTIME_DOWNGRADE' });
+    await assert.rejects(older.applyRuntimeChange(options, plan.planId), { code: 'RUNTIME_DOWNGRADE' });
+    assert.equal((await command('status')).instanceId, change.instanceId);
+  }
   const rollback = await command('service', 'rollback', '--plan');
   assert.equal(rollback.to.version, initialVersion);
   assert.equal(rollback.to.payloadSha256, payload.payloadSha256);

@@ -18,7 +18,7 @@ let nextCheck = 0;
 let checking;
 let previous;
 async function snapshot() {
-  const { status, instanceId, operations } = await serviceStatus({ signal });
+  const { status, instanceId, operations, version } = await serviceStatus({ signal });
   if (status !== 'running') return { status };
   if (!operations.includes('clients.shortcuts')) return { status: 'upgrade', instanceId };
   let summary;
@@ -40,7 +40,7 @@ async function snapshot() {
   }
   const progress = job && jobSummary(job);
   return {
-    status, instanceId, members, authorizationRequired,
+    status, instanceId, version, members, authorizationRequired,
     job: job && { id: job.id, label: progress.label, active: progress.active, phase: job.phase,
       failed: job.phase === 'failed' || job.outcome === 'launch_failed' },
   };

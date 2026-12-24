@@ -1,4 +1,4 @@
-import { owner, repository } from './identity.mjs';
+import { owner, repository, updatePublicKey } from './identity.mjs';
 import { checkReleaseIdentities, releaseIds } from './infisical.mjs';
 
 export async function preflight({ api, gh, git, revision, remote, restoring = false }) {
@@ -38,6 +38,7 @@ export async function preflight({ api, gh, git, revision, remote, restoring = fa
   if (!/^[a-fA-F0-9]{64}$/.test(cert)) issues.push('缺少或无效的 CAMP_WINDOWS_CERT_SHA256');
   const publicKey = variable('TAURI_SIGNING_PUBLIC_KEY');
   if (!publicKey) issues.push('缺少 TAURI_SIGNING_PUBLIC_KEY');
+  else if (publicKey !== updatePublicKey) issues.push('TAURI_SIGNING_PUBLIC_KEY 与桌面应用内置的更新公钥不一致');
   const settings = Object.fromEntries(releaseIds.map(name => [name, variable(name)]));
   settings.INFISICAL_REGION = variable('INFISICAL_REGION') || 'us';
   try {

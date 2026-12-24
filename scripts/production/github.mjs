@@ -1,7 +1,7 @@
 import { createReadStream } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { checkMainHead, checkVersions, compareVersion, marker, releaseRun,
-  repository, required, tag, version } from './identity.mjs';
+  repository, required, tag, updatePublicKey, version } from './identity.mjs';
 import { checkReleaseIdentities } from './infisical.mjs';
 import { checkPackage, describe, githubFiles } from './package.mjs';
 
@@ -42,7 +42,7 @@ async function guard() {
   await verifyMainHead(revision);
   await checkVersions(tag);
   checkReleaseIdentities();
-  required('TAURI_SIGNING_PUBLIC_KEY');
+  if (required('TAURI_SIGNING_PUBLIC_KEY') !== updatePublicKey) throw new Error('Desktop updater public key mismatch');
   if (!/^[\da-f]{64}$/i.test(required('CAMP_WINDOWS_CERT_SHA256'))) throw new Error('Invalid Windows certificate fingerprint');
   await checkTag(revision);
 }

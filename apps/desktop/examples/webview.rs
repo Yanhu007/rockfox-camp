@@ -91,7 +91,8 @@ fn check_portal_caption(window: &WebviewWindow) -> Result<()> {
     window.eval(
         r#"Promise.allSettled([
           window.__TAURI__.core.invoke('connect', { start: false }),
-          window.__TAURI__.core.invoke('settings_action', { action: 'doctor' })
+          window.__TAURI__.core.invoke('settings_action', { action: 'doctor' }),
+          window.__TAURI__.core.invoke('desktop_update', { action: 'check' })
         ]).then(results => {
           window.localCommandsBlocked = results.every(r =>
             r.status === 'rejected' && String(r.reason).includes('not allowed'));
@@ -221,8 +222,9 @@ fn check(window: &WebviewWindow) -> Result<()> {
     let offline = "document.querySelector('h1')?.textContent === '本机服务已停止' && !document.querySelector('#start').hidden";
     wait_for(window, offline)?;
     check_caption(window)?;
-    rockfox_camp::handle_menu(window.app_handle(), "camp.preferences");
+    rockfox_camp::handle_menu(window.app_handle(), &wait_menu(window, "camp.updates", "Camp")?);
     wait_for(window, "document.querySelector('#runtime')?.textContent.includes('Node.js') && document.querySelector('#service')?.disabled")?;
+    wait_for(window, "document.querySelector('#appVersion')?.textContent.startsWith('当前桌面应用 ') && document.querySelector('#checkApp').disabled && document.querySelector('#installApp').hidden")?;
     check_caption(window)?;
     window.eval("document.querySelector('#back').click()")?;
     wait_for(window, offline)?;

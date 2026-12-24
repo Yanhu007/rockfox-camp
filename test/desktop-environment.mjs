@@ -17,5 +17,6 @@ export function desktopEnvironment(home) {
     ...env, HOME: home, USERPROFILE: home, LOCALAPPDATA: home, APPDATA: home,
     PATH: process.platform === 'win32' ? `${process.env.SystemRoot};${join(process.env.SystemRoot, 'System32')}` : '/usr/bin:/bin',
     GH_CONFIG_DIR: join(home, 'gh'), COPILOT_PROXY_HOME: join(home, 'state'), WEBVIEW2_USER_DATA_FOLDER: join(home, 'webview'),
+    CAMP_TEST_NO_UPDATES: '1',
   };
 }

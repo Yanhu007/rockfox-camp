@@ -1,0 +1,35 @@
+{
+  "version": "0.1.2",
+  "tag": "v0.1.2",
+  "revision": "5ca10cffac6d952b3bb7857e3acae41098585cf0",
+  "protocol": 1,
+  "stateFormat": 1,
+  "payloadSha256": "aa0763d17da3abe2206db15abf8be70df214db31950e68db51a7662c4f058cd3",
+  "artifacts": [
+    {
+      "target": "windows-x64",
+      "name": "Rockfox-Camp-0.1.2-windows-x64.exe",
+      "size": 28615336,
+      "sha256": "5cce2ac8c7fbee9d9e8cfc24693c00ef3a3a790d12944062caa05f0d64ed55e8"
+    },
+    {
+      "target": "windows-arm64",
+      "name": "Rockfox-Camp-0.1.2-windows-arm64.exe",
+      "size": 24742968,
+      "sha256": "3b55e67af9d333915d6516a75987c9f15f69b3045bede76e0a9d9f2c598dcfe4"
+    },
+    {
+      "target": "macos-x64",
+      "name": "Rockfox-Camp-0.1.2-macos-x64.dmg",
+      "size": 44227145,
+      "sha256": "100e79bf31ccd438776a53d96ac16fcc5712e6a29256567c44d34bd40038edf3"
+    },
+    {
+      "target": "macos-arm64",
+      "name": "Rockfox-Camp-0.1.2-macos-arm64.dmg",
+      "size": 42556478,
+      "sha256": "51ab137388b1d8521b0e5fda11cdc7de97a2b2d0c64ec08e7e407175d2a1f841"
+    }
+  ],
+  "payloadArchiveSha256": "76ef18fd911c19ef92bb45962bb24b4ef8d635a076a68493de7db0fed67ce1b2"
+}

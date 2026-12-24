@@ -29,6 +29,7 @@ const labels = {
   CONTROL_CONNECTION_FAILED: '无法验证或连接本机服务。请运行 rockfox-camp doctor。',
   RUNTIME_DIRECTORY_UNSAFE: '服务运行目录或权限不符合要求，未启动。请检查当前用户的安装位置和权限。',
   RUNTIME_INCOMPATIBLE: '已安装服务与当前版本不兼容，请先核对升级或回退方案。',
+  RUNTIME_DOWNGRADE: '本机服务版本较新，请先更新当前安装包。需要回退时使用 rockfox-camp service rollback --plan。',
   RUNTIME_DAMAGED: '服务运行文件校验未通过。请保留用户数据并从可信安装包修复。',
   RUNTIME_REPAIR_REQUIRES_STOP: '修复前请先安全停止本机服务，并保留原端口。',
   RUNTIME_REPAIR_FAILED: '新副本未通过启动器检查，原有文件和数据已保留。',

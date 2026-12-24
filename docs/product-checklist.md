@@ -75,6 +75,7 @@
 - [x] **M3.4c** 工作台抽屉的 Tab 和 Shift+Tab 在对话框内循环，不进入遮罩。[桌面设置](../apps/desktop/ui/settings.js)关联开关及操作影响说明，确认时先聚焦取消，Esc 取消不写入，操作后恢复焦点。Windows 上用 Chromium 和 WebKit 演练，使用替代系统接口，不代替读屏软件验收。
 - [x] **M3.4d** [原生窗口](../apps/desktop/src/lib.rs)已在前台时不重复显示和抢焦。Windows x64 实测隐藏、最小化、125% 缩放和恢复原页，派发与页面反馈分别计时。[较早的 macOS Intel 样本](https://github.com/Yanhu007/rockfox-camp/actions/runs/50865790688/job/156999600398)菜单 P95 为 137.8 ms，高于建议的 100 ms；[ARM64 样本](https://github.com/Yanhu007/rockfox-camp/actions/runs/50865790688/job/156999600470)为 59.8 ms。两者都不是本次优化后的结论。
 - [x] **M3.4e** [Windows 沉浸式标题栏](deployment.md#桌面设置)将品牌、页名、操作与窗控合并为 48 px 顶栏。Windows x64 [WebView2 驱动](../apps/desktop/examples/webview.rs)验证恢复页、设置、工作台、390 px 窄窗、最大化状态同步、最小化、关闭隐藏、重连与本地命令隔离。另用 Chromium 模拟桌面壳，检查七页在 312–1160 px 的 11 档宽度。未将拖动区域样式检查视为跨显示器拖动或 Windows 11 悬停贴靠验收。
+- [x] **M3.4f** 接入更新菜单后，本地 Windows x64 [原生驱动](../test/verify-desktop.mjs)完成 20 次热态取样：菜单到页面交互 P95 为 71.3 ms，窗口还原 P95 为 216.0 ms。调试驱动使用临时用户和模拟服务，不替代其他架构及真实系统通知验收。
 - [ ] **M3.4** Windows 与 macOS 分别实测窗口、输入法、键盘、缩放、无障碍、通知和恢复；记录热态菜单反馈与窗口恢复 P95。
 - [x] **M3.5** [两种顺序与跨端演练](ci-and-release.md#混装与跨入口任务)在 Windows x64 用隔离 npm 全局安装和 Release 程序目录部署通过。CLI 发起 Codex CLI 接入，App 观察同一任务，独立浏览器确认结果，退出 App 后 CLI 仍可查询相同实例和任务。模拟客户端仅下载和新建会话各一次；系统安装包见 M4.2、M4.3。
 
@@ -128,7 +129,11 @@
 - [x] **M4.5b.2a** [Windows ARM64 对照](https://github.com/Yanhu007/rockfox-camp/actions/runs/50876809137/job/157037964966)确认独立 STA 命令和私有 ACL 通过，但原 `7b154cd` 归档无法自行建立服务。固定首个通过该前置检查的 `bfd8e2c` 为共同基线。[另一次冷启动](https://github.com/Yanhu007/rockfox-camp/actions/runs/50878386359/job/157043494512)超出旧的共用时限，改为单独核算默认冷启动和执行时间，显式命令时限仍覆盖两段。
 - [x] **M4.5b.2** [Windows ARM64 实装记录](https://github.com/Yanhu007/rockfox-camp/actions/runs/50881970612/job/157055887725)：在 Windows 11 ARM64 从 `bfd8e2c` 切换至 `30bdef5`。原生 Worker、私有 ACL、双顺序 NSIS 安装、App 升级共享 Server、旧 CLI 回退及移除两个来源后查询均成功。该作业未签名，不代表早期 `7b154cd` 可在 ARM64 启动或当前整个矩阵已通过。
 - [x] **M4.5c** [同一修订的四目标实装演练](#四目标实装演练)九项均通过。Windows 和 macOS 的 x64/ARM64 使用同一个 CLI 候选，完成安装、混装、共享服务升级与回退、卸载及保留查询。未执行签名 App 的覆盖安装。
-- [ ] **M4.5d** [四目标自动更新演练](release-and-updates.md#首发放行条件)：在隔离环境用旧签名 App 更新到待发布的正式版并重开核对，覆盖非正式版本拒绝、撤回和安装失败；验证 CLI 独立更新、共享服务不中断、另行确认切换和兼容回退。
+- [x] **M4.5d.1** [应用更新入口](../apps/desktop/ui/settings.html)和[托盘 / 菜单栏](../apps/desktop/src/menu.rs)共用后台任务。启动与定时检查、手动检查、下载偏好、进度、稍后提醒、确认安装和恢复提示已接入。Windows WebView2 验证菜单打开设置及 Portal 无权发起更新；[设置页](../test/verify-desktop.mjs)用模拟更新状态在 Chromium 和 WebKit 验证手动下载、推迟和确认时暂停。
+- [x] **M4.5d.2** [原生验签](../apps/desktop/src/updates/manifest.rs)与发布端公钥一致性门禁。使用 [v0.1.2 快照](../test/fixtures/updates)及四份实际更新包[离线验签](ci-and-release.md#桌面应用更新验收)，核对四目标、版本和文件摘要，解包两份 Mac 更新归档。此项不代表在 macOS 上实际执行过系统信任检查。
+- [x] **M4.5d.3** [安装交接与重开核对](../apps/desktop/src/updates/mod.rs)绑定原批次，安装前重查指针和缓存。[隔离测试](../apps/desktop/src/updates/tests.rs)覆盖过期及冲突代次、暂停、版本不符、失效确认和重开时实际文件变化。未自动执行真实安装器。
+- [x] **M4.5d.4** [服务切换保护](../packages/bootstrap/transition.mjs)在预览和持锁执行时检查版本。[独立安装测试](../test/verify-cli-package.mjs)验证旧入口拒绝降级且运行实例不变，显式回退仍可用。
+- [ ] **M4.5d** [四目标自动更新演练](release-and-updates.md#首发放行条件)：在隔离环境用旧签名 App 更新到待发布的正式版并重开核对，覆盖非正式版本拒绝、撤回和安装失败；验证 CLI 独立更新、共享服务不中断、另行确认切换和兼容回退。`v0.1.2` 没有更新入口，不能作为自动发起升级的安装基线。
 - [ ] **M4.5** 全新安装、双端混装、升级、兼容回退、卸载和用户数据保留演练。由维护者明确发起正式发布，本清单不授权直接发布。
 
 ### 四目标实装演练

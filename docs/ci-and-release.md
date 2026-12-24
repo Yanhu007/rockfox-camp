@@ -98,6 +98,12 @@ Cargo 增量复制资源不会清除旧文件。如果开发构建报 `Unexpecte
 
 `verify:desktop` 还通过模拟安装器在下载 50% 时暂停，核对原生菜单和窗口里的同一任务、完成通知、单次新建会话、服务停止和手动重连。通知由测试接收器记录，不向开发设备发送系统通知。实际可见性、系统权限和签名后的应用名称须在安装后另验。
 
+### 桌面应用更新验收
+
+调试版和[隔离安装驱动](../test/desktop-environment.mjs)不连接正式更新源。`npm run stage:desktop` 后执行 `cargo test --locked --manifest-path apps/desktop/Cargo.toml --lib updates::`。测试从[公开签名样本](../test/fixtures/updates)核验指针、清单和四架构选择，使用临时目录演练缓存、代次冲突、提醒和重开核对，不接触签名私钥。
+
+需要校验真实文件时，把样本 `updater.json` 对应的两份 EXE 和两份 `.app.tar.gz` 放入隔离目录，仅为该测试进程设置 `CAMP_TEST_UPDATE_ASSETS` 为其绝对路径。加 `-- --nocapture` 查看四份文件的 Tauri 验签和 Mac 归档解包结果。此步骤不运行安装器，不是签名覆盖安装。混装驱动另验证设置页从手动下载、推迟提醒到确认时被暂停的流程，不能以模拟结果代替系统信任和真机更新验收。
+
 ### 原生窗口响应取样
 
 在空闲的交互式测试桌面运行 `npm run verify:desktop -- --timings`（Windows PowerShell 用 `npm.cmd run verify:desktop '--' '--timings'`）。程序会反复切换页面、隐藏并还原测试窗口。四个桌面作业在构建安装器前执行此项。使用真实 WebView 和调试驱动，先预热两轮，再取 20 轮，分别报告第 19 个从快到慢的耗时和参考目标；共享运行器的时延用于观察，不作为正式设备达标的依据。

@@ -9,6 +9,7 @@ import { ProxyError, readGatewayKey, writePrivate } from '../../state.mjs';
 import { callCamp } from '../control-client/index.mjs';
 import { withStartupLock } from '../server/control.mjs';
 import { activeRuntime, packaged, previousRuntime, runtimeRoot, stageRuntime, switchRuntime } from './managed.mjs';
+import { compareVersion, isProductionVersion } from './payload.mjs';
 import { portInUse, serviceStatus, startPreparedRuntime, stopService } from './service.mjs';
 
 export async function backupServiceState(directory, port) {
@@ -41,6 +42,13 @@ function identity({ version, revision, payloadSha256 }) {
   return { version, revision, payloadSha256 };
 }
 
+function preventDowngrade(active) {
+  if (!isProductionVersion(active.version) || !isProductionVersion(manifest.version)) {
+    throw new ProxyError('RUNTIME_INCOMPATIBLE', 409);
+  }
+  if (compareVersion(manifest.version, active.version) < 0) throw new ProxyError('RUNTIME_DOWNGRADE', 409);
+}
+
 async function inspectRepair(options) {
   if (!packaged) throw new ProxyError('STANDALONE_RUNTIME_REQUIRED', 409);
   const { directory } = options;
@@ -53,6 +61,7 @@ async function inspectRepair(options) {
   }
   const active = await activeRuntime(root, directory, { metadataOnly: true });
   if (!active) throw new ProxyError('RUNTIME_NOT_CONFIGURED', 409);
+  preventDowngrade(active);
   if (options.port && options.port !== active.port) throw new ProxyError('SERVER_PORT_MISMATCH', 409);
   if (await portInUse(active.port)) throw new ProxyError('SERVER_PORT_IN_USE', 503);
   const plan = { action: 'repair', port: active.port, from: identity(active), to: identity({ ...manifest, ...manifest.camp }) };
@@ -100,6 +109,7 @@ async function inspectChange(options, rollback) {
     || running.payloadSha256 !== active.payloadSha256 || running.revision !== active.revision) {
     throw new ProxyError('RUNTIME_IDENTITY_INVALID', 409);
   }
+  if (!rollback) preventDowngrade(active);
   const previous = rollback ? await previousRuntime(root, active) : null;
   const target = previous ?? { version: manifest.version, ...manifest.camp };
   const plan = { action: rollback ? 'rollback' : 'update', port: active.port, instanceId: running.instanceId,

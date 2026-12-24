@@ -60,7 +60,8 @@ pub async fn settings_action(
             Action::Doctor => {
                 let info = command(&["doctor"])?;
                 Ok(json!({ "dependencies": info["dependencies"], "node": info["node"], "platform": info["platform"],
-                    "version": info["cli"], "status": info["server"]["status"], "instance": info["server"]["instanceId"],
+                    "version": info["cli"], "serverVersion": info["server"]["version"],
+                    "status": info["server"]["status"], "instance": info["server"]["instanceId"],
                     "active": info["server"]["active"] }))
             }
             Action::Service => command(&["service", "startup"]),

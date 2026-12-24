@@ -1,0 +1,31 @@
+{
+  "version": "0.1.2",
+  "notes": "Rockfox Camp v0.1.2",
+  "pub_date": "2026-12-24T11:21:10.604Z",
+  "platforms": {
+    "windows-x86_64": {
+      "url": "https://cdn.rockfoxai.com/apps/camp/production/0.1.2/Rockfox-Camp-0.1.2-windows-x64.exe",
+      "size": 28615336,
+      "sha256": "5cce2ac8c7fbee9d9e8cfc24693c00ef3a3a790d12944062caa05f0d64ed55e8",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRb1Yrc2gwdncyeXladjBIZGlpWjRvU2JtNTRFdlhjV1F6eFEvSDNwWWVMb2syZ0dRMEZYWUgxOFRHM1NHc212c3QvTXlTRWcwd1NHbUswNjNPSEd0NjF2eVVLcXhQdVFBPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4MTExMjcxCWZpbGU6Um9ja2ZveC1DYW1wLTAuMS4yLXdpbmRvd3MteDY0LmV4ZQl2ZXJzaW9uOjAuMS4yCk1pcmZVT3dxeEcrdFVNemtaZlZRZ1d3QUlyQTRxMGdIbm9FekljWlQvMS9vc1ZWWk1lYS9DRjhaMmxpVFpTaTRmaDZrZmtJQWsycUtTYVNnWVVOTUFnPT0K"
+    },
+    "windows-aarch64": {
+      "url": "https://cdn.rockfoxai.com/apps/camp/production/0.1.2/Rockfox-Camp-0.1.2-windows-arm64.exe",
+      "size": 24742968,
+      "sha256": "3b55e67af9d333915d6516a75987c9f15f69b3045bede76e0a9d9f2c598dcfe4",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRb1Yrc2gwdncyeTZzM0I1ZmtoaXpINWFWUUZnVnEwWmEvWnpRZmxhTWZHZkNxZkM3ZXdhZDdlRGdleGs3aEVKRXJCaUtHbEt3V0F5ci9BMjJ0MTN1NW9TdUt3V0VWQWc4PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4MTExMjcyCWZpbGU6Um9ja2ZveC1DYW1wLTAuMS4yLXdpbmRvd3MtYXJtNjQuZXhlCXZlcnNpb246MC4xLjIKemg5Mk5WQXg1UXJwZFhZaVZnaExGL3ArTG8xYWlldVk5RHhsMTVDZ1B6TXNzTFg0OS9Pa3pXQ2VMSzc2cW8xaDlUMmNXVktaaW5vRDFGTHhmVzF4REE9PQo="
+    },
+    "darwin-x86_64": {
+      "url": "https://cdn.rockfoxai.com/apps/camp/production/0.1.2/Rockfox-Camp-0.1.2-macos-x64.app.tar.gz",
+      "size": 44231926,
+      "sha256": "5bdbb3058e9b523477907a0e4111b39ca8ee41249cfef5d96c105833d98ba89a",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRb1Yrc2gwdncyeTlpMWt4YnBCYzZiTld4cnZFcndQTVFPUHBMcWk1ekp5K2Y1S01qRkY4NWVtM0VmREVMTHVhbkZpV3lrUllOY0Z3RmZ5aktwNXVSc3MzMnVKaklPOUE0PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4MTExMjcyCWZpbGU6Um9ja2ZveC1DYW1wLTAuMS4yLW1hY29zLXg2NC5hcHAudGFyLmd6CXZlcnNpb246MC4xLjIKWkxrNldHNGp2WUVweGR0cVd6aElsclNzNVJ3cEtDOXkrVjB2Vm5VOU1OWjVwV3RpdTlxc0ZlYzRpZDlNL09qWS9ISkdjUjdqUXRERm8rOCtaT2svQnc9PQo="
+    },
+    "darwin-aarch64": {
+      "url": "https://cdn.rockfoxai.com/apps/camp/production/0.1.2/Rockfox-Camp-0.1.2-macos-arm64.app.tar.gz",
+      "size": 42529660,
+      "sha256": "e20e1a49c1a54a125ac53bd12d937e9cd988a7df1b950e1c7483446635e367f8",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRb1Yrc2gwdncyeSswWjJDK3hRU2NuVnl0Zkt6V3VLZE9ibmJlUHJVTVdSSlhocEhlSlIwbmw2OXZSbHM2WFNxaTFaWVJHSnhVYW9yR0Q4ekp4QUhka1dNMjcxbXFXWXcwPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4MTExMjcyCWZpbGU6Um9ja2ZveC1DYW1wLTAuMS4yLW1hY29zLWFybTY0LmFwcC50YXIuZ3oJdmVyc2lvbjowLjEuMgpLcHB2cmlYZEtHYWJ3c0lTYU1zRkVyMk5nZGRBN2syV2xSU05UemNKbmlZWGVMb3FueG9kcFBGSmh3SWpYVUR0Q0hBcjhibzMxRWtvamIrZTJLRlRDQT09Cg=="
+    }
+  }
+}

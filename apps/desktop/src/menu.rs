@@ -1,10 +1,11 @@
-use crate::{activate, node, Portal, RECOVERY};
+use crate::{activate, node, updates, Portal, RECOVERY};
 use serde::Deserialize;
 use std::{
     io::{BufRead, BufReader},
     process::{ChildStdin, Stdio},
-    sync::Mutex,
+    sync::{Condvar, Mutex},
     thread,
+    time::Duration,
 };
 use tauri::{
     menu::{Menu, MenuBuilder, SubmenuBuilder},
@@ -33,6 +34,7 @@ struct Job {
 struct Snapshot {
     status: String,
     instance_id: Option<String>,
+    version: Option<String>,
     #[serde(default)]
     members: Vec<Shortcut>,
     #[serde(default)]
@@ -73,6 +75,10 @@ fn build_menu(app: &AppHandle, state: &Snapshot) -> tauri::Result<Menu<Wry>> {
         "menu_error" => "无法读取快捷操作 · 查看工作台",
         _ => "正在检测本机服务…",
     };
+    let status = match state.version.as_deref() {
+        Some(version) if state.status == "running" => format!("{status} · {version}"),
+        _ => status.to_owned(),
+    };
     let mut menu = MenuBuilder::new(app)
         .text("camp.status", status)
         .separator()
@@ -111,14 +117,27 @@ fn build_menu(app: &AppHandle, state: &Snapshot) -> tauri::Result<Menu<Wry>> {
             .text("camp.browser", "在浏览器中打开")
             .text("camp.settings", "系统信息");
     }
-    menu.text("camp.preferences", "桌面设置…")
+    menu.text("camp.updates", updates::label(app))
+        .text("camp.preferences", "桌面设置…")
         .separator()
         .text("camp.quit", "退出桌面应用")
         .build()
 }
 
 pub fn initial(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
+    app.manage(Monitor::default());
     build_menu(app, &Snapshot::default())
+}
+
+pub fn refresh_update_label(app: &AppHandle) {
+    let menu = app.state::<Mutex<Menu<Wry>>>().lock().unwrap().clone();
+    if let Some(item) = menu.get("camp.updates") {
+        if let Some(item) = item.as_menuitem() {
+            if item.set_text(updates::label(app)).is_err() {
+                eprintln!("CAMP_UPDATE_LABEL_FAILED");
+            }
+        }
+    }
 }
 
 fn page(app: &AppHandle, fragment: &str) -> tauri::Result<()> {
@@ -181,7 +200,10 @@ pub fn handle_menu(app: &AppHandle, id: &str) {
         "camp.usage" => page(app, "usage"),
         "camp.diagnostics" => page(app, "diagnostics"),
         "camp.settings" => page(app, "settings"),
-        "camp.preferences" => {
+        "camp.preferences" | "camp.updates" => {
+            if id == "camp.updates" {
+                updates::check_from_menu(app);
+            }
             activate(app);
             let Some(window) = app.get_webview_window("main") else {
                 return;
@@ -264,6 +286,7 @@ fn update(app: &AppHandle, old: &Snapshot, state: &Snapshot) -> tauri::Result<()
     let menu = current.lock().unwrap().clone();
     // Keep an open menu stable during a download. Update only the progress label.
     if old.status == state.status
+        && old.version == state.version
         && old.members == state.members
         && old.authorization_required == state.authorization_required
     {
@@ -283,12 +306,45 @@ fn update(app: &AppHandle, old: &Snapshot, state: &Snapshot) -> tauri::Result<()
     Ok(())
 }
 
-type MonitorInput = Mutex<Option<ChildStdin>>;
+#[derive(Default)]
+struct Monitor {
+    worker: Mutex<Worker>,
+    stopped: Condvar,
+}
+
+#[derive(Default)]
+struct Worker {
+    input: Option<ChildStdin>,
+    running: bool,
+    stopping: bool,
+    resume: bool,
+}
 
 pub fn disconnect(app: &AppHandle) {
-    if let Some(input) = app.try_state::<MonitorInput>() {
-        input.lock().unwrap().take();
+    if let Some(monitor) = app.try_state::<Monitor>() {
+        let mut worker = monitor.worker.lock().unwrap();
+        worker.stopping = true;
+        worker.input.take();
     }
+}
+
+pub fn stop_for_update(app: &AppHandle) -> Result<(), updates::Problem> {
+    let monitor = app.state::<Monitor>();
+    disconnect(app);
+    let (mut worker, _) = monitor
+        .stopped
+        .wait_timeout_while(
+            monitor.worker.lock().unwrap(),
+            Duration::from_secs(10),
+            |w| w.running,
+        )
+        .unwrap();
+    if worker.running {
+        // A late exit must restore the menu when the installation has been abandoned.
+        worker.resume = true;
+        return Err(updates::Problem::Busy);
+    }
+    Ok(())
 }
 
 fn monitor(app: &AppHandle) -> Result<(), &'static str> {
@@ -303,24 +359,42 @@ fn monitor(app: &AppHandle) -> Result<(), &'static str> {
         .stdout(Stdio::piped())
         .spawn()
         .map_err(|_| "CAMP_MENU_MONITOR_START_FAILED")?;
-    app.manage(Mutex::new(child.stdin.take()));
-    let lines = BufReader::new(child.stdout.take().ok_or("CAMP_MENU_NO_STREAM")?).lines();
+    {
+        let monitor = app.state::<Monitor>();
+        let mut worker = monitor.worker.lock().unwrap();
+        let input = child.stdin.take();
+        if !worker.stopping {
+            worker.input = input;
+        }
+    }
+    let mut lines = BufReader::new(child.stdout.take().ok_or("CAMP_MENU_NO_STREAM")?).lines();
     let mut previous = Snapshot::default();
-    for line in lines {
+    let result = lines.try_for_each(|line| {
         let state: Snapshot = serde_json::from_str(&line.map_err(|_| "CAMP_MENU_STREAM_FAILED")?)
             .map_err(|_| "CAMP_MENU_INVALID_REPLY")?;
         update(app, &previous, &state).map_err(|_| "CAMP_MENU_UPDATE_FAILED")?;
         previous = state;
-    }
+        Ok(())
+    });
+    disconnect(app);
     if !child.wait().map_err(|_| "CAMP_MENU_WAIT_FAILED")?.success() {
         return Err("CAMP_MENU_MONITOR_FAILED");
     }
-    Ok(())
+    result
 }
 
 pub fn watch(app: &AppHandle) {
+    {
+        let monitor = app.state::<Monitor>();
+        let mut worker = monitor.worker.lock().unwrap();
+        if worker.running {
+            return;
+        }
+        worker.running = true;
+        worker.stopping = false;
+    }
     let app = app.clone();
-    thread::spawn(move || {
+    thread::spawn(move || loop {
         if let Err(code) = monitor(&app) {
             disconnect(&app);
             eprintln!("{code}");
@@ -332,5 +406,14 @@ pub fn watch(app: &AppHandle) {
                 eprintln!("CAMP_MENU_UPDATE_FAILED");
             }
         }
+        let monitor = app.state::<Monitor>();
+        let mut worker = monitor.worker.lock().unwrap();
+        if std::mem::take(&mut worker.resume) {
+            worker.stopping = false;
+            continue;
+        }
+        worker.running = false;
+        monitor.stopped.notify_all();
+        break;
     });
 }

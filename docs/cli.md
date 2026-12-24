@@ -21,6 +21,8 @@ rockfox-camp portal --page clients
 
 从新安装的 CLI 运行 `rockfox-camp service update --plan`；核对原版本、目标版本、提交和端口，再运行 `rockfox-camp service update --apply PLAN_ID`。交互终端可以省略两步参数，在提示中确认。回退用 `service rollback` 的同一套参数，只能选择上一兼容版本。该计划绑定本次实例及前后版本，不能替换路径、端口或账户。
 
+`service update` 只切换已安装的服务副本，不下载新版 CLI 或 App。若安装包比当前托管服务旧，`update` 和 `repair` 的预览与执行都会返回 `RUNTIME_DOWNGRADE`。请先更新操作入口，或使用明确的 `service rollback` 回退。
+
 服务需正在运行且没有未结束的工作。切换时会短暂停止服务，备份私有状态，核验健康、工作台和目录同步范围；可能访问已授权账户的模型目录，不做推理。`validating` 表示正在校验，不是已经恢复使用。失败时区分 `RUNTIME_ROLLED_BACK`（已启动原版本）和 `RUNTIME_RECOVERY_REQUIRED`（未能确认恢复，请检查状态）。旧登录启动项的迁移不由 `update` 隐式执行。
 
 ### 登录启动

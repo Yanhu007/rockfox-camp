@@ -7,6 +7,7 @@ const labels = {
   RUNTIME_DAMAGED: '服务副本校验失败，请在下方修复。',
   RUNTIME_UNAVAILABLE: '无法加载应用内置组件，请重新安装桌面应用。无需另外安装 Node.js。',
   RUNTIME_INCOMPATIBLE: '运行目录版本不兼容，请先核实原安装版本。',
+  RUNTIME_DOWNGRADE: '本机服务版本较新，请先更新桌面应用。如需回退服务，请选择「预览回退」。',
   RUNTIME_NO_ROLLBACK: '没有可回退的兼容版本。',
   RUNTIME_PLAN_CHANGED: '计划已失效，请重新预览。',
   RUNTIME_REPAIR_REQUIRES_STOP: '请先停止本机服务，再修复副本。',
@@ -25,13 +26,16 @@ const describe = code => labels[code] ?? '操作未完成，请重新检测并�
 const actions = ['stop', 'repair', 'migrate', 'update', 'rollback'];
 let pending;
 let info;
+let settingsBusy = false;
 
 function lock(busy) {
+  settingsBusy = busy;
   const blocked = busy || Boolean(pending);
   for (const id of [...actions, 'refresh']) element(id).disabled = blocked;
   for (const id of ['menu', 'service']) element(id).disabled = blocked || element(id).dataset.available !== 'yes';
   for (const id of ['apply', 'cancel']) element(id).disabled = busy;
   element('back').hidden = busy;
+  lockUpdates();
 }
 
 function restoreFocus(id) {
@@ -60,7 +64,7 @@ async function refresh(message = '', origin) {
   const managed = startup?.managed;
   const running = info?.status === 'running';
   const stopped = info?.status === 'stopped';
-  element('message').textContent = message || '两项设置分别生效。关闭窗口只会隐藏工作台。';
+  element('message').textContent = message || '关闭窗口只会隐藏工作台，退出桌面应用不会停止本机服务。';
   let hint = '在后台提供模型接入，并同步受管配置。更改开关不会中断当前服务。';
   if (legacy) hint = '检测到旧版启动项。先预览迁移，不会自动覆盖。';
   else if (startup?.kind === 'unverified') hint = labels.STARTUP_UNVERIFIED;
@@ -68,13 +72,13 @@ async function refresh(message = '', origin) {
   option('service', managed && !legacy ? startup.enabled : null, hint);
   option('menu', menu.value?.enabled, menu.status === 'fulfilled'
     ? '仅显示托盘或菜单栏图标，不弹出窗口，也不启动服务。' : describe(menu.reason));
-  element('state').textContent = !info ? describe(doctor.reason) : running ? `运行中 · ${info.active} 个活跃请求`
+  element('state').textContent = !info ? describe(doctor.reason) : running ? `运行中 · ${info.serverVersion ? `版本 ${info.serverVersion} · ` : ''}${info.active} 个活跃请求`
     : stopped ? '已停止。返回工作台后可以启动。' : '正在切换版本，请稍后重新检测。';
   element('migrate').hidden = !legacy || !stopped;
   element('repair').hidden = !stopped || !(managed || ['RUNTIME_DAMAGED', 'M365_BROKER_NOT_INSTALLED'].includes(service.reason));
   element('update').hidden = element('rollback').hidden = !running || !managed;
   element('stop').hidden = !running;
-  element('runtime').textContent = info ? `Camp ${info.version} · 内置 Node.js ${info.node}` : describe(doctor.reason);
+  element('runtime').textContent = info ? `内置 Node.js ${info.node}` : describe(doctor.reason);
   element('github').textContent = !info ? '' : info.dependencies.githubCli
     ? '已找到 GitHub CLI。' : '使用 GitHub 账户需要 GitHub CLI。安装后点「重新检测」。';
   element('getCli').hidden = !info || info.dependencies.githubCli;
@@ -135,4 +139,112 @@ document.addEventListener('keydown', event => {
   event.preventDefault();
   element('cancel').click();
 });
+
+const updateProblems = {
+  offline: '暂时无法连接更新服务。请检查网络，稍后重试。',
+  invalid: '更新信息校验失败，已阻止安装。请稍后重新检查。',
+  replay: '收到过期或冲突的更新信息，已阻止安装。',
+  incompatible: '此版本与当前系统或服务不兼容，未安装。',
+  changed: '更新已变更或撤回，请重新检查后再确认。',
+  corrupt: '更新文件不完整或验签失败，请重新检查并下载。',
+  storage: '无法读写更新文件，请检查磁盘空间和当前用户权限。',
+  platform: '无法确认发布者或安装位置。请使用官方安装包修复。',
+  busy: '正在执行其他操作，请稍后重试。',
+  install: '更新未完成，请重新检查或使用官方安装包修复。',
+  unavailable: '无法读取更新状态，请重新打开桌面设置。',
+};
+const updateActions = { checkApp: 'check', downloadApp: 'download', installApp: 'install', laterApp: 'later', recoverApp: 'recover' };
+let updateView;
+let sending = false;
+let updateTimer;
+let readId = 0;
+
+function working() {
+  return ['checking', 'downloading', 'verifying', 'installing'].includes(updateView?.phase);
+}
+
+function lockUpdates() {
+  const blocked = settingsBusy || Boolean(pending) || sending || working() || updateView?.phase === 'disabled';
+  for (const id of Object.keys(updateActions)) element(id).disabled = blocked;
+  element('autoDownload').disabled = blocked || !updateView;
+}
+
+function showUpdate(view) {
+  const { current, phase, version, percent, problem, automatic, deferred, lastInstall } = view;
+  updateView = view;
+  const messages = {
+    idle: '可以检查是否有新版本。',
+    disabled: '开发和验收版本不连接正式更新服务。',
+    checking: '正在检查应用更新…',
+    current: '暂无可用更新。',
+    paused: '发布方已暂停更新，当前应用可继续使用。',
+    available: `发现新版本 ${version}。`,
+    downloading: `正在下载 ${version} · ${percent}%`,
+    verifying: `正在核对 ${version} 的签名和发布者…`,
+    ready: `新版 ${version} 已准备好。重启桌面应用即可更新。`,
+    installing: `正在安装 ${version}，请等待应用重新打开。`,
+    failed: updateProblems[problem],
+  };
+  const ready = phase === 'ready';
+  const canDefer = ready || phase === 'available';
+  const active = document.activeElement;
+  element('appVersion').textContent = `当前桌面应用 ${current}`;
+  element('installResult').hidden = lastInstall == null;
+  element('installResult').classList.toggle('warning', lastInstall === false);
+  element('installResult').textContent = lastInstall ? '已确认本次升级成功。' : '未能确认上次升级，请核对当前版本或重新安装。';
+  element('updateMessage').classList.toggle('warning', phase === 'failed');
+  element('updateMessage').textContent = (messages[phase] || updateProblems.unavailable)
+    + (canDefer && deferred ? ' 已推迟提醒。' : '');
+  element('downloadProgress').hidden = phase !== 'downloading';
+  if (phase === 'downloading') element('downloadProgress').value = percent;
+  element('autoDownload').checked = automatic;
+  element('downloadApp').hidden = phase !== 'available';
+  element('installApp').hidden = !ready;
+  element('laterApp').hidden = !canDefer || deferred;
+  element('recoverApp').hidden = !(lastInstall === false || ['platform', 'install', 'corrupt', 'storage'].includes(problem));
+  lockUpdates();
+  if (active?.hidden && element('appUpdates').contains(active)) element('checkApp').focus();
+}
+
+async function updateApp(action = 'status') {
+  const read = action === 'status';
+  if (!read && sending) return;
+  if (!read) {
+    sending = true;
+    lockUpdates();
+  }
+  const id = ++readId;
+  const proof = ['install', 'download', 'later'].includes(action) ? updateView?.proof : null;
+  clearTimeout(updateTimer);
+  if (!read) updateTimer = setTimeout(() => updateApp(), 350);
+  try {
+    const view = await window.__TAURI__.core.invoke('desktop_update', { action, proof });
+    if (!read || id === readId) {
+      if (!read) readId++;
+      showUpdate(view);
+    }
+  } catch (code) {
+    if (typeof code !== 'string') throw code;
+    if (!read || id === readId) {
+      element('updateMessage').textContent = updateProblems[code] || updateProblems.unavailable;
+      element('updateMessage').classList.add('warning');
+      if (updateView) element('autoDownload').checked = updateView.automatic;
+    }
+  } finally {
+    if (!read) sending = false;
+    lockUpdates();
+    clearTimeout(updateTimer);
+    if (!document.hidden && updateView?.phase !== 'disabled') {
+      updateTimer = setTimeout(() => updateApp(), sending || working() ? 500 : 15000);
+    }
+  }
+}
+
+for (const [id, action] of Object.entries(updateActions)) element(id).onclick = () => updateApp(action);
+element('autoDownload').onchange = event => updateApp(event.target.checked ? 'auto-on' : 'auto-off');
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) clearTimeout(updateTimer);
+  else void updateApp();
+});
+void updateApp();
 void refresh();

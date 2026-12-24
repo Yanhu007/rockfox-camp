@@ -3,6 +3,12 @@
   "version": "../../package.json",
   "identifier": "com.rockfox.camp",
   "build": { "frontendDist": "gen/ui" },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IENCMzZGQ0QyMjFFQjU3MjgKUldRb1Yrc2gwdncyeTd2bGN6YW9JTitpM04zVXcyKzBpS0RRTXhLTm1McG1BaWxyUHMvNHhVdE4K",
+      "requireSignedVersion": true
+    }
+  },
   "app": {
     "windows": [],
     "withGlobalTauri": true,

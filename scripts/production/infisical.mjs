@@ -1,6 +1,6 @@
 import { devNull } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
-import { owner } from './identity.mjs';
+import { owner, updatePublicKey } from './identity.mjs';
 
 const cdn = {
   project: 'INFISICAL_CDN_PROJECT_ID', identity: 'INFISICAL_CDN_IDENTITY_ID', secretPath: '/',
@@ -102,7 +102,9 @@ async function readSecrets(core, env, request, source) {
 
 export async function loadTauriCredentials(core, env = process.env, request = fetch) {
   const [publicKey, privateKey, password] = await readSecrets(core, env, request, tauri);
-  if (publicKey !== env.TAURI_SIGNING_PUBLIC_KEY) throw new Error('Camp updater public key mismatch');
+  if (publicKey !== env.TAURI_SIGNING_PUBLIC_KEY || publicKey !== updatePublicKey) {
+    throw new Error('Camp updater public key mismatch');
+  }
   return { TAURI_SIGNING_PRIVATE_KEY: privateKey, TAURI_SIGNING_PRIVATE_KEY_PASSWORD: password };
 }
 
