@@ -97,7 +97,7 @@
 - [x] **M4.2a** [原生构建链](../.github/workflows/release.yml)集中打包 CLI，四个原生目标装配同一公共归档；[安装验收](../test/verify-desktop-package.mjs)只在一次性托管运行器执行。Windows x64 与 ARM64 均已验证未签名 NSIS 安装、工作台和卸载。macOS 验收从临时目录的真实路径启动，不关闭 Tauri 的符号链接保护。
 - [x] **M4.2** [同一提交 `adc059d` 的只读 CI](https://github.com/Yanhu007/rockfox-camp/actions/runs/50835480215) 九项全部通过：CLI 共用一次构建，Windows x64/ARM64 NSIS 与 macOS x64/ARM64 DMG 均在托管机实装未签名候选。逐个目标验证了两种安装顺序、同一任务及退出后查询；模拟供应商、客户端安装与会话，无发布凭据。此记录不替代后续版本 CI、真实授权或 M4.3 签名验收。
 - [x] **M4.3a** [原生组件范围](../test/release.test.mjs)限制为目标系统和架构，拒绝缺失、额外或 PE 架构错误。Windows x64 实际 Release 运行目录的 npm 原生文件从 20 个减至 4 个（46,895,032 → 4,563,776 字节），已核对保留的许可文本、Broker 装载、双顺序混装与服务修复。未改变系统安装或宣称已获得再分发批准。
-- [ ] **M4.3** Windows x64/ARM64 NSIS 实装、签名及时间戳；macOS x64/ARM64 DMG 实装、签名、公证及装订；核查再分发许可。
+- [ ] **M4.3** [v0.1.0](https://github.com/Yanhu007/rockfox-camp/actions/runs/51351066192) 已完成 Windows x64/ARM64 NSIS 实装、签名及时间戳，以及 macOS x64/ARM64 DMG 实装、签名、公证及装订。再分发许可审查凭据另行记录。
 - [x] **M4.4a** [候选依赖清单](ci-and-release.md#候选依赖清单)绑定归档、版本、源码和平台，筛除作者、机器路径和下载地址。Windows x64 临时安装实测 CLI 解析到 40 个 npm 组件，解包 App 核对 40 个 npm 组件、229 个 Cargo 普通依赖和 4 个本机库。CI 分目标保存，不代表许可或发布审批通过。
 - [x] **M4.4b** [发布中断的只读核对](ci-and-release.md#渠道中断后的离线核对)验证五份本地制品、npm 完整性和 GitHub 标签及安装资产。[合成演练](../test/release.test.mjs)覆盖单侧缺失、部分公开、待审批、重复资产、摘要冲突和退出码，不实际发布或修改标签。
 - [x] **M4.4c.1** [Production 工作流](../.github/workflows/release.yml)与[本机签名助手](../scripts/production/local.mjs)接线。[离线测试](../test/production.test.mjs)覆盖批次错配、npm 冲突、CDN 字节校验、条件切换及旧任务拒绝。Windows 上用临时测试密钥验证四个更新目标的 Tauri 签名与 Minisign 复验，不是持证人签名或正式分发。
@@ -112,8 +112,8 @@
 - [x] **M4.4c.10** [App 标签发布](../.github/workflows/release.yml)与 [CLI 手动发布](../.github/workflows/release-npm.yml)分离。[预检回归](../test/production.test.mjs)覆盖无 npm 凭据、禁用 CLI、错误事件与版本；[清单回归](../test/release.test.mjs)覆盖四安装包、草稿、缺件和摘要冲突。内部共用归档不作为对外下载项。
 - [x] **M4.4c.11** [网关验证](../.github/workflows/ci.yml)移除 macOS ARM64 的 Node 22.12.0 单独作业，保留三个系统的 Node 24 验证；最低运行版本不变。
 - [x] **M4.4c.12** 仅 [App 正式标签](../.github/workflows/release.yml)自动触发，Gateway 和 npm 各自手动触发，普通推送和 PR 不启动工作流。[发布回归](../test/production.test.mjs)拒绝旧提交、其他分支或未保护的 `main`。四个原生目标的检查并入标签工作流，真实签名交付另验。
-- [x] **M4.4c.13** [本机 Windows 签名](../scripts/production/sign-windows.ps1)改用 SimplySign Desktop 和 SDK SignTool；旧工具在 NSIS 回调中因缺少认证参数退出。[隔离回归](../test/sign-windows.ps1)验证一次连接、双架构签名、指纹和时间戳检查、未验签卸载器阻断安装器；[恢复回归](../test/restore-windows.ps1)覆盖自动补齐桌面客户端。原标签可用仅修复助手的干净检出续接，真实交接另验。
-- [ ] **M4.4c** [App 正式发布](release-and-updates.md#发布操作)实测：标签与受保护 `main` 最新提交一致、一次本机 SimplySign 授权和四目标签后实装通过后，自动公开 GitHub 正式版，最后切换 CDN。验证超时和按摘要续跑。
+- [x] **M4.4c.13** [本机 Windows 签名](../scripts/production/sign-windows.ps1)改用 SimplySign Desktop 和 SDK SignTool；旧工具在 NSIS 回调中因缺少认证参数退出。[隔离回归](../test/sign-windows.ps1)验证一次连接、双架构签名、指纹和时间戳检查、未验签卸载器阻断安装器；[恢复回归](../test/restore-windows.ps1)覆盖自动补齐桌面客户端。助手 `3af1395` 续接原提交，两个签名安装包已在 [x64](https://github.com/Yanhu007/rockfox-camp/actions/runs/51351066192/job/159173778620) 和 [ARM64](https://github.com/Yanhu007/rockfox-camp/actions/runs/51351066192/job/159173778595) 验签实装。
+- [x] **M4.4c** 2026-12-24 [App v0.1.0](https://github.com/Yanhu007/rockfox-camp/releases/tag/v0.1.0) 正式发布。受保护标签指向 `e81224e`；交接超时后在[原运行](https://github.com/Yanhu007/rockfox-camp/actions/runs/51351066192)复用四个构建，重验来源和输入摘要，完成 Windows 签名交接。不可变 GitHub Release 含四个安装包、四份校验附件。[CDN 作业](https://github.com/Yanhu007/rockfox-camp/actions/runs/51351066192/job/159176970910)核对 12 个版本文件并切换 `latest.json`；公网回读确认版本、提交、代次、清单和各下载摘要一致。未触发 npm。
 - [ ] **M4.4d** [CLI 独立发布](release-and-updates.md#cli-独立发布)暂缓：另行核实 npm 所有权、首发授权、OIDC 与 `latest` 完整性，不阻塞 App。
 - [ ] **M4.4** 核实 App 受保护环境、GitHub 不可变发布、来源证明、依赖许可及部分失败恢复。
 - [x] **M4.5a** Windows x64 [双归档演练](ci-and-release.md#跨版本升级演练)：已实装 `8b6340a` → `7b154cd`、`7b154cd` → `e2cc626`，验证共享实例、失败恢复、兼容回退、损坏副本修复、依次卸载两个 CLI 后用户数据及私有备份字节不变。三个提交均为 `0.1.0`，以不同的源码提交和载荷摘要区分；使用模拟上游和启动登记。Windows/macOS Node 24 CI 增设固定基线，不代表签名 App 已完成升级。

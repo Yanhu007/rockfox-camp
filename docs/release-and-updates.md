@@ -1,6 +1,6 @@
 # Rockfox Camp 发布与自动更新设计
 
-> [Production 工作流](../.github/workflows/release.yml)和 [Windows 本机助手](../scripts/production/local.mjs)已接入代码，默认不启用。尚未完成真实签名与线上发布。发布端生成更新包和清单；[客户端更新体验](#用户如何更新)仍是设计，不能把 CDN 上线当作客户端已经能自动安装。验收进度见 [M4](product-checklist.md#m4--制品与发布演练)。
+> [App v0.1.0](https://github.com/Yanhu007/rockfox-camp/releases/tag/v0.1.0) 已于 2026-12-24 完成四目标签名实装、GitHub 正式发布和 CDN 交付。[发布端](../.github/workflows/release.yml)已生成更新包和清单；[客户端更新体验](#用户如何更新)仍是设计，不能把 CDN 上线当作客户端已经能自动安装。验收进度见 [M4](product-checklist.md#m4--制品与发布演练)。
 
 **Camp 只对外发布 Production 正式版。** 不发布 Dev 或 RC，不设独立预览版、安装目录或渠道切换开关。桌面应用沿用 `com.rockfox.camp`，CLI 沿用 `rockfox-camp-cli` 和命令 `rockfox-camp`。
 
@@ -105,7 +105,7 @@ Windows 项目仅存 `CERTUM_EMAIL`、`CERTUM_CERT_SHA256`，后者对应 GitHub
 
 [基线 `1a2e2ec` 的九项 CI](https://github.com/Yanhu007/rockfox-camp/actions/runs/50938679169) 已覆盖公共归档、四个原生安装目标和四组网关检查。[打包脚本](../scripts/bundle-desktop.mjs)默认使用 `--no-sign`；[桌面设置](../apps/desktop/src/preferences.rs)的 `Update` 调用的是 `service update`，不会联网获取新版本。[桌面依赖](../apps/desktop/Cargo.toml)尚未接入更新插件。
 
-截至 2026-12-22，Camp 远端未列出 `v*` 标签或 GitHub Release，公开 npm Registry 查询 `rockfox-camp-cli` 返回 404。这不能证明包名可用或已经归属发布者。
+[首次 App 发布](https://github.com/Yanhu007/rockfox-camp/actions/runs/51351066192)使用原标签 `v0.1.0` 和提交 `e81224e`。Windows 交接超时后仅重开交接作业，用本机助手 `3af1395` 在原标签的干净检出中完成签名，未重编四个目标、未发布 npm 包。
 
 | 参考桌面发布流程 | Camp 的取舍 |
 |---|---|
