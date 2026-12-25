@@ -1,6 +1,6 @@
 # Rockfox Camp CLI 与 App 产品方案
 
-> 状态：[App v0.1.2](https://github.com/Yanhu007/rockfox-camp/releases/tag/v0.1.2) 已发布，CLI 的 npm 分发仍暂缓。进度与验收证据见[实施 Checklist](product-checklist.md)。本文定义目标体验、架构、发行命名和验收要求，不是当前安装指南。网关部署见[部署手册](deployment.md)，候选包制作见 [CI 与发布规范](ci-and-release.md)。
+> 状态：[App v0.1.3](https://github.com/Yanhu007/rockfox-camp/releases/tag/v0.1.3) 已发布，首次包含桌面更新器；CLI 的 npm 分发仍暂缓。进度与验收证据见[实施 Checklist](product-checklist.md)。本文定义目标体验、架构、发行命名和验收要求，不是当前安装指南。网关部署见[部署手册](deployment.md)，候选包制作见 [CI 与发布规范](ci-and-release.md)。
 
 Rockfox Camp 是个人 AI 工作台。用户可以只安装命令行，也可以只安装桌面应用。两者同时安装时，共用一个本机服务、一套管理后台和一份用户数据，不要求重新登录、重新接入客户端或更换端口。
 

@@ -1,6 +1,6 @@
 # Rockfox Camp 发布与自动更新设计
 
-> [App v0.1.2](https://github.com/Yanhu007/rockfox-camp/releases/tag/v0.1.2) 已于 2026-12-24 完成四目标签名实装、GitHub 正式发布和 CDN 交付。[Windows 托管作业](https://github.com/Yanhu007/rockfox-camp/actions/runs/51558346419/job/159376048841)用一次授权签署了两个架构的主程序、卸载器和安装器。**该版本提供更新包，但不包含更新器。** [桌面更新](#用户如何更新)已在后续源码中接入，尚未随正式版发布。签名覆盖安装和恢复验收进度见 [M4](product-checklist.md#m4--制品与发布演练)。
+> [App v0.1.3](https://github.com/Yanhu007/rockfox-camp/releases/tag/v0.1.3) 于 2026-12-25 完成四目标签名实装、GitHub 正式发布和 [CDN 两版保留](https://github.com/Yanhu007/rockfox-camp/actions/runs/51728090591/job/160043712485)，首次包含[桌面更新器](#用户如何更新)。`v0.1.2` 及之前的用户需手动安装一次。签名覆盖安装和恢复验收进度见 [M4](product-checklist.md#m4--制品与发布演练)。
 
 **Camp 只对外发布 Production 正式版。** 不发布 Dev 或 RC，不设独立预览版、安装目录或渠道切换开关。桌面应用沿用 `com.rockfox.camp`，CLI 沿用 `rockfox-camp-cli` 和命令 `rockfox-camp`。
 
@@ -134,7 +134,7 @@ Windows 项目仅存 `CERTUM_EMAIL`、`CERTUM_CERT_SHA256`，后者对应 GitHub
 
 [首次 App 发布](https://github.com/Yanhu007/rockfox-camp/actions/runs/51351066192)使用原标签 `v0.1.0` 和提交 `e81224e`。Windows 交接超时后仅重开交接作业，用本机助手 `3af1395` 在原标签的干净检出中完成签名，未重编四个目标、未发布 npm 包。
 
-`v0.1.1` 因封装失败未发布，保留原标签。修复合入 `main` 后，推送指向 `5ca10cf` 的 `v0.1.2` 注释标签触发[正式发布](https://github.com/Yanhu007/rockfox-camp/actions/runs/51558346419)。Apple Silicon 作业两次因容量不足未取得运行器，仅在原运行重排该作业，第三次取得运行器后复用另外三个目标的产物。上一个可回退的正式版是 `v0.1.0`，不是 `v0.1.1`。
+`v0.1.1` 因封装失败未发布，保留原标签。修复合入 `main` 后，推送指向 `5ca10cf` 的 `v0.1.2` 注释标签触发[正式发布](https://github.com/Yanhu007/rockfox-camp/actions/runs/51558346419)。Apple Silicon 作业两次因容量不足未取得运行器，仅在原运行重排该作业，第三次取得运行器后复用另外三个目标的产物。`v0.1.2` 的上一成功版是 `v0.1.0`，不是 `v0.1.1`。
 
 | 参考桌面发布流程 | Camp 的取舍 |
 |---|---|
@@ -228,7 +228,7 @@ apps/camp/production/
 
 ## 用户如何更新
 
-**首次升级。** `v0.1.2` 及更早版本不会发现新版本。首个含更新器的正式版发布后，需先从 [GitHub Releases](https://github.com/Yanhu007/rockfox-camp/releases) 手动安装一次。下面的桌面功能适用于含更新器的版本，不代表四目标覆盖安装已验收。
+**首次升级。** `v0.1.2` 及更早版本不会发现新版本。请先从 [GitHub Releases](https://github.com/Yanhu007/rockfox-camp/releases/latest) 手动安装一次对应系统和架构的 `v0.1.3` 或更高版本。`v0.1.3` 是首个能发起更新的正式版，不代表已完成升级至下一版的覆盖安装验收。
 
 **日常使用。** Windows 右键托盘图标、macOS 点击菜单栏图标，选「检查应用更新…」，或打开「桌面设置 → 版本更新 → 检查更新」。应用启动后异步检查，运行期间每 6 小时加不到 15 分钟的随机延迟再检查。退出应用后不留更新进程。本机服务停止时仍能检查。
 

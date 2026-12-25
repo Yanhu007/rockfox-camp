@@ -105,7 +105,7 @@
 - [x] **M4.4c.2** [Camp CDN 目录与 Infisical 接入](release-and-updates.md#infisical-与-r2)：[离线回归](../test/production.test.mjs)核对 `apps/camp/production/` 的 12 个版本文件和唯一更新指针，模拟 OIDC、五项按名读取、端点错配、外部凭据隔离和跨目录拒绝。未使用真实云端凭据，线上写入和回读另验。
 - [x] **M4.4c.3** [R2 真实前缀清理演练](release-and-updates.md#r2-版本目录与清理)：仅在授权的 `test/` 下验证三版保留两版、手建目录占位及控制台删除。最终 R2 与界面均无残留。使用本机授权，不代表 Actions OIDC 或正式发布已验证。
 - [x] **M4.4c.4a** [历史清理](../scripts/production/retention.mjs)按成功批次和不可变校验清单限制删除范围。[隔离回归](../test/production.test.mjs)覆盖首发、跳号、失败批次、回读失败、归属不明、并发变化及中断续跑。使用 `v0.1.0`、`v0.1.2` 真实公开文件和模拟下一版验证选中 12 件旧文件；AWS CLI 在回环模拟端点通过条件读取、单键删除及缺失回读。不是生产删除证据。
-- [ ] **M4.4c.4** 正式发布成功后自动保留当前和上一成功版本；失败、并发切换或对象归属不明时不得误删。
+- [x] **M4.4c.4** 2026-12-25 [v0.1.3](https://github.com/Yanhu007/rockfox-camp/releases/tag/v0.1.3)（`7973081`）[CDN 作业](https://github.com/Yanhu007/rockfox-camp/actions/runs/51728090591/job/160043712485)先核对 12 个版本对象和指针，再保留 `0.1.3`、`0.1.2`，逐项确认 `0.1.0` 的 12 个对象已从 R2 移除。公网复核新版全部摘要及代次 `51728090591`，上一版 12 个地址返回 200，更早版 12 个地址返回 404。GitHub 三个不可变 Release 各保留 8 个附件。失败与并发保护见 M4.4c.4a。
 - [x] **M4.4c.5** [发布提示词](../.github/prompts/release.prompt.md)和[只读预检](../scripts/production/preflight.mjs)。汇总本机身份、保护规则、环境、签名与 App 放行配置缺项。[回归](../test/production.test.mjs)确认不查询 npm 或读取 Secret。未通过预检不得创建标签。
 - [x] **M4.4c.6** [Apple 签名和 CDN 分别使用 Infisical OIDC](release-and-updates.md#infisical-与-r2)。[离线回归](../test/production.test.mjs)覆盖独立身份、路径、按名读取、较大证书和错误格式拒绝。不代表已完成云端授权或实际公证。
 - [x] **M4.4c.7** [Rockfox 共享项目按用途隔离](release-and-updates.md#infisical-与-r2)。Camp 的 macOS 和 CDN 身份分别只读对应项目；[发布工作流](../.github/workflows/release.yml)按作业传入项目与身份 ID。[回归](../test/production.test.mjs)拒绝同一项目、同一身份或退回原通用变量。正式标签下的实际取值、签名和投递仍按 M4.4c 验收。
@@ -119,7 +119,8 @@
 - [x] **M4.4c.14b** [v0.1.1 首次云签名](https://github.com/Yanhu007/rockfox-camp/actions/runs/51544328960/job/159313006612)完成双架构主程序签名与验签，但新运行器缺少 `dist`，在 NSIS 封装前报 `ENOENT`，没有生成 Release。改为请求授权前创建父目录并独占输出目录；[回归](../test/production.test.mjs)覆盖全新目录及已有安装器拒绝。隔离演练另复现跨盘 `rename` 失败，改为不覆盖复制、复算 SHA-256 并再次验签。
 - [x] **M4.4c.14c** 2026-12-24 [v0.1.2](https://github.com/Yanhu007/rockfox-camp/releases/tag/v0.1.2)（`5ca10cf`）首次完成[全云端签名发布](https://github.com/Yanhu007/rockfox-camp/actions/runs/51558346419)。[Windows 批签](https://github.com/Yanhu007/rockfox-camp/actions/runs/51558346419/job/159376048841)核实两份来源证明，一次授权签署并验签六个文件及时间戳，无本机签名步骤。[x64](https://github.com/Yanhu007/rockfox-camp/actions/runs/51558346419/job/159396754627) 和 [ARM64](https://github.com/Yanhu007/rockfox-camp/actions/runs/51558346419/job/159396754443) 签后实装、两种混装顺序及服务升级回退均通过；[macOS Intel](https://github.com/Yanhu007/rockfox-camp/actions/runs/51558346419/job/159347310974) 和 [Apple Silicon](https://github.com/Yanhu007/rockfox-camp/actions/runs/51558346419/job/159364974736) 完成签名、公证、装订和实装。
 - [x] **M4.4c.14d** [GitHub 正式版](https://github.com/Yanhu007/rockfox-camp/actions/runs/51558346419/job/159400477485)为不可变 Latest，下载核对全部 8 个附件，来源证明覆盖 `SHA256SUMS` 的 13 项摘要。[CDN](https://github.com/Yanhu007/rockfox-camp/actions/runs/51558346419/job/159400928115) 回读 12 个版本文件后切换 `latest.json`。公网复核版本 `0.1.2`、提交、代次 `51558346419`、两份清单及下载摘要一致，未发布 npm 包。
-- [ ] **M4.4c.14** [Windows 云签名](release-and-updates.md#windows-云签名一次授权零本机签名环境)：发起机离线，受保护的签名作业核实来源、通知持证人，单次授权完成六个文件的签名及时间戳。验证拒绝、超时、错批次、换机授权、签后双架构实装；以正式标签、GitHub Release 和 CDN 回读为交付证据。`v0.1.2` 的成功路径不替代发起机关机后换机授权及真实拒绝、超时演练。
+- [x] **M4.4c.14e** `v0.1.3` [授权超时](https://github.com/Yanhu007/rockfox-camp/actions/runs/51728090591/job/159931898783)后未发布，原运行仅重开[签名作业](https://github.com/Yanhu007/rockfox-camp/actions/runs/51728090591/job/160037107509)，重新核实输入并取得新授权，未重建四个目标。[最终运行](https://github.com/Yanhu007/rockfox-camp/actions/runs/51728090591) 11 项作业成功，签名来源证明覆盖 13 项摘要。未触发 npm 或 Gateway 工作流。
+- [ ] **M4.4c.14** [Windows 云签名](release-and-updates.md#windows-云签名一次授权零本机签名环境)：发起机离线，受保护的签名作业核实来源、通知持证人，单次授权完成六个文件的签名及时间戳。验证拒绝、超时、错批次、换机授权、签后双架构实装；以正式标签、GitHub Release 和 CDN 回读为交付证据。仍需发起机关机后换机授权及真实拒绝演练。
 - [x] **M4.4c** 2026-12-24 [App v0.1.0](https://github.com/Yanhu007/rockfox-camp/releases/tag/v0.1.0) 正式发布。受保护标签指向 `e81224e`；交接超时后在[原运行](https://github.com/Yanhu007/rockfox-camp/actions/runs/51351066192)复用四个构建，重验来源和输入摘要，完成 Windows 签名交接。不可变 GitHub Release 含四个安装包、四份校验附件。[CDN 作业](https://github.com/Yanhu007/rockfox-camp/actions/runs/51351066192/job/159176970910)核对 12 个版本文件并切换 `latest.json`；公网回读确认版本、提交、代次、清单和各下载摘要一致。未触发 npm。
 - [ ] **M4.4d** [CLI 独立发布](release-and-updates.md#cli-独立发布)暂缓：另行核实 npm 所有权、首发授权、OIDC 与 `latest` 完整性，不阻塞 App。
 - [ ] **M4.4** 核实 App 受保护环境、GitHub 不可变发布、来源证明、依赖许可及部分失败恢复。
@@ -134,7 +135,7 @@
 - [x] **M4.5d.2** [原生验签](../apps/desktop/src/updates/manifest.rs)与发布端公钥一致性门禁。使用 [v0.1.2 快照](../test/fixtures/updates)及四份实际更新包[离线验签](ci-and-release.md#桌面应用更新验收)，核对四目标、版本和文件摘要，解包两份 Mac 更新归档。此项不代表在 macOS 上实际执行过系统信任检查。
 - [x] **M4.5d.3** [安装交接与重开核对](../apps/desktop/src/updates/mod.rs)绑定原批次，安装前重查指针和缓存。[隔离测试](../apps/desktop/src/updates/tests.rs)覆盖过期及冲突代次、暂停、版本不符、失效确认和重开时实际文件变化。未自动执行真实安装器。
 - [x] **M4.5d.4** [服务切换保护](../packages/bootstrap/transition.mjs)在预览和持锁执行时检查版本。[独立安装测试](../test/verify-cli-package.mjs)验证旧入口拒绝降级且运行实例不变，显式回退仍可用。
-- [ ] **M4.5d** [四目标自动更新演练](release-and-updates.md#首发放行条件)：在隔离环境用旧签名 App 更新到待发布的正式版并重开核对，覆盖非正式版本拒绝、撤回和安装失败；验证 CLI 独立更新、共享服务不中断、另行确认切换和兼容回退。`v0.1.2` 没有更新入口，不能作为自动发起升级的安装基线。
+- [ ] **M4.5d** [四目标自动更新演练](release-and-updates.md#首发放行条件)：在隔离环境从首个含更新器的签名版 `v0.1.3` 更新到后续正式版并重开核对，覆盖非正式版本拒绝、撤回和安装失败；验证 CLI 独立更新、共享服务不中断、另行确认切换和兼容回退。
 - [ ] **M4.5** 全新安装、双端混装、升级、兼容回退、卸载和用户数据保留演练。由维护者明确发起正式发布，本清单不授权直接发布。
 
 ### 四目标实装演练
