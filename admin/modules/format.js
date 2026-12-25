@@ -9,6 +9,20 @@ export const VIEW_META = {
 };
 
 export const ERROR_LABELS = {
+  RUNTIME_NOT_CONFIGURED: '请先通过 Rockfox Camp 桌面应用或已安装的 CLI 启动后台服务。',
+  STANDALONE_RUNTIME_REQUIRED: '请使用 Rockfox Camp 桌面应用或已安装的 CLI 管理登录启动。',
+  RUNTIME_DAMAGED: '服务副本未通过校验，请在桌面设置中修复。',
+  RUNTIME_IDENTITY_INVALID: '服务副本与当前实例不匹配，请检查运行目录。',
+  RUNTIME_DIRECTORY_UNSAFE: '运行目录或权限异常，请核对当前用户的安装位置和权限。',
+  STARTUP_UNVERIFIED: '同名启动项与当前用户或服务不符，未修改。请核对高级信息中的启动项。',
+  STARTUP_INSPECTION_FAILED: '无法核对登录启动项，请检查系统权限后重新检测。',
+  STARTUP_CHANGED: '登录启动项已变化，请重新检测后再试。',
+  STARTUP_BUSY: '已有登录启动请求正在等待确认，请先处理系统弹窗。',
+  STARTUP_CHANGE_FAILED: '登录启动设置未通过复核，请重新检测并检查系统权限。',
+  STARTUP_CONFIRMATION_FAILED: '无法打开系统确认窗口。请在本机桌面重试，或使用桌面设置。',
+  STARTUP_CONFIRMATION_TIMEOUT: '确认超时，未更改登录启动设置。',
+  OPERATION_CANCELLED: '已取消，未更改登录启动设置。',
+  STATE_DIRECTORY_OPEN_FAILED: '无法打开数据目录，请在高级信息中核对路径和访问权限。',
   CLIENT_PLAN_EXPIRED: '接入计划已失效。请重新预览，确认当前配置后再继续。',
   INVALID_GITHUB_ACCOUNT: 'GitHub 账户无效，请重新选择账户并配置客户端。',
   ADMIN_SESSION_REQUIRED: '管理会话已过期，请刷新页面。',

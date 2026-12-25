@@ -11,7 +11,6 @@ import {
   configureClaude,
   exportClaude,
   fetchCompleteCatalog,
-  installService,
 } from './clients.mjs';
 import { restartClientApp } from './clientApps.mjs';
 import { smokeRequestSpec, supportsClaudeMessages, supportsCodexResponses, validateSmokePayload } from './capabilities.mjs';
@@ -54,7 +53,6 @@ Existing commands:
   configure-codex      Back up Codex config and add/select a local provider
   configure-claude     Add/select a separate local Claude third-party profile
   export-claude        Write a private Claude Desktop gateway configuration
-  install-service      Write a macOS LaunchAgent (does not load it)
 
 Options:
   --port 18189         Local port
@@ -64,7 +62,7 @@ Options:
   --wire responses     responses, messages, or chat (smoke)
   --account ACCOUNT    Exact Provider account login or local M365 binding ID
 
-State: COPILOT_PROXY_HOME or ${stateDirectory()}
+State: ROCKFOX_CAMP_HOME or ${stateDirectory()}
 Admin console: open http://127.0.0.1:<port>/admin while serve is running
 GitHub authentication: existing gh keychain login; injected tokens are ignored.`);
     return;
@@ -89,6 +87,9 @@ GitHub authentication: existing gh keychain login; injected tokens are ignored.`
       values.client, separator < 0 ? [] : process.argv.slice(separator + 1));
   }
   if (command === 'serve') return serveCamp({ port });
+  if (!['init', 'login-m365', 'login-github', 'models', 'smoke', 'configure-codex', 'export-claude', 'configure-claude'].includes(command)) {
+    throw new ProxyError('UNKNOWN_COMMAND', 400);
+  }
   const state = await initialize();
   const audit = await createAudit(state.directory);
   const base = provider === 'unified'
@@ -221,9 +222,7 @@ GitHub authentication: existing gh keychain login; injected tokens are ignored.`
     });
     const restart = await restartClientApp('claude');
     console.log(JSON.stringify({ ...claudeResult, restarted: Boolean(restart.restarted) }));
-  } else if (command === 'install-service') {
-    console.log(JSON.stringify(await installService({ ...state, port })));
-  } else throw new ProxyError('UNKNOWN_COMMAND', 400);
+  }
 }
 
 main().catch(error => {

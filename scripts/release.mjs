@@ -95,7 +95,7 @@ export async function verifyCliArchive(file, revision = process.env.GITHUB_SHA, 
   }
   const pkg = JSON.parse(await extractCliArchive(file));
   if (pkg.name !== CLI_PACKAGE || pkg.version !== record.version || pkg.private || pkg.scripts
-    || pkg.bin?.['rockfox-camp'] !== 'cli.mjs' || pkg.bin?.['copilot-llm-proxy'] !== 'cli.mjs'
+    || pkg.bin?.['rockfox-camp'] !== 'cli.mjs' || Object.keys(pkg.bin).length !== 1
     || !pkg.camp || ['revision', 'protocol', 'stateFormat', 'payloadSha256'].some(key => pkg.camp[key] !== record[key])) {
     throw new Error('CLI package identity mismatch');
   }

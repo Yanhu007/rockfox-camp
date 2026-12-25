@@ -10,6 +10,7 @@ import { githubEnvironment } from '../auth.mjs';
 import { usageCommands } from '../apps/cli/usage.mjs';
 import { startCampServer } from '../packages/server/runtime.mjs';
 import { PORTAL_PAGES } from '../packages/contracts/operations.mjs';
+import { desktopEnvironment } from './desktop-environment.mjs';
 
 const execute = promisify(execFile);
 const entry = fileURLToPath(new URL('../cli.mjs', import.meta.url));
@@ -17,7 +18,7 @@ const entry = fileURLToPath(new URL('../cli.mjs', import.meta.url));
 async function fixture(t, { online = true, ...overrides } = {}) {
   const home = await mkdtemp(join(tmpdir(), 'camp-cli-'));
   const directory = join(home, 'state');
-  const env = { ...githubEnvironment(), COPILOT_PROXY_HOME: directory, HOME: home, USERPROFILE: home,
+  const env = { ...githubEnvironment(), ROCKFOX_CAMP_HOME: directory, HOME: home, USERPROFILE: home,
     APPDATA: home, LOCALAPPDATA: home };
   const providers = {
     setCatalogChangeListener() {}, startCatalogRefresh() {}, close() {},
@@ -43,6 +44,31 @@ async function fixture(t, { online = true, ...overrides } = {}) {
   return { cli, server, home, directory, providers };
 }
 
+test('a fresh CLI ignores both the old default and the old state override', async t => {
+  const home = await mkdtemp(join(tmpdir(), 'camp-fresh-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const env = desktopEnvironment(home);
+  env.APPDATA = join(home, 'Roaming');
+  env.COPILOT_PROXY_HOME = join(home, 'old-override');
+  const oldBase = process.platform === 'win32' ? env.APPDATA : join(home, 'Library', 'Application Support');
+  const oldDirectories = [env.COPILOT_PROXY_HOME, join(oldBase, 'copilot-llm-proxy')];
+  for (const folder of oldDirectories) {
+    await mkdir(folder, { recursive: true });
+    await writeFile(join(folder, 'proxy.key'), 'old state must not be read');
+  }
+  const base = process.platform === 'win32' ? env.LOCALAPPDATA
+    : process.platform === 'darwin' ? oldBase : join(home, '.local', 'share');
+  const directory = join(base, 'Rockfox', 'Camp', 'State');
+  await assert.rejects(execute(process.execPath, [entry, 'install-service'], { cwd: home, env }), /UNKNOWN_COMMAND/);
+  await assert.rejects(readdir(directory), { code: 'ENOENT' });
+  await execute(process.execPath, [entry, 'init'], { cwd: home, env });
+  assert.match(await readFile(join(directory, 'proxy.key'), 'utf8'), /^[\w-]{43}$/);
+  for (const folder of oldDirectories) {
+    assert.deepEqual(await readdir(folder), ['proxy.key']);
+    assert.equal(await readFile(join(folder, 'proxy.key'), 'utf8'), 'old state must not be read');
+  }
+});
+
 test('offline commands and declined setup do not initialize state, open a browser or start a server', async t => {
   const { cli, home } = await fixture(t, { online: false });
   assert.equal((await cli(['status'])).status, 'stopped');
@@ -50,10 +76,40 @@ test('offline commands and declined setup do not initialize state, open a browse
   assert.equal((await cli(['setup'], 4)).code, 'CONFIRMATION_REQUIRED');
   assert.equal((await cli(['service', 'startup', '--set', 'on'], 4)).code, 'CONFIRMATION_REQUIRED');
   assert.equal((await cli(['service', 'startup', '--set', 'maybe'], 2)).code, 'INVALID_ARGUMENT');
+  assert.equal((await cli(['service', 'migrate', '--plan'], 2)).code, 'INVALID_ARGUMENT');
+  assert.equal((await cli(['system', 'open-directory'], 4)).code, 'CONFIRMATION_REQUIRED');
   assert.equal((await cli(['portal', '--print-url'], 5)).code, 'SERVER_NOT_RUNNING');
   assert.equal((await cli(['portal', '--page', 'https://example.invalid'], 2)).code, 'INVALID_ARGUMENT');
   assert.equal((await cli(['start', '--port', '65536'], 2)).code, 'INVALID_PORT');
   assert.deepEqual(await readdir(home), []);
+});
+
+test('confirmed CLI startup uses the same running instance without changing its lifecycle', async t => {
+  let enabled = false;
+  let opened = 0;
+  const { cli } = await fixture(t, { system: {
+    managed: true,
+    readStartup: async () => ({ managed: true, enabled, kind: 'managed' }),
+    async setStartup(value, confirmedLocally) {
+      assert.equal(confirmedLocally, true);
+      enabled = value;
+      return { enabled, changed: true };
+    },
+    async openDirectory() { opened++; },
+  } });
+  const { instanceId } = await cli(['status']);
+  assert.equal((await cli(['service', 'status'])).loginStartup, 'disabled');
+  assert.equal((await cli(['service', 'startup', '--set', 'on'], 4)).code, 'CONFIRMATION_REQUIRED');
+  assert.equal(enabled, false);
+  await cli(['service', 'startup', '--set', 'on', '--confirm']);
+  const system = await cli(['system', 'info']);
+  assert.equal(system.loginStartup, 'enabled');
+  assert.equal(system.storage.startupName, 'com.rockfox.camp.server');
+  await cli(['system', 'open-directory', '--confirm']);
+  assert.equal(opened, 1);
+  await cli(['service', 'startup', '--set', 'off', '--confirm']);
+  assert.equal(enabled, false);
+  assert.equal((await cli(['status'])).instanceId, instanceId);
 });
 
 test('CLI attaches to the authenticated instance, supports every Portal page and asks before shutdown', async t => {

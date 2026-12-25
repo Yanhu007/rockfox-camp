@@ -15,7 +15,7 @@ const responses = 'data: {"type":"response.completed","response":{"status":"comp
 const chat = 'data: {"choices":[{"delta":{"content":"OK"}}]}\n\ndata: [DONE]\n\n';
 
 async function fixture(t, options = {}) {
-  const directory = await mkdtemp(join(tmpdir(), 'copilot-proxy-test-'));
+  const directory = await mkdtemp(join(tmpdir(), 'rockfox-camp-test-'));
   const records = [];
   const calls = [];
   const persist = await createAudit(directory);

@@ -20,14 +20,13 @@ import {
   configureClaudePath,
   exportClaude,
   fetchCompleteCatalog,
-  installService,
   syncClientModelCatalogs,
 } from '../clients.mjs';
 import { createProviders, limitedJson } from '../providers.mjs';
 import { createGithubAccountManager, parseGithubAccounts } from '../githubAccounts.mjs';
 
 async function directory(t) {
-  const path = await mkdtemp(join(tmpdir(), 'copilot-proxy-state-'));
+  const path = await mkdtemp(join(tmpdir(), 'rockfox-camp-state-'));
   t.after(() => rm(path, { recursive: true, force: true }));
   return path;
 }
@@ -300,10 +299,19 @@ test('macOS and other unsupported M365 hosts fail closed before reading or mutat
   await assert.rejects(acquire(new AbortController().signal), { code: 'M365_PROVIDER_DISABLED' });
   assert.equal(invoked, false);
   assert.equal(await readFile(join(path, 'm365-account.json'), 'utf8'), before);
-  assert.equal(stateDirectory('win32', { APPDATA: 'C:\\Users\\test\\AppData\\Roaming' }, 'C:\\Users\\test'),
-    join('C:\\Users\\test\\AppData\\Roaming', 'copilot-llm-proxy'));
   assert.equal(configureClaudePath('C:\\Users\\test', 'win32', { LOCALAPPDATA: 'C:\\Users\\test\\AppData\\Local' }),
     join('C:\\Users\\test\\AppData\\Local', 'Claude-3p', 'configLibrary'));
+});
+
+test('Camp state uses the platform-local product directory and only the new override', () => {
+  const windowsHome = 'C:\\Users\\test';
+  assert.equal(stateDirectory('win32', { APPDATA: 'D:\\Roaming', COPILOT_PROXY_HOME: 'D:\\Old' }, windowsHome),
+    'C:\\Users\\test\\AppData\\Local\\Rockfox\\Camp\\State');
+  assert.equal(stateDirectory('win32', { LOCALAPPDATA: 'D:\\Local' }, windowsHome),
+    'D:\\Local\\Rockfox\\Camp\\State');
+  assert.equal(stateDirectory('darwin', {}, '/Users/test'), '/Users/test/Library/Application Support/Rockfox/Camp/State');
+  assert.equal(stateDirectory('darwin', { ROCKFOX_CAMP_HOME: '/private/isolated' }, '/Users/test'), '/private/isolated');
+  assert.equal(stateDirectory('linux', {}, '/home/test'), '/home/test/.local/share/Rockfox/Camp/State');
 });
 
 test('Microsoft caller cancellation does not poison another concurrent silent renewal', async t => {
@@ -451,19 +459,12 @@ test('Codex configuration preserves existing provider, tools, preferences and a 
   assert(refreshedText.includes('command = "existing-tool"'));
 });
 
-test('Claude export and LaunchAgent are private, independent and do not modify an existing app configuration', async t => {
+test('Claude export uses the local gateway endpoint and provider', async t => {
   const home = await directory(t);
   const result = await exportClaude({ directory: home, key: 'local-key', url: 'http://127.0.0.1:1234', provider: 'm365' });
   const config = JSON.parse(await readFile(result.path, 'utf8'));
   assert.equal(config.inferenceGatewayBaseUrl, 'http://127.0.0.1:1234/m365/claude');
   assert.equal(config.inferenceProvider, 'gateway');
-  if (process.platform === 'darwin') {
-    const service = await installService({ directory: home, port: 18189, home });
-    const text = await readFile(service.path, 'utf8');
-    assert(text.includes('<key>RunAtLoad</key><true/>'));
-    assert(text.includes('COPILOT_PROXY_HOME'));
-    assert(!text.includes('local-key'));
-  }
 });
 
 test('account-scoped client exports keep distinct proxy endpoints and provider names', async t => {

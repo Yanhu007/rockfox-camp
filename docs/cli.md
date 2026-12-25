@@ -23,11 +23,11 @@ rockfox-camp portal --page clients
 
 `service update` 只切换已安装的服务副本，不下载新版 CLI 或 App。若安装包比当前托管服务旧，`update` 和 `repair` 的预览与执行都会返回 `RUNTIME_DOWNGRADE`。请先更新操作入口，或使用明确的 `service rollback` 回退。
 
-服务需正在运行且没有未结束的工作。切换时会短暂停止服务，备份私有状态，核验健康、工作台和目录同步范围；可能访问已授权账户的模型目录，不做推理。`validating` 表示正在校验，不是已经恢复使用。失败时区分 `RUNTIME_ROLLED_BACK`（已启动原版本）和 `RUNTIME_RECOVERY_REQUIRED`（未能确认恢复，请检查状态）。旧登录启动项的迁移不由 `update` 隐式执行。
+服务需正在运行且没有未结束的工作。切换时会短暂停止服务，备份私有状态，核验健康、工作台和目录同步范围；可能访问已授权账户的模型目录，不做推理。`validating` 表示正在校验，不是已经恢复使用。失败时区分 `RUNTIME_ROLLED_BACK`（已启动原版本）和 `RUNTIME_RECOVERY_REQUIRED`（未能确认恢复，请检查状态）。品牌切换前的服务不在升级和回退范围内。
 
 ### 登录启动
 
-`service startup` 核对当前用户的登记。`service startup --set on|off` 经确认只改变下次登录时是否启动服务，不改变系统菜单或当前服务。发现旧版任务时，先按[迁移步骤](deployment.md#迁移已有登录启动项)正常停止旧服务，运行 `service migrate --plan` 查看影响，再用 `service migrate --apply PLAN_ID` 执行。原任务或状态目录发生变化后必须重新预览。
+首次使用安装版先 `setup`。`service startup` 核对当前用户的登记；`service startup --set on|off` 经确认只改变下次登录时是否启动服务，不改变系统菜单或当前服务。Windows 只管理 `Rockfox Camp Server`，macOS 只管理 `com.rockfox.camp.server`。不会迁移旧服务，也不会改写未知的同名任务。见[设置登录启动](deployment.md#设置登录启动)。
 
 ### 诊断与修复
 
@@ -38,6 +38,8 @@ rockfox-camp portal --page clients
 ## 总览和系统信息
 
 `overview` 列出当前工作台、供应商、客户端数量、健康建议和近期请求；`health` 仅返回健康分析。`system info` 显示当前运行时、平台能力、限制和路径，`service status` 查看服务与登录启动状态。离线时无法从服务核实的登录启动状态标记为未知。`status` 仅查询轻量摘要，不刷新账户或客户端。
+
+`system open-directory` 经确认打开正在运行的服务的数据目录，不接受路径参数。
 
 ## 供应商与账户
 
@@ -113,7 +115,7 @@ rockfox-camp logs summary --search 429 --json
 
 ## 命令约定
 
-`rockfox-camp help` 查看命令，`rockfox-camp portal --help` 查看单项用法。默认通过私有状态目录发现服务，指定 `--port` 时要求已有实例端口匹配。`COPILOT_PROXY_HOME` 仅改变状态目录，不隔离客户端配置。
+`rockfox-camp help` 查看命令，`rockfox-camp portal --help` 查看单项用法。默认通过私有状态目录发现服务，指定 `--port` 时要求已有实例端口匹配。`ROCKFOX_CAMP_HOME` 仅改变状态目录，不隔离客户端配置。
 
 `--json` 输出单个 `{version, ok, data}` 或 `{version, ok, error, next?}`，进度写入标准错误。`--json`、`--no-input` 或无终端时均不交互；缺少确认直接失败，检查影响后按需加 `--confirm`。退出码：`0` 成功、`1` 操作失败、`2` 参数不合法、`3` 需要授权、`4` 需要确认、`5` 服务不可用、`6` 状态冲突、`130` 用户取消。
 

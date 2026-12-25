@@ -120,7 +120,7 @@ test('five records bind the actual files, shared payload, native architectures a
   await mkdir(dir);
   const pkg = join(root, 'package');
   const files = ['server.mjs', 'cli.mjs', 'admin/index.html', 'admin/app.js', 'packages/server/runtime.mjs',
-    'packages/contracts/operations.mjs', 'broker-worker.mjs', 'LICENSE'];
+    'packages/contracts/operations.mjs', 'packages/bootstrap/launcher.mjs', 'start-camp-server.vbs', 'broker-worker.mjs', 'LICENSE'];
   for (const file of files) {
     await mkdir(dirname(join(pkg, file)), { recursive: true });
     await writeFile(join(pkg, file), `fixture ${file}`);

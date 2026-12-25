@@ -222,7 +222,10 @@ fn check(window: &WebviewWindow) -> Result<()> {
     let offline = "document.querySelector('h1')?.textContent === '本机服务已停止' && !document.querySelector('#start').hidden";
     wait_for(window, offline)?;
     check_caption(window)?;
-    rockfox_camp::handle_menu(window.app_handle(), &wait_menu(window, "camp.updates", "Camp")?);
+    rockfox_camp::handle_menu(
+        window.app_handle(),
+        &wait_menu(window, "camp.updates", "Camp")?,
+    );
     wait_for(window, "document.querySelector('#runtime')?.textContent.includes('Node.js') && document.querySelector('#service')?.disabled")?;
     wait_for(window, "document.querySelector('#appVersion')?.textContent.startsWith('当前桌面应用 ') && document.querySelector('#checkApp').disabled && document.querySelector('#installApp').hidden")?;
     check_caption(window)?;
@@ -239,6 +242,11 @@ fn check(window: &WebviewWindow) -> Result<()> {
     wait_for(window, "location.pathname === '/admin' && document.querySelector('h1')?.textContent.trim() === '总览'")?;
     #[cfg(windows)]
     check_portal_caption(window)?;
+    window.eval("document.querySelector('[data-view=\"settings\"]').click()")?;
+    wait_for(
+        window,
+        "document.querySelector('#serviceHeading')?.textContent === '后台服务' && document.querySelector('.service-panel')?.textContent.includes('Rockfox Camp Server')",
+    )?;
     window.eval("document.querySelector('[data-view=\"clients\"]').click()")?;
     wait_for(
         window,
@@ -320,7 +328,7 @@ fn check(window: &WebviewWindow) -> Result<()> {
 }
 
 fn main() -> Result<()> {
-    if std::env::var_os("COPILOT_PROXY_HOME").is_none() {
+    if std::env::var_os("ROCKFOX_CAMP_HOME").is_none() {
         return Err("Run npm run verify:desktop".into());
     }
     let mut context = tauri::generate_context!();

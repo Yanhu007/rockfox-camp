@@ -58,6 +58,41 @@ small {
 .system-commands summary { padding: 16px 18px; }
 .settings-grid > *, .settings-grid .panel { min-width: 0; }
 .setting-row dd { overflow-wrap: anywhere; }
+.service-panel .setting-row { grid-template-columns: minmax(0, 1fr) auto; gap: 12px; }
+.startup-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 4px 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font-weight: 600;
+  cursor: pointer;
+}
+.startup-switch[aria-disabled="true"] { cursor: progress; }
+.startup-switch span {
+  display: flex;
+  width: 38px;
+  padding: 3px;
+  border-radius: 16px;
+  background: var(--muted);
+}
+.startup-switch span::after {
+  content: "";
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: white;
+}
+.startup-switch[aria-checked="true"] span { background: var(--success); justify-content: flex-end; }
+.startup-feedback:not(:empty) { padding: 0 18px 12px; font-size: 13px; }
+.service-panel details { border-top: 1px solid var(--line); }
+.service-panel summary { padding: 13px 18px; font-size: 13px; font-weight: 600; cursor: pointer; }
+.service-panel details dl { margin: 0; padding: 0 18px 16px; display: grid; gap: 10px; }
+.service-panel details dt { font-size: 12px; color: var(--muted); }
+.service-panel details dd { margin: 2px 0 0; overflow-wrap: anywhere; font-size: 13px; }
 .table-wrap { max-width: 100%; overflow-x: auto; }
 :focus-visible { outline: 2px solid #943414; outline-offset: 2px; }
 

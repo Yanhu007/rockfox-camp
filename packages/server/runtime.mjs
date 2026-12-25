@@ -7,6 +7,8 @@ import { fetchCompleteCatalog, syncClientModelCatalogs } from '../../clients.mjs
 import { notifyClientRestartRequired } from '../../clientApps.mjs';
 import { createCatalogSyncCoordinator } from '../../clientSync.mjs';
 import { acquireControl } from './control.mjs';
+import { systemActions } from './system.mjs';
+import { SERVICE_NAME } from '../bootstrap/startup.mjs';
 
 function catalogSync({ gateway, key, home, platform, env, audit, notify }) {
   const getCatalog = (provider, account) => fetchCompleteCatalog({
@@ -44,9 +46,9 @@ function catalogSync({ gateway, key, home, platform, env, audit, notify }) {
   });
 }
 
-export async function serveCamp(options) {
-  const server = await startCampServer(options);
-  console.log(`Copilot gateway listening on ${server.url}`);
+export async function serveCamp({ directory = stateDirectory(), port, runtimeSlot, validate }) {
+  const server = await startCampServer({ directory, port, validate, system: systemActions({ directory, port, runtimeSlot }) });
+  console.log(`${SERVICE_NAME} listening on ${server.url}`);
   console.log(`Admin console: ${server.url}/admin`);
   const stop = () => server.close().catch(() => {
     process.stderr.write('SHUTDOWN_FAILED\n');
@@ -85,7 +87,7 @@ export async function startCampServer({
   home = homedir(), platform = process.platform, env = process.env,
   directory = stateDirectory(platform, env, home), port = 18189,
   providers: suppliedProviders, audit: suppliedAudit, notify = notifyClientRestartRequired,
-  accountUsage, antigravityLauncher, clientHubOptions, validate = false,
+  accountUsage, antigravityLauncher, clientHubOptions, system, validate = false,
 } = {}) {
   const control = await acquireControl(directory);
   let providers;
@@ -113,7 +115,7 @@ export async function startCampServer({
     await provisionVSCodeKey(state);
     providers = suppliedProviders ?? createProviders(directory);
     gateway = await startGateway({
-      ...state, port, providers, audit, home, platform, env, accountUsage, antigravityLauncher, clientHubOptions, validating: validate,
+      ...state, port, providers, audit, home, platform, env, accountUsage, antigravityLauncher, clientHubOptions, system, validating: validate,
     });
     if (validate) await validateCandidate({ gateway, key: state.key, home, platform, env, providers });
     coordinator = catalogSync({ gateway, key: state.key, home, platform, env, audit, notify });

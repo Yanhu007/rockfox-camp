@@ -8,6 +8,7 @@ import { chromium, webkit } from 'playwright';
 
 const entry = process.argv[2] ? pathToFileURL(join(process.argv[2], 'server.mjs')) : new URL('../server.mjs', import.meta.url);
 const { startGateway } = await import(entry);
+const { ProxyError } = await import(new URL('./state.mjs', entry));
 const root = await mkdtemp(join(tmpdir(), 'rockfox-browser-'));
 const directory = join(root, 'state');
 await mkdir(directory);
@@ -29,6 +30,24 @@ let codexStartedAt;
 let largeCatalog = false;
 let hasClaude = false;
 const opened = [];
+function systemFixture() {
+  return {
+    managed: true, enabled: false, verified: true, requests: 0, folders: 0,
+    async readStartup() {
+      return this.verified ? { kind: this.enabled ? 'managed' : 'none', enabled: this.enabled, managed: true }
+        : { kind: 'unverified', enabled: null, managed: true };
+    },
+    async setStartup(enabled, confirmedLocally) {
+      assert.equal(confirmedLocally, false);
+      this.requests++;
+      if (!await this.dialog.promise) throw new ProxyError('OPERATION_CANCELLED', 409);
+      this.enabled = enabled;
+      return { enabled, changed: true };
+    },
+    async openDirectory() { this.folders++; },
+  };
+}
+const macSystem = systemFixture();
 const providers = {
   providerIds: () => ['github-personal'],
   providerDefinitions: () => [{ id: 'github-personal', name: 'GitHub Personal', kind: 'github', host: 'github.com' }],
@@ -50,7 +69,7 @@ const providers = {
   },
 };
 const gateway = await startGateway({ port: 0, key: 'fixture', home: join(root, 'home'),
-  directory, env: {}, platform: 'darwin', providers, audit: async () => {},
+  directory, env: {}, platform: 'darwin', providers, audit: async () => {}, system: macSystem,
   clientHubOptions: {
     arch: 'arm64',
     detect: async entry => ({ status: (entry.id === 'antigravity-cli' && !cliInstalled)
@@ -136,6 +155,51 @@ async function checkCatalogComposition(page) {
   } finally { page.off('request', observe); }
 }
 
+async function checkServiceSettings(page, system, windows = false) {
+  const panel = page.locator('.service-panel');
+  await panel.getByText('运行中', { exact: true }).waitFor();
+  await panel.locator('header').getByText('Rockfox Camp Server', { exact: true }).waitFor();
+  assert.doesNotMatch(await page.locator('#pageContent').innerText(), /永久安装|持久化|Task Scheduler|proxy\.key/);
+  const details = panel.locator('details');
+  assert.equal(await details.evaluate(el => el.open), false);
+  await details.locator('summary').click();
+  await details.getByText(windows ? 'Windows 任务计划程序' : 'macOS LaunchAgent').waitFor();
+  await details.getByText(windows ? 'Rockfox Camp Server' : 'com.rockfox.camp.server').waitFor();
+  const toggle = panel.getByRole('switch', { name: '登录时自动启动' });
+  await toggle.waitFor();
+  assert.equal(await toggle.getAttribute('aria-checked'), 'false');
+  const requests = system.requests;
+  for (const approved of [false, true, true]) {
+    const before = system.enabled;
+    system.dialog = Promise.withResolvers();
+    try {
+      if (approved) await toggle.click();
+      else {
+        await toggle.focus();
+        await page.keyboard.press('Space');
+      }
+      await panel.getByText(/请在本机系统弹窗中确认/).waitFor();
+      assert.equal(await toggle.getAttribute('aria-checked'), String(before));
+      assert.equal(await toggle.getAttribute('aria-disabled'), 'true');
+      await page.keyboard.press('Enter');
+    } finally { system.dialog.resolve(approved); }
+    const expected = approved ? !before : before;
+    await panel.getByText(approved ? /当前服务不受影响/ : /已取消/).waitFor();
+    assert.equal(system.enabled, expected);
+    assert.equal(await toggle.getAttribute('aria-checked'), String(expected));
+    assert(await details.evaluate(el => el.open));
+    if (!approved) assert(await toggle.evaluate(el => el === document.activeElement));
+  }
+  assert.equal(system.requests, requests + 3);
+  const folders = system.folders;
+  const opened = page.waitForResponse(response => response.url().endsWith('/system/open-directory'));
+  await panel.getByRole('button', { name: '打开目录' }).click();
+  assert.equal((await opened).status(), 200);
+  assert.equal(system.folders, folders + 1);
+  assert(await panel.locator('dd, button').evaluateAll(nodes => nodes.every(el => el.scrollWidth <= el.clientWidth + 1)));
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+}
+
 async function check(browser, viewport) {
   const page = await browser.newPage({ viewport });
   page.setDefaultTimeout(15000);
@@ -174,6 +238,7 @@ async function check(browser, viewport) {
     await page.goto(`${gateway.url}/admin#${view}`);
     await page.getByRole('heading', { level: 1, name: heading, exact: true }).waitFor();
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), view);
+    if (view === 'settings') await checkServiceSettings(page, macSystem);
     if (view === 'overview') {
       const readMark = async selector => {
         const logo = await page.locator(selector).evaluate(async img => {
@@ -704,8 +769,10 @@ async function checkWindows(browser) {
   const home = join(root, `windows-${engine}-home`);
   let running = false;
   let startRestricted = false;
+  const system = systemFixture();
+  system.verified = false;
   const windows = await startGateway({ port: 0, key: 'fixture', directory: state, home,
-    platform: 'win32', env: {}, providers, audit: async () => {},
+    platform: 'win32', env: {}, providers, audit: async () => {}, system,
     clientHubOptions: { arch: 'x64', detect: async ({ id }) => {
       probes.push(id);
       return { status: 'installed', version: '26.1215.2850.0', running,
@@ -729,10 +796,14 @@ base_url = "${windows.url}/github/v1"
     const commands = page.locator('details.system-commands');
     await commands.locator('summary').click();
     const command = await commands.locator('pre').first().textContent();
-    assert(command.includes("$env:COPILOT_PROXY_HOME = '"));
+    assert(command.includes("$env:ROCKFOX_CAMP_HOME = '"));
     assert(command.includes(state.replaceAll("'", "''")));
     assert.match(command, /cli\.mjs' serve --port \d+/);
-    await page.locator('.setting-row').filter({ hasText: '登录启动' }).getByText('未核验', { exact: true }).waitFor();
+    await page.locator('.service-panel').getByText('未核验', { exact: true }).waitFor();
+    assert.equal(await page.getByRole('switch').count(), 0);
+    system.verified = true;
+    await page.locator('.service-panel').getByRole('button', { name: '重新检测' }).click();
+    await checkServiceSettings(page, system, true);
     await page.goto(`${windows.url}/admin#diagnostics`);
     await page.locator('#diagnosticAction').waitFor();
     const filters = await page.locator('#diagnosticAction option').evaluateAll(options => options.map(option => option.value));

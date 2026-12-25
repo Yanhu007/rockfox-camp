@@ -3,7 +3,7 @@ import { chmod, copyFile, lstat, mkdir, mkdtemp, readFile, realpath, rename, rm,
 import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
-import { ProxyError, writePrivate } from '../../state.mjs';
+import { productDirectory, ProxyError, writePrivate } from '../../state.mjs';
 import { runPowerShell } from '../../windows.mjs';
 import { stateId } from '../control-client/index.mjs';
 import { CONTROL_VERSION, STATE_FORMAT } from '../contracts/operations.mjs';
@@ -17,10 +17,9 @@ const source = resolve(import.meta.dirname, '..', '..');
 export const packaged = manifest.name === CLI_PACKAGE && !manifest.private;
 
 export async function runtimeRoot(directory, { home = homedir(), env = process.env } = {}) {
-  const base = windows ? env.LOCALAPPDATA || join(home, 'AppData', 'Local')
-    : process.platform === 'darwin' ? join(home, 'Library', 'Application Support') : join(home, '.local', 'share');
+  const base = productDirectory(process.platform, env, home);
   if (!isAbsolute(base)) throw new ProxyError('RUNTIME_DIRECTORY_UNSAFE', 403);
-  return join(base, 'Rockfox', 'CampServer', await stateId(directory));
+  return join(base, 'Server', await stateId(directory));
 }
 
 async function privateRoot(root) {

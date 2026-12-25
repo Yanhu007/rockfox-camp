@@ -108,17 +108,22 @@ async function appCommand(home, install, ...args) {
   return reply.data;
 }
 
-async function isolatedServer(runtime, home, directory, port = 0, validate = false) {
+// Do not set a state override here: the installed CLI, App and Server must agree on the platform default.
+function defaultState(home) {
+  return join(windows ? home : join(home, 'Library', 'Application Support'), 'Rockfox', 'Camp', 'State');
+}
+
+async function isolatedServer(runtime, home, port = 0, validate = false) {
   const { startCampServer } = await import(pathToFileURL(join(runtime, 'packages', 'server', 'runtime.mjs')));
   return startCampServer({
-    directory, home, env: {}, port, validate, notify: async () => {},
+    home, env: desktopEnvironment(home), port, validate, notify: async () => {},
     providers: { setCatalogChangeListener() {}, startCatalogRefresh() {}, close() {}, providerDefinitions: () => [] },
   });
 }
 
 async function verifyWindow(home, install, { reuse = false, existing } = {}) {
   const env = desktopEnvironment(home);
-  const directory = env.COPILOT_PROXY_HOME;
+  const directory = defaultState(home);
   const { binary, runtime, node } = desktopPaths(install);
   assert.equal(await nativeTarget(binary), target);
   assert.equal(await nativeTarget(node), target);
@@ -131,7 +136,7 @@ async function verifyWindow(home, install, { reuse = false, existing } = {}) {
   assert.equal(diagnosis.dependencies.m365Broker, windows ? true : null);
   if (!reuse && !existing) await assert.rejects(access(directory), { code: 'ENOENT' });
   const { serviceStatus } = await import(pathToFileURL(join(runtime, 'packages', 'bootstrap', 'service.mjs')));
-  const server = existing ?? await isolatedServer(runtime, home, directory);
+  const server = existing ?? await isolatedServer(runtime, home);
   const loaded = Promise.withResolvers();
   const responses = channel('http.server.response.finish');
   const observe = ({ request, response }) => {
@@ -166,10 +171,10 @@ async function verifyWindow(home, install, { reuse = false, existing } = {}) {
 
 async function verifyAppUpgrade(home, install, port) {
   const env = desktopEnvironment(home);
-  const directory = env.COPILOT_PROXY_HOME;
+  const directory = defaultState(home);
   const prefix = join(home, 'previous-cli');
   await mkdir(prefix);
-  const previous = cliInstallation(prefix, directory, home);
+  const previous = cliInstallation(prefix, undefined, home);
   previous.install(resolve(from));
   const old = await verifyPayload(previous.root, baseline.version, baseline.revision);
   assert.equal(old.payloadSha256, baseline.payloadSha256);
@@ -182,7 +187,8 @@ async function verifyAppUpgrade(home, install, port) {
   const options = {
     directory, home, env, port,
     async launchServer({ runtime, port, validate }) {
-      server = await isolatedServer(runtime.slot, home, directory, port, validate);
+      assert.equal(runtime.directory, await realpath(directory));
+      server = await isolatedServer(runtime.slot, home, port, validate);
       return { pid: process.pid };
     },
   };
@@ -218,9 +224,9 @@ async function verifyAppUpgrade(home, install, port) {
 for (const first of mixed ? ['cli', 'app'] : ['app']) {
   const home = await desktopHome('camp-installer-');
   const install = join(home, windows ? 'app' : 'Rockfox Camp.app');
-  const directory = join(home, 'state');
+  const directory = defaultState(home);
   const prefix = join(home, 'cli');
-  const cli = cliInstallation(prefix, directory, home);
+  const cli = cliInstallation(prefix, undefined, home);
   let retained;
   try {
     if (mixed) await mkdir(prefix);
@@ -257,7 +263,7 @@ for (const first of mixed ? ['cli', 'app'] : ['app']) {
         console.log(`${target}: App upgrade, CLI rollback and service survival after removing both source installations verified.`);
       }
       assert.equal((await cli.command('status')).status, 'stopped');
-      const server = await isolatedServer(cli.root, home, directory);
+      const server = await isolatedServer(cli.root, home);
       try { assert.equal((await cli.command('clients', 'catalog', '--all')).entries.length, 6); }
       finally { await server.close(); }
       cli.uninstall();

@@ -1,6 +1,6 @@
 # 本机部署、验收与回滚
 
-适用于从独立 `.tgz` 安装 Rockfox Camp。需要制作包时先看 [CI 与发布规范](ci-and-release.md)。持久服务必须使用固定安装路径，不能依赖源码工作树、临时目录或其他应用的 Node。
+适用于从独立 `rockfox-camp-cli` 候选包安装 Rockfox Camp。使用 `npm run pack:cli` 制作归档，详见 [CI 与发布规范](ci-and-release.md)。持久服务必须使用固定安装路径，不能依赖源码工作树、临时目录或其他应用的 Node。桌面应用内置同一份服务，无需另装 CLI。
 
 ## 安装前
 
@@ -9,38 +9,38 @@
 | 运行时 | 独立 Node.js ≥ 22.12.0、npm | 独立 Node.js ≥ 22.12.0、npm |
 | GitHub | `gh` 在 PATH 中，使用获授权的主机与账户 | 同左 |
 | M365 | 不支持；`M365_PROVIDER_DISABLED` 是预期结果 | 实验性支持，需官方 MSAL Native Broker、交互登录和组织要求的设备合规 |
-| 默认状态目录 | `~/Library/Application Support/copilot-llm-proxy` | `%APPDATA%\copilot-llm-proxy` |
+| 默认状态目录 | `~/Library/Application Support/Rockfox/Camp/State` | `%LOCALAPPDATA%\Rockfox\Camp\State` |
 | 登录启动 | 当前用户 LaunchAgent | 当前用户计划任务 |
 
-Linux 客户端适配为实验性支持。使用 Node.js ≥ 22.12、`gh` 和当前用户图形会话；新部署建议显式设置 `COPILOT_PROXY_HOME` 为私有持久目录，升级时不要改变已有目录。VS Code 使用 `${XDG_CONFIG_HOME:-$HOME/.config}/Code/User/chatLanguageModels.json`。不支持 M365 Broker。
+Linux 客户端适配为实验性支持。使用 Node.js ≥ 22.12、`gh` 和当前用户图形会话；默认状态目录为 `~/.local/share/Rockfox/Camp/State`，也可用 `ROCKFOX_CAMP_HOME` 指定私有持久目录。VS Code 使用 `${XDG_CONFIG_HOME:-$HOME/.config}/Code/User/chatLanguageModels.json`。不支持 M365 Broker。
 
 1. 从可信渠道取得对应版本的安装包和发布方提供的 SHA-256。升级已有服务时先看[升级与回滚](#升级与回滚)。
 2. 确认预期端口（默认 `18189`）没有被另一个网关占用。使用当前用户的私有目录，macOS 检查目录 `0700` 和敏感文件 `0600`，Windows 检查实际 ACL。
-3. **首次启动前也要检查已有客户端。** `serve` 会在启动和定时刷新时发现账户，目录变化可能改写受管 Codex 模型文件或匹配的 VS Code 单端点模型组。先私下备份这些文件。`COPILOT_PROXY_HOME` 只改网关状态目录，不隔离 `gh`、Broker 或客户端配置。
+3. **首次启动前也要检查已有客户端。** `serve` 会在启动和定时刷新时发现账户，目录变化可能改写受管 Codex 模型文件或匹配的 VS Code 单端点模型组。先私下备份这些文件。`ROCKFOX_CAMP_HOME` 只改网关状态目录，不隔离 `gh`、Broker 或客户端配置。
 
 ## 设置路径并校验安装包
 
-按平台选择一段命令，将 `ARCHIVE` 设为安装包的绝对路径。若已设置 `COPILOT_PROXY_HOME`，确认它指向原有状态目录。
+按平台选择一段命令，将 `ARCHIVE` 设为安装包的绝对路径。状态目录更名不自动读取原目录；从旧品牌版本切换前，参见[命名改造与回退](camp-naming.md)。
 
 **macOS（终端）**
 
 ```sh
-ARCHIVE='/absolute/path/rockfox-camp-X.Y.Z.tgz'
-export COPILOT_PROXY_HOME="${COPILOT_PROXY_HOME:-$HOME/Library/Application Support/copilot-llm-proxy}"
-APP="$COPILOT_PROXY_HOME/app"
-CLI="$APP/node_modules/rockfox-camp/cli.mjs"
+ARCHIVE='/absolute/path/rockfox-camp-cli-X.Y.Z.tgz'
+export ROCKFOX_CAMP_HOME="${ROCKFOX_CAMP_HOME:-$HOME/Library/Application Support/Rockfox/Camp/State}"
+APP="$HOME/Library/Application Support/Rockfox/Camp/CLI"
+CLI="$APP/node_modules/rockfox-camp-cli/cli.mjs"
 shasum -a 256 "$ARCHIVE"
 ```
 
 **Windows（PowerShell）**
 
 ```powershell
-$ARCHIVE = 'C:\packages\rockfox-camp-X.Y.Z.tgz'
-if (-not $env:COPILOT_PROXY_HOME) {
-    $env:COPILOT_PROXY_HOME = Join-Path $env:APPDATA 'copilot-llm-proxy'
+$ARCHIVE = 'C:\packages\rockfox-camp-cli-X.Y.Z.tgz'
+if (-not $env:ROCKFOX_CAMP_HOME) {
+    $env:ROCKFOX_CAMP_HOME = Join-Path $env:LOCALAPPDATA 'Rockfox\Camp\State'
 }
-$APP = Join-Path $env:COPILOT_PROXY_HOME 'app'
-$CLI = Join-Path $APP 'node_modules\rockfox-camp\cli.mjs'
+$APP = Join-Path $env:LOCALAPPDATA 'Rockfox\Camp\CLI'
+$CLI = Join-Path $APP 'node_modules\rockfox-camp-cli\cli.mjs'
 Get-FileHash -Algorithm SHA256 -LiteralPath $ARCHIVE
 ```
 
@@ -79,7 +79,7 @@ node "$CLI" serve --port 18189
 macOS 可用 [README 中的鉴权健康检查](../README.md#daily-operations-and-upgrades)。Windows PowerShell 示例只输出健康结果：
 
 ```powershell
-$KeyPath = Join-Path $env:COPILOT_PROXY_HOME 'proxy.key'
+$KeyPath = Join-Path $env:ROCKFOX_CAMP_HOME 'proxy.key'
 Invoke-RestMethod -Uri 'http://127.0.0.1:18189/health' -TimeoutSec 10 -Headers @{
     'x-api-key' = (Get-Content -Raw -LiteralPath $KeyPath).Trim()
 }
@@ -122,7 +122,7 @@ VS Code 需要手动完成接入。选择供应商后，按指引在 VS Code 添
 
 Antigravity 使用 `openai` Enterprise Gateway，仅提供支持 Chat 的 Gemini。新配置默认使用「统一 Gateway」，按 `供应商/账户/原始模型ID` 区分同名模型，不展示默认别名。也可明确指定账户并使用原始 ID。若统一目录不完整，先刷新或手动指定健康账户，不自动回退。两种模式均需要 OpenSSL。不要把 `BASE` 或 `proxy.key` 填入 Google 个人密钥设置。网关模式与 Google 登录互斥，遇到托管冲突请联系管理员。后台不会代为退出 Google 登录。
 
-Antigravity 的「详情」显示各自的配置路径和目标。「仅保存」在 Rockfox 状态目录分别写入 `antigravity-app.json` 和 `antigravity-cli.json`，只保存供应商、账户和可选的模型 ID。替换前创建带时间戳的独立备份；「备份恢复」也能预览和恢复旧版 `.bak`。恢复不会重启客户端或修改 Google 设置。已配置后打开「配置」，不改选择即可「启动 App」「重启 App」或「新建会话」。打开抽屉不会自动启动或重启。也可使用[手动启动命令](../README.md#google-antigravity-app-and-cli)，沿用服务的 `COPILOT_PROXY_HOME`。桌面版启动后可关闭启动终端，交互式 CLI 保留自己的终端。
+Antigravity 的「详情」显示各自的配置路径和目标。「仅保存」在 Rockfox 状态目录分别写入 `antigravity-app.json` 和 `antigravity-cli.json`，只保存供应商、账户和可选的模型 ID。替换前创建带时间戳的独立备份；「备份恢复」也能预览和恢复旧版 `.bak`。恢复不会重启客户端或修改 Google 设置。已配置后打开「配置」，不改选择即可「启动 App」「重启 App」或「新建会话」。打开抽屉不会自动启动或重启。也可使用[手动启动命令](../README.md#google-antigravity-app-and-cli)，沿用服务的 `ROCKFOX_CAMP_HOME`。桌面版启动后可关闭启动终端，交互式 CLI 保留自己的终端。
 
 **首次升级注意：** 旧版本启动的 App 可能仍和 LaunchAgent 同属一个进程组，旧的临时地址也无法复用。升级前请先保存工作、正常退出旧 App，更新服务后从 Rockfox 重新启动一次。此后 App 独立运行，关闭客户端不会停止 HTTPS 入口。保持网关状态目录和 HTTP 端口不变，服务重启后即可复用原来的 HTTPS 地址和授权。中断的请求不会自动重放，待服务恢复后重试即可。
 
@@ -138,7 +138,7 @@ Antigravity 的「详情」显示各自的配置路径和目标。「仅保存�
 
 ### 独立候选包的运行目录
 
-`rockfox-camp-cli` 和桌面应用首次明确启动服务时，先验证已有实例；如需新建，则按用户及实际状态目录取得启动锁，复核端口，再将独立 Node、公共载荷及 Windows 生产依赖保存到版本目录。新副本只复制本机架构的 MSAL 原生库，不改已有副本或 npm 安装目录。Windows 根目录为 `%LOCALAPPDATA%\Rockfox\CampServer\<目录标识>`，macOS 为 `~/Library/Application Support/Rockfox/CampServer/<目录标识>`。这是可执行文件目录，不存储网关密钥、账户或客户端配置。首次运行需要额外磁盘空间；单独卸载 CLI 或 App 不删除它。
+`rockfox-camp-cli` 和桌面应用首次明确启动服务时，先验证已有实例；如需新建，则按用户及实际状态目录取得启动锁，复核端口，再将独立 Node、公共载荷及 Windows 生产依赖保存到版本目录。新副本只复制本机架构的 MSAL 原生库，不改已有副本或 npm 安装目录。Windows 根目录为 `%LOCALAPPDATA%\Rockfox\Camp\Server\<目录标识>`，macOS 为 `~/Library/Application Support/Rockfox/Camp/Server/<目录标识>`。这是可执行文件目录，不存储网关密钥、账户或客户端配置。首次运行需要额外磁盘空间；单独卸载 CLI 或 App 不删除它。
 
 `current` 是指向 `versions` 中已选版本的目录联接或符号链接。固定入口使用 `current` 下的 `node.exe`（macOS 为 `node`）和 `packages/bootstrap/launcher.mjs`；加 `--check` 仅复核绑定、端口及内容摘要，不启动服务。`start` 未指定端口时使用已保存的端口；遇到不同端口、目录身份错误、内容损坏或不兼容状态，先核对服务和安装目录，不删除私人数据、不自动降级。前台 `serve` 仍由当前终端管理。此机制不会自行修改原有计划任务或 LaunchAgent。
 
@@ -150,20 +150,25 @@ Antigravity 的「详情」显示各自的配置路径和目标。「仅保存�
 
 异常断电后若发现 `switch-back` 残留，先核实没有运行中的实例，并检查 `current` 和 `switch-back` 指向的本机版本、端口和状态目录。不要覆盖未知目标；仅在原版本核验无误后恢复原目录链接。用户数据不会随版本切换自动倒回；仅在确认损坏且状态格式兼容时，从私有备份恢复必要文件并保留原权限。
 
-### 迁移已有登录启动项
+### 设置登录启动
 
-安装版先运行 `rockfox-camp service startup --json`。它检查原状态目录对应的启动项，不加载或替换任务，不输出任务 XML、个人路径或账户资料。`kind` 为 `none`（未登记）、`managed`（指向固定入口）、`legacy`（可识别的旧版）或 `unverified`（不能安全接管）。Windows 核对任务所有者、普通权限、交互式登录触发器和唯一启动动作；macOS 核对用户 plist、标签、参数及状态目录。遇到未知动作、非本用户或目录不符时不要删除或覆盖。
+从旧品牌版本切换时，先按[切换方案](camp-naming.md)备份、停用原登录项并停止原服务。新版不探测旧名或迁移旧数据。端口已占用时先核对占用者，不强停、不换端口。
 
-只在 `legacy` 时迁移。先保存工作并确认没有活跃请求或安装任务。前台用 `Ctrl+C` 正常退出；Windows 的旧监控任务按[专项手册](windows-m365-best-practices.md)核对，macOS 先按下文卸载已加载的旧 LaunchAgent。保留原任务定义、plist 和状态文件。仍有监听者或旧任务在运行时，迁移命令不会强制结束进程或发送密钥。
+1. 如正在运行前台 `serve`，先在原终端按 `Ctrl+C`。从安装版桌面应用启动本机服务，或用下面的 `setup` 创建独立服务副本。只安装软件不会启用登录启动。
+2. 在「系统信息 → 后台服务」查看当前是否运行，点击「登录时自动启动」。在**本机系统弹窗**中确认；取消、超时或无法弹窗都不会写入。看到开关变为「已开启」才表示已登记。关闭仅影响下次登录，不停止当前服务，也不改变系统菜单。
+3. 「打开目录」只打开本机服务的数据目录，不读取或复制密钥。展开「高级信息」可核对启动方式、任务名或标签、端口、数据和运行目录。显示「未核验」时先核对用户、目录和权限，再点「重新检测」，不要覆盖同名未知项。
 
 ```sh
-rockfox-camp service migrate --plan --json
-rockfox-camp service migrate --apply PLAN_ID --no-input --json
+node "$CLI" setup
+node "$CLI" service startup --json
+node "$CLI" service startup --set on
 ```
 
-核对端口、版本、登录启动开关和影响后，替换 `PLAN_ID`。交互模式可直接运行 `service migrate` 查看摘要并确认。它备份私有状态及原启动定义，复用原端口和身份，验证候选服务后才更新登录入口。Windows 保留原触发器与开关；macOS 保留原 PATH，使用固定启动器并仅在异常退出时拉起。迁移成功启动一次当前服务，不意味着下次登录一定自启。失败时恢复可确认的原登记并保持原服务停止；若检测到并发修改或无法确认恢复，按 `RUNTIME_RECOVERY_REQUIRED` 提示核对 `service-backups/<备份 ID>/login-startup`，不覆盖未知设置。它是私有的原任务 XML 或 plist，不要上传。
+全局安装时把 `node "$CLI"` 换成 `rockfox-camp`。关闭使用 `service startup --set off`；非交互写入需要 `--confirm`。CLI 及内置桌面设置在本机确认，不需要网页弹窗。`service startup --json` 只读，不输出任务 XML、私有路径或账户。`kind` 为 `none`（未登记）、`managed`（已核验）或 `unverified`（无法安全确认）。`enabled` 代表启动项开关，不是进程状态。
 
-仅修改**下次登录**行为用 `rockfox-camp service startup --set on` 或 `--set off`。首次启用前先 `setup`；非交互操作需要 `--confirm`。不会在当前会话自动停止或重新启动服务。macOS 此处报告用户 LaunchAgent 文件的登记状态，不代表当前已加载，也不覆盖系统禁用策略。现有 `install-service` 和下文的手动方法适用于旧式部署，请勿重复登记。
+**Windows** 在任务计划程序库根目录登记 `Rockfox Camp Server`。使用当前用户、交互式登录和普通权限，唯一动作是调用 `current\start-camp-server.vbs`，不接收外部 Node 或脚本参数。禁用后保留已核验的任务。参见 [Windows 专项实践](windows-m365-best-practices.md)。
+
+**macOS** 在 `~/Library/LaunchAgents/com.rockfox.camp.server.plist` 登记当前用户的 LaunchAgent，指向 `current/node` 和 `current/packages/bootstrap/launcher.mjs`。登录加载，异常退出才重启；关闭只移除已核验的登记文件。文件登记不代表当前已加载，也不覆盖系统禁用策略。
 
 ### 桌面设置
 
@@ -175,25 +180,9 @@ rockfox-camp service migrate --apply PLAN_ID --no-input --json
 
 **启动本机服务**控制下次登录后能否直接调用模型，**显示系统菜单**仅启动带 `--menu-only` 的桌面应用，不弹出工作台，也不代为开启服务。两项都不会在安装时自动打开。调试版不登记临时应用路径。卸载桌面应用前可单独关闭菜单自启，保留 CLI 和服务。
 
-应用自带 Node，不要求安装 npm。设置页可重新检测依赖、预览迁移、切换或回退已托管版本、按实例停止服务，并在停机时[修复服务副本](cli.md#诊断与修复)。Windows 加载 Broker 模块不代表登录成功；macOS 按现有策略不启用 Microsoft 365。系统操作只允许从应用内置设置页发起，浏览器工作台不能操作系统登录项。
+应用自带 Node，不要求安装 npm。设置页可重新检测依赖、切换或回退已托管版本、按实例停止服务，并在停机时[修复服务副本](cli.md#诊断与修复)。Windows 加载 Broker 模块不代表登录成功；macOS 按现有策略不启用 Microsoft 365。工作台不能调用原生设置接口或变更系统菜单；只有上文限定的服务登录开关可在工作台发起，经独立系统弹窗确认后生效。
 
 操作预览默认聚焦「取消」。按 Esc 取消并返回原操作，或用 Tab 移到「确认执行」。一旦开始执行，不能用 Esc 撤回；请等待结果后再操作。
-
-### 旧式部署
-
-先用 `Ctrl+C` 停止前台实例，避免端口冲突。配置持久启动后重新完成验收，不能只看任务状态。
-
-**macOS**：从永久安装的 CLI 生成配置。`install-service` 只备份并写入 plist，不自动加载。已有服务需先卸载旧实例再加载。
-
-```sh
-node "$CLI" install-service --port 18189
-launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.kosmos.copilot-llm-proxy.plist"
-launchctl print "gui/$(id -u)/com.kosmos.copilot-llm-proxy"
-```
-
-停止并卸载当前服务用 `launchctl bootout "gui/$(id -u)/com.kosmos.copilot-llm-proxy"`。plist 仍在时下次登录可能重新启动。Node、CLI 路径、端口或状态目录改变后重新生成并加载。
-
-**Windows**：`install-service` 不适用。在任务计划程序库根目录创建名为 `Rockfox M365 LLM Gateway` 的当前用户登录触发任务，使用普通权限、交互登录上下文和固定的 Node、CLI 绝对路径，参数为 `"<CLI>" serve --port 18189`。保证状态目录和 PATH 与前台一致，避免重复实例，不使用 SYSTEM。后台只核验该名称的标准任务，不将其他名称或任务运行状态当作登录启动已启用。详见 [Windows M365 专项实践](windows-m365-best-practices.md)。
 
 ## 常见故障
 

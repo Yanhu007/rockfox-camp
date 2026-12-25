@@ -9,6 +9,9 @@ export const PORTAL_PAGES = ['overview', 'connections', 'models', 'clients', 'us
 const routes = [
   ['overview', 'GET', 'state', 'read'],
   ['health', 'GET', 'health-analysis', 'read'],
+  ['service.startup', 'GET', 'service/startup', 'read'],
+  ['service.startup.set', 'POST', 'service/startup', 'write', 'enabled confirm'],
+  ['system.openDirectory', 'POST', 'system/open-directory', 'launch', 'confirm'],
   ['accounts.list', 'GET', 'providers/accounts', 'read', 'provider refresh'],
   ['accounts.default', 'POST', 'providers/accounts/default', 'write', 'provider account confirm'],
   ['accounts.assign', 'POST', 'providers/accounts/assign', 'write', 'provider account confirm'],

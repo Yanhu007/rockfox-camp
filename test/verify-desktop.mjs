@@ -21,8 +21,8 @@ if (Object.keys(values).length && (!['cli', 'app'].includes(values.first) || !va
   throw new Error('Specify both installed candidates and their installation order');
 }
 const home = await desktopHome('camp-webview-');
-const env = { ...desktopEnvironment(home), CAMP_WEBVIEW_TEST_ID: String(process.pid) };
-const directory = env.COPILOT_PROXY_HOME;
+const directory = join(home, 'state');
+const env = { ...desktopEnvironment(home), ROCKFOX_CAMP_HOME: directory, CAMP_WEBVIEW_TEST_ID: String(process.pid) };
 const descriptor = join(directory, 'camp-control.json');
 
 const cli = mixed && cliInstallation(values['cli-prefix'], directory, home);

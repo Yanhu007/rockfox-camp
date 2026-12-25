@@ -216,31 +216,3 @@ export function runPowerShell(script, { vars, input, timeout } = {}) {
     child.stdin.end(input);
   });
 }
-
-export const WINDOWS_LOGIN_TASK = 'Rockfox M365 LLM Gateway';
-
-export async function windowsLoginTask() {
-  try {
-    const status = await runPowerShell(`
-      function Get-Sid($user) {
-        if ($user -match '^S-1-') { return $user }
-        return [Security.Principal.NTAccount]::new($user).Translate([Security.Principal.SecurityIdentifier]).Value
-      }
-      $task = Get-ScheduledTask -TaskPath '\\' | Where-Object TaskName -eq $env:ROCKFOX_TASK
-      if (!$task) { 'not_configured'; return }
-      $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-      if ((Get-Sid $task.Principal.UserId) -ne $sid) { 'not_configured'; return }
-      $triggers = @($task.Triggers | Where-Object {
-        $_.CimClass.CimClassName -eq 'MSFT_TaskLogonTrigger' -and
-        (!$_.UserId -or (Get-Sid $_.UserId) -eq $sid)
-      })
-      if (!$triggers.Count) { 'not_configured'; return }
-      if ($task.Settings.Enabled -and @($triggers | Where-Object Enabled).Count) { 'enabled' }
-      else { 'disabled' }
-    `, { vars: { ROCKFOX_TASK: WINDOWS_LOGIN_TASK } });
-    if (['enabled', 'disabled', 'not_configured'].includes(status)) return status;
-  } catch {
-    // Unavailable Task Scheduler access is not evidence that the task is missing.
-  }
-  return 'unknown';
-}

@@ -19,7 +19,6 @@ pub enum Action {
     ServiceOff,
     Doctor,
     Stop,
-    Migrate,
     Repair,
     Update,
     Rollback,
@@ -76,7 +75,6 @@ pub async fn settings_action(
             }
             action => {
                 let verb = match action {
-                    Action::Migrate => "migrate",
                     Action::Repair => "repair",
                     Action::Update => "update",
                     Action::Rollback => "rollback",
@@ -100,7 +98,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_the_bundled_settings_document_can_change_startup() {
+    fn only_the_bundled_settings_document_can_invoke_native_settings() {
         assert!(local(
             &Url::parse(&format!("{RECOVERY}/settings.html")).unwrap()
         ));

@@ -11,7 +11,6 @@ const notices = {
   RUNTIME_DAMAGED: ['服务运行文件已变化', '打开「桌面设置」，检查并修复服务副本。不会删除用户数据。'],
   RUNTIME_INCOMPATIBLE: ['已安装服务版本不兼容', '请核对已安装版本并安全升级，不要删除已有配置。'],
   RUNTIME_DIRECTORY_UNSAFE: ['无法安全访问服务目录', '请检查当前用户的安装目录权限后重试。'],
-  LEGACY_MIGRATION_REQUIRED: ['检测到旧版登录启动项', '请先正常停止旧服务，再到「桌面设置」预览迁移。不会自动覆盖现有启动项。'],
   STARTUP_UNVERIFIED: ['无法核对登录启动项', '请先检查当前用户的登录启动设置。未修改系统任务或更换端口。'],
   STARTUP_INSPECTION_FAILED: ['无法检查登录启动设置', '请检查当前用户的任务计划程序或 LaunchAgent 权限，然后重新检测。'],
   SERVER_START_FAILED: ['本机服务未能启动', '请检查当前用户的数据目录和访问权限，然后重试。'],

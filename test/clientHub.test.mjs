@@ -19,37 +19,6 @@ async function fixture(t) {
   return { home, directory: home, platform: 'darwin', arch: 'arm64', env: {} };
 }
 
-test('Windows scheduled launcher retries interrupted Node and preserves the state directory', {
-  skip: process.platform !== 'win32',
-}, async t => {
-  const { home } = await fixture(t);
-  const app = join(home, 'app', 'node_modules', 'rockfox-camp');
-  await mkdir(app, { recursive: true });
-  const script = join(home, 'start-gateway.ps1');
-  await writeFile(script, await readFile(new URL('../start-gateway.ps1', import.meta.url)));
-  const launcher = join(home, 'start-gateway-hidden.vbs');
-  await writeFile(launcher, await readFile(new URL('../start-gateway-hidden.vbs', import.meta.url)));
-  await writeFile(join(app, 'cli.mjs'), `
-    import { existsSync, writeFileSync } from 'node:fs';
-    import assert from 'node:assert/strict';
-    assert.equal(process.cwd(), process.env.COPILOT_PROXY_HOME);
-    assert.deepEqual(process.argv.slice(2), ['serve', '--port', '18189']);
-    assert(!process.env.GH_TOKEN && !process.env.GITHUB_TOKEN);
-    if (!existsSync('attempt')) {
-      writeFileSync('attempt', '');
-      process.exit(-1073741510);
-    }
-    console.log('recovered');
-  `);
-  const run = node => execFileSync('wscript.exe', ['//B', '//NoLogo', launcher, node], {
-    env: { ...process.env, GH_TOKEN: 'fixture', GITHUB_TOKEN: 'fixture' }, timeout: 25000,
-  });
-  assert.throws(() => run(join(home, 'missing.exe')), error => error.status === 1);
-  run(process.execPath);
-  assert.equal((await readFile(join(home, 'service.stdout.log'), 'utf8')).trim(), 'recovered');
-  assert.match(await readFile(join(home, 'service.stderr.log'), 'utf8'), /0xC000013A, failure 1/);
-});
-
 test('platform catalog respects managed settings, XDG and platform installation boundaries', async t => {
   const base = await fixture(t);
   const context = { ...base, platform: 'win32', arch: 'x64', home: 'C:\\Users\\demo' };

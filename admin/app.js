@@ -106,6 +106,10 @@ const store = {
   selectedGithubAccount: null,
   loadingModels: new Set(),
   refreshing: false,
+  startup: null,
+  startupSeq: 0,
+  changingStartup: false,
+  startupMessage: '',
   currentLog: null,
   drawerSeq: 0,
   clientPreview: null,
@@ -203,6 +207,7 @@ function navigate(view) {
   if (view === 'diagnostics') {
     ensureLogs();
   }
+  if (view === 'settings') void refreshStartup();
   if (view === 'usage') {
     ensureUsagePage();
   }
@@ -311,6 +316,7 @@ async function loadState({ silent = false, automatic = false, clientRefresh } = 
     }
     renderCurrent();
     if (recovered) void clientHub.reconnect();
+    if (store.view === 'settings') void refreshStartup();
     if (store.view === 'clients') void refreshClients(clientRefresh);
     if (store.view === 'overview') ensureOverviewUsage();
     if (store.view === 'usage') ensureUsagePage();
@@ -656,8 +662,12 @@ function renderCurrent() {
   const active = document.activeElement;
   const preserve = page.dataset.view === store.view && page.contains(active);
   const scroll = page.scrollTop;
+  const expanded = [...page.querySelectorAll('.settings-grid details[id][open]')].map(item => item.id);
   page.dataset.view = store.view;
   elements.page.innerHTML = renderers[store.view]();
+  if (store.view === 'settings') {
+    for (const id of expanded) document.getElementById(id).open = true;
+  }
   elements.page.scrollTop = scroll;
   if (preserve && active !== page) {
     const replacement = active.id ? document.getElementById(active.id)
@@ -1063,7 +1073,7 @@ function renderClients() {
       <div class="client-api-base"><strong>Base URL</strong><code>${esc(base)}</code>
         <button class="button secondary small" data-action="copy-text" data-text="${esc(base)}">${icon('copy')}复制地址</button>
       </div>
-      <p><strong>API Key</strong>　使用私有状态目录中的 <code>proxy.key</code>，仅在受信任客户端的密钥栏填写，不要使用上游令牌。控制台不显示或复制密钥。</p>
+      <p><strong>API Key</strong>　使用私有数据目录中的 <code>proxy.key</code>，仅在受信任客户端的密钥栏填写，不要使用上游令牌。控制台不显示、复制或轮换密钥。</p>
       <p><strong>模型 ID</strong>　从 <a href="#models">模型目录</a> 或 <code>GET /v1/models</code> 复制完整 ID，格式为 <code>供应商/账户/模型</code>。</p>
       <details><summary>接入示例 · OpenAI 与 Anthropic</summary>
         <p>OpenAI 兼容客户端使用上方 Base URL，按模型支持的协议调用 <code>POST /v1/responses</code> 或 <code>POST /v1/chat/completions</code>。</p>
@@ -1357,25 +1367,102 @@ async function ensureLogs(force = false, automatic = false) {
   if (store.view === 'diagnostics') renderCurrent();
 }
 
+async function refreshStartup() {
+  if (store.changingStartup) return;
+  const seq = ++store.startupSeq;
+  try {
+    const result = await api('/admin/api/service/startup', { signal: AbortSignal.timeout(50_000) });
+    if (seq !== store.startupSeq) return;
+    if (result.status !== store.startup?.status) store.startupMessage = '';
+    store.startup = result;
+  } catch (error) {
+    if (seq !== store.startupSeq) return;
+    store.startup = { status: 'unknown', issue: error.code || 'STARTUP_INSPECTION_FAILED' };
+    store.startupMessage = '';
+  }
+  if (store.view === 'settings') renderCurrent();
+}
+
+async function changeStartup() {
+  if (!store.startup?.canChange || store.changingStartup || !elements.offline.hidden) return;
+  const enabled = store.startup.status !== 'enabled';
+  store.startupSeq++;
+  store.changingStartup = true;
+  store.startupMessage = '请在本机系统弹窗中确认。30 秒内未确认将自动取消。';
+  renderCurrent();
+  try {
+    const result = await post('/admin/api/service/startup', { enabled, confirm: true });
+    store.startup = { ...store.startup, status: result.enabled ? 'enabled' : 'disabled' };
+    store.startupMessage = `已${result.enabled ? '开启' : '关闭'}登录时自动启动，当前服务不受影响。`;
+  } catch (error) {
+    store.startupMessage = errorMessage(error);
+  } finally {
+    store.changingStartup = false;
+    if (store.view === 'settings') renderCurrent();
+    void refreshStartup();
+  }
+}
+
+async function openStateDirectory(button) {
+  button.disabled = true;
+  try { await post('/admin/api/system/open-directory', { confirm: true }); }
+  catch (error) { showToast('无法打开数据目录', errorMessage(error), true); }
+  finally { button.disabled = false; }
+}
+
+function renderServicePanel({ gateway, storage }) {
+  const { startup, changingStartup, startupMessage } = store;
+  const enabled = startup?.status === 'enabled';
+  const hint = !startup ? '正在核对系统设置…'
+    : startup.issue ? ERROR_LABELS[startup.issue] || '无法核对登录启动项，请检查服务安装后重新检测。'
+      : startup.status === 'unsupported' ? '当前系统不提供登录启动管理。' : '仅影响下次登录，不会中断当前服务。';
+  const control = startup?.canChange ? `
+    <button class="startup-switch" id="loginStartup" data-action="change-startup" role="switch"
+      aria-label="登录时自动启动" aria-describedby="startupHint" aria-checked="${enabled}" aria-disabled="${changingStartup}">
+      ${enabled ? '已开启' : '已关闭'}<span aria-hidden="true"></span>
+    </button>` : startup ? statusBadge(startup.status) : '';
+  const mechanism = gateway.platform === 'win32' ? 'Windows 任务计划程序' : 'macOS LaunchAgent';
+  const detail = (title, value) => `<div><dt>${title}</dt><dd class="mono">${esc(value)}</dd></div>`;
+  return `<section class="panel service-panel" aria-labelledby="serviceHeading">
+    <header class="panel-header compact">
+      <div class="panel-title"><h2 id="serviceHeading">后台服务</h2><p>${esc(storage.serviceName)}</p></div>
+      ${statusBadge(gateway.status)}
+    </header>
+    <dl class="setting-list">
+      <div class="setting-row"><dt>登录时自动启动<small id="startupHint">${esc(hint)}</small></dt><dd>${control}</dd></div>
+      ${settingRow('数据目录', '存放配置、密钥与用量记录', storage.canOpenDirectory
+        ? '<button class="button secondary small" data-action="open-state-directory">打开目录</button>'
+        : '<span>路径见高级信息</span>')}
+    </dl>
+    <div class="startup-feedback" role="status">${esc(startupMessage)}${
+      startup?.status === 'unknown' ? '<button class="panel-link" data-action="refresh-startup">重新检测</button>' : ''}</div>
+    <details id="serviceDetails">
+      <summary id="serviceDetailsLabel">高级信息</summary>
+      <dl>
+        ${storage.startupName ? detail('启动方式', mechanism) + detail(gateway.platform === 'win32' ? '任务名称' : '服务标识', storage.startupName) : ''}
+        ${detail('服务端口', new URL(gateway.url).port)}
+        ${detail('数据目录', storage.stateDirectory)}
+        ${detail('运行目录', storage.runtimeDirectory)}
+      </dl>
+    </details>
+  </section>`;
+}
+
 function renderSettings() {
   const { gateway, limits, storage, providers } = store.snapshot;
   const connected = providers.filter(provider => provider.supported).length;
-  const serviceName = gateway.platform === 'darwin' ? 'macOS LaunchAgent'
-    : gateway.platform === 'win32' ? 'Windows 计划任务' : '持久启动';
-  const serviceStatus = storage.loginTask?.status || (storage.serviceInstalled === null
-    ? 'unsupported'
-    : storage.serviceInstalled ? 'configured' : 'not_configured');
   const ps = value => `'${value.replaceAll("'", "''")}'`;
   const cli = gateway.platform === 'win32' && storage.cliPath
-    ? `${storage.windowsStateDirectory ? `$env:COPILOT_PROXY_HOME = ${ps(storage.windowsStateDirectory)}\n` : ''}& ${ps(storage.nodePath)} ${ps(storage.cliPath)}`
+    ? `${storage.windowsStateDirectory ? `$env:ROCKFOX_CAMP_HOME = ${ps(storage.windowsStateDirectory)}\n` : ''}& ${ps(storage.nodePath)} ${ps(storage.cliPath)}`
     : 'node cli.mjs';
   const startCommand = `${cli} serve --port ${new URL(gateway.url).port}`;
   const healthCommand = `${cli} models --provider unified --port ${new URL(gateway.url).port}`;
   return `${pageHeader(VIEW_META.settings)}
   <section class="settings-grid">
     <div class="stack">
+      ${renderServicePanel(store.snapshot)}
       <div class="panel">
-        <header class="panel-header"><div class="panel-title"><h2>运行时</h2><p>值来自当前 Node 进程</p></div>${statusBadge(gateway.status)}</header>
+        <header class="panel-header"><div class="panel-title"><h2>运行时</h2><p>值来自当前 Node 进程</p></div></header>
         <dl class="setting-list">
           ${settingRow('网关地址', '推理与健康 API 的回环地址', `<strong class="mono">${esc(gateway.url)}</strong>`)}
           ${settingRow('管理控制台', '仅同源 HttpOnly 会话可访问', `<strong class="mono">${esc(gateway.adminUrl)}</strong>`)}
@@ -1385,8 +1472,10 @@ function renderSettings() {
           ${settingRow('请求限制', '总超时与单次请求体', `<strong>${formatDuration(limits.timeoutMs)} · ${formatBytes(limits.maximumRequestBytes)}</strong>`)}
         </dl>
       </div>
-      <details class="panel system-commands">
-        <summary>启动与诊断命令</summary>
+    </div>
+    <div class="stack">
+      <details class="panel system-commands" id="systemCommands">
+        <summary id="systemCommandsLabel">启动与诊断命令</summary>
         <div class="panel-body">
           <p class="drawer-section-title">启动前台进程</p>
           ${gateway.platform === 'win32' ? '<p>在 PowerShell 中运行。仅在同一端口没有网关实例运行时启动。</p>' : ''}
@@ -1395,8 +1484,6 @@ function renderSettings() {
           ${codeBlock(healthCommand)}
         </div>
       </details>
-    </div>
-    <div class="stack">
       <div class="panel">
         <header class="panel-header compact"><div class="panel-title"><h2>安全边界</h2></div></header>
         <div class="panel-body">
@@ -1408,15 +1495,6 @@ function renderSettings() {
           </div>
         </div>
       </div>
-      <div class="panel">
-        <header class="panel-header compact"><div class="panel-title"><h2>持久化</h2></div></header>
-        <dl class="setting-list">
-          ${settingRow('状态目录', '凭据与审计数据只在工作目录之外', `<span class="mono">${esc(storage.stateDirectory)}</span>`)}
-          ${settingRow('登录启动', [serviceName, storage.loginTask?.name].filter(Boolean).join(' · '), statusBadge(serviceStatus))}
-          ${settingRow('服务配置', '永久安装后再写入', `<span class="mono">${esc(storage.servicePath)}</span>`)}
-        </dl>
-      </div>
-      <div class="callout warning">${icon('alert')}<span>管理页面不支持显示、复制或轮换 proxy.key。需要终端操作时只从私有状态目录读取。</span></div>
     </div>
   </section>`;
 }
@@ -2472,6 +2550,12 @@ function handlePageClick(event) {
   if (!button || button.disabled) return;
   const action = button.dataset.action;
   if (action === 'refresh-state') loadState();
+  if (action === 'change-startup') return changeStartup();
+  if (action === 'refresh-startup') {
+    store.startupMessage = '';
+    return refreshStartup();
+  }
+  if (action === 'open-state-directory') return openStateDirectory(button);
   if (action === 'check-github-cli') return loadGithubAccounts(true);
   if (action === 'usage-tab' && store.usageTab !== button.dataset.tab) {
     store.usageTab = button.dataset.tab;
@@ -2848,6 +2932,7 @@ function bindEvents() {
       ensureGithubAccounts().then(() => ensureModels(store.selectedProvider));
     }
     if (store.view === 'diagnostics') ensureLogs();
+    if (store.view === 'settings') void refreshStartup();
     if (store.view === 'usage') ensureUsagePage();
     if (store.view === 'overview') ensureOverviewUsage();
     if (store.view === 'connections') ensureGithubAccounts();

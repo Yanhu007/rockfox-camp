@@ -35,7 +35,7 @@ try {
   assert.equal(pkg.name, name);
   assert.equal(pkg.version, initialVersion);
   assert(!pkg.private && !pkg.devDependencies && !pkg.scripts);
-  assert.deepEqual(pkg.bin, source.bin);
+  assert.deepEqual(pkg.bin, { 'rockfox-camp': 'cli.mjs' });
   const payload = await verifyPayload(root, initialVersion, receipt?.revision ?? process.env.GITHUB_SHA);
   if (receipt) assert.equal(payload.payloadSha256, receipt.payloadSha256);
   for (const bin of Object.keys(source.bin)) assert.equal(await run(bin, '--version'), initialVersion);
@@ -105,6 +105,9 @@ try {
   const { activeRuntime, launcherPaths, runtimeRoot } = await import(pathToFileURL(join(root, 'packages', 'bootstrap', 'managed.mjs')));
   const env = desktopEnvironment(home);
   const store = await runtimeRoot(directory, { home, env });
+  const productRoot = process.platform === 'win32' ? home
+    : process.platform === 'darwin' ? join(home, 'Library', 'Application Support') : join(home, '.local', 'share');
+  assert.equal(dirname(store), join(productRoot, 'Rockfox', 'Camp', 'Server'));
   let starts = 0;
   let failActivation = false;
   let authorizing = false;
@@ -130,44 +133,37 @@ try {
   await assert.rejects(startService({ ...options, launchServer: async () => { throw new Error('fixture launch failed'); } }),
     /fixture launch failed/);
   assert.equal(await activeRuntime(store, directory), null);
-  const { migrateStartup, planMigration, setServiceStartup, startupStatus } = await import(
-    pathToFileURL(join(root, 'packages', 'bootstrap', 'migration.mjs')));
-  const legacy = { kind: 'legacy', enabled: false, port, stamp: 'original', backup: 'private-startup' };
-  let registration = { ...legacy, busy: true };
-  const migration = { ...options, registration: {
+  const { setServiceStartup, startupStatus } = await import(
+    pathToFileURL(join(root, 'packages', 'bootstrap', 'startup.mjs')));
+  let registration = { kind: 'none', enabled: false };
+  const startup = { ...options, registration: {
     read: async () => registration,
-    async write(expected, mode, original) {
+    async write(expected, mode) {
       assert.equal(registration, expected);
-      registration = original ?? { kind: 'managed', enabled: mode === 'enable', stamp: `managed:${mode}` };
+      registration = { kind: 'managed', enabled: mode === 'enable', stamp: `managed:${mode}` };
     },
   } };
-  await assert.rejects(planMigration(migration), { code: 'LEGACY_STARTUP_BUSY' });
-  registration = legacy;
-  const migrationPlan = await planMigration(migration);
-  assert(!JSON.stringify(migrationPlan).includes(legacy.backup));
-  await assert.rejects(migrateStartup(migration, 'changed'), { code: 'RUNTIME_PLAN_CHANGED' });
-  await assert.rejects(setServiceStartup(migration, true, true), { code: 'LEGACY_MIGRATION_REQUIRED' });
-  failActivation = true;
-  await assert.rejects(migrateStartup(migration, migrationPlan.planId), { code: 'MIGRATION_NOT_APPLIED' });
-  assert.equal(registration, legacy);
-  assert.equal(await activeRuntime(store, directory), null);
-  failActivation = false;
-  const migrated = await migrateStartup(migration, migrationPlan.planId);
-  assert.equal(migrated.port, port);
-  assert.equal((await startupStatus(migration)).enabled, false);
-  assert.equal(await readFile(join(directory, 'service-backups', migrated.backupId, 'login-startup'), 'utf8'), legacy.backup);
-  await assertPreserved(join(directory, 'service-backups', migrated.backupId));
-  await assert.rejects(setServiceStartup(migration, true, false), { code: 'RUNTIME_CONFIRMATION_REQUIRED' });
-  assert.equal((await setServiceStartup(migration, true, true)).enabled, true);
-  assert.equal((await setServiceStartup(migration, false, true)).enabled, false);
-  await instance.close();
-  const afterMigration = starts;
+  await assert.rejects(setServiceStartup(startup, true, true), { code: 'RUNTIME_NOT_CONFIGURED' });
   const [first, second] = await Promise.all([startService(options), startService(options)]);
-  assert.equal(starts, afterMigration + 1);
+  assert.equal(starts, 1);
   assert.equal(first.instanceId, second.instanceId);
   assert.equal(first.payloadSha256, payload.payloadSha256);
   const current = await activeRuntime(store, directory);
   assert.equal(current.port, port);
+  assert.equal((await startupStatus(startup)).kind, 'none');
+  await assert.rejects(setServiceStartup(startup, true, false), { code: 'RUNTIME_CONFIRMATION_REQUIRED' });
+  await assert.rejects(setServiceStartup(startup, true, async () => false), { code: 'OPERATION_CANCELLED' });
+  assert.equal(registration.kind, 'none');
+  await assert.rejects(setServiceStartup({ ...startup, runtimeSlot: 'other' }, true, true), { code: 'RUNTIME_IDENTITY_INVALID' });
+  assert.deepEqual(await setServiceStartup({ ...startup, runtimeSlot: current.slot }, true, async enabled => enabled),
+    { enabled: true, changed: true });
+  assert.equal((await startupStatus(startup)).enabled, true);
+  assert.deepEqual(await setServiceStartup(startup, true, true), { enabled: true, changed: false });
+  assert.equal((await setServiceStartup(startup, false, true)).enabled, false);
+  registration = { kind: 'unverified', enabled: null };
+  await assert.rejects(setServiceStartup(startup, true, true), { code: 'STARTUP_UNVERIFIED' });
+  assert.equal(registration.kind, 'unverified');
+  assert.equal((await command('status')).instanceId, first.instanceId);
   assert.equal((await command('service', 'update', '--plan')).unchanged, true);
   await assertPreserved();
   const candidatePrefix = join(prefix, 'candidate');
@@ -198,7 +194,7 @@ try {
   authorizing = true;
   await assert.rejects(applyRuntimeChange(options, plan.planId), { code: 'SERVER_BUSY' });
   authorizing = false;
-  assert.equal(starts, afterMigration + 1);
+  assert.equal(starts, 1);
   failActivation = true;
   await assert.rejects(applyRuntimeChange(options, plan.planId), { code: 'RUNTIME_ROLLED_BACK' });
   assert.equal((await activeRuntime(store, directory)).slot, current.slot);

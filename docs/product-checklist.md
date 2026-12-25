@@ -4,6 +4,14 @@
 
 一行一个可独立验收的交付项。勾选表示该行的实现与所列证据均已具备；不代表整个里程碑或其他平台已通过。用行首编号查找对应提交，例如 `git log --oneline --grep=M1.1`。同一提交更新实现、测试和本表，按项合入 `main`。没有真实授权、设备、证书或发布权限的检查保持未勾选，模拟验证不替代实机。
 
+## 品牌命名切换
+
+- [x] **N1** [命名与切换方案](camp-naming.md)已落盘；状态目录和独立服务载荷共用产品目录定义，改用 `ROCKFOX_CAMP_HOME`，包仅导出 `rockfox-camp`。[路径回归](../test/auth-state-clients.test.mjs)覆盖 Windows、macOS、Linux 和旧变量失效；CLI 候选包已生成。
+- [x] **N2** [统一登录启动](../packages/bootstrap/startup.mjs)：Windows 任务 `Rockfox Camp Server`，macOS 标签 `com.rockfox.camp.server`，移除旧安装、迁移与脚本入口。[平台回归](../test/startup.test.mjs)检查用户、参数、状态目录、异常退出策略和未知定义。Windows x64 另用经授权的唯一临时任务验证当前用户登录触发器、禁用、启用、手动执行固定入口和清理；未注销用户会话。
+- [x] **N3** [后台服务面板](../admin/app.js)区分当前运行和登录启动，固定目录操作与技术详情分开。[管理契约](../test/admin.test.mjs)验证网页不能声明本机确认、传入路径或重复提交；[双引擎](../test/browser.mjs)在 Windows x64 的 Chromium 和 WebKit 验证 1280 / 390 宽度、开关确认与取消、重新检测、展开和键盘焦点。浏览器用系统替身，不写正式登录项。
+- [x] **N4-Windows** [默认目录与旧数据隔离](../test/camp-cli.test.mjs)、[独立服务版本切换、回退和修复](../test/verify-cli-package.mjs)、[CLI 与解包 Release 应用双顺序混装](../test/verify-desktop-package.mjs)在 Windows x64 验证。原生 WebView2 验证恢复、系统菜单、同一实例和跨入口任务。使用临时用户、模拟供应商；不代表签名安装、真实重新登录或上游验收。
+- [ ] **N4-macOS** 在 Mac 上实测用户 plist 的权限和 `plutil` 回读、LaunchAgent 登录加载、系统确认弹窗和 Finder、CLI 与桌面应用混装及回退。跨平台路径、登记识别和 WebKit 用例不替代原生验收。
+
 ## M0 · 明确边界和基线
 
 - [x] **M0.1** 七页能力、旧命令差距、平台验证与发布条件逐项登记。见下表和[目标命令](product-plan.md#产品体验)。
@@ -34,7 +42,7 @@
 - [x] **M1.1** `serve` 复用 [startCampServer](../packages/server/runtime.mjs)。[隔离回归](../test/camp-server.test.mjs)验证私有状态、目录刷新、同步排空、审计、幂等关闭和启动失败清理；根包包含新入口。
 - [x] **M1.2** [操作契约](../packages/contracts/operations.mjs)登记管理动作、输入和风险。Portal 和 `gateway.invoke` 共用执行与平台校验；[管理测试](../test/admin.test.mjs)覆盖旧路由隔离、未登记调用、同一目录、测试确认及诊断归属。传输层见 M1.3。
 - [x] **M1.3** [控制通道](../packages/server/control.mjs)按实际状态目录互斥，限定私有凭据及每次启动的 TLS 身份。[隔离测试](../test/camp-server.test.mjs)覆盖并发、权限、过期描述文件、旧实例身份、版本冲突和启动失败释放；Windows 实测命名管道与 ACL，双平台实机验收另列。
-- [x] **M1.4** [服务生命周期](../packages/bootstrap/service.mjs)提供轻量状态、启动复用、绑定实例的停止与同端口重启。[回归](../test/camp-server.test.mjs)覆盖离线只读、忙时拒绝、过期确认和未知监听者。旧常驻任务迁移属 M1.6。
+- [x] **M1.4** [服务生命周期](../packages/bootstrap/service.mjs)提供轻量状态、启动复用、绑定实例的停止与同端口重启。[回归](../test/camp-server.test.mjs)覆盖离线只读、忙时拒绝、过期确认和未知监听者。
 - [x] **M1.5** 控制通道提交 Codex CLI 接入，Portal 观察 50% 进度及完成结果；[隔离回归](../test/camp-server.test.mjs)验证一次下载、计划过期与重放拒绝、共享资源锁和忙时停止保护。原生 App 演示见 M3.5。
 - [x] **M1.6a** [版本化运行目录和固定启动器](deployment.md#独立候选包的运行目录)。Windows [安装包回归](../test/verify-cli-package.mjs)用隔离运行目录和模拟 Server 验证首启失败解除指向、并发只启动一次、卸载后保留 Portal 和启动器、复用原端口与密钥、内容受损时拒绝启动。
 - [x] **M1.6b** [受控版本切换](cli.md#切换已托管的服务版本)按实例确认、私有备份、验证后激活。[隔离演练](../test/verify-cli-package.mjs)覆盖忙时拒绝、模拟第二版本、激活失败自动恢复、失效确认与手动回退。[候选测试](../test/camp-server.test.mjs)验证同步预演不改客户端、未激活时不可推理。
@@ -45,7 +53,7 @@
 - [x] **M1.6g** [请求分帧](../windows.mjs)解码不再经过 `ConvertFrom-Json`，读入与执行回执均按请求 ID 匹配。x64 实测含冒号、回车换行、引号和中文的独立变量及跨缓冲区输出；ARM64 结论仍以 M4.5b.2 为准。
 - [x] **M1.6h** [常驻 Worker 的命令输入隔离](../test/auth-state-clients.test.mjs)：同一隐藏进程内复用 STA 线程，让命令拿到已结束的空输入而不是仍在等待下一帧的宿主管道。Windows x64 已核对本地变量隔离、错误返回和线程复用。
 - [x] **M1.6i** [启动握手](../packages/bootstrap/service.mjs)在控制文件已可见但服务仍在发布时，只对本次启动的进程继续轮询 `server.info`，不延长时限或重发升级。[隔离回归](../test/camp-server.test.mjs)复现首次返回 `SERVER_NOT_READY`。Windows x64 的 8 次异步候选启动均成功，期间遇到 4 次提前查询，每次只启动一个实例。
-- [x] **M1.6** [启动项迁移](deployment.md#迁移已有登录启动项)识别 Windows 旧任务和 macOS LaunchAgent，绑定用户、状态目录、原端口和启动定义，确认后才备份、验证和切换。[平台适配测试](../test/startup.test.mjs)与[包内迁移演练](../test/verify-cli-package.mjs)覆盖忙时拒绝、旧定义变化、失败恢复和原开关保留。使用隔离任务/临时文件，未替用户迁移真实登录项。
+- [x] **M1.6** 历史项：曾支持旧登录项迁移。N2 已移除，现行版本只管理[已核验的 Camp 启动项](deployment.md#设置登录启动)。
 
 ## M2 · Rockfox Camp CLI
 
@@ -56,7 +64,7 @@
 - [x] **M2.5** [客户端与任务命令](../apps/cli/clients.mjs)覆盖目录、成员、检测、运行、计划、进度、取消、恢复和通用接入。`test/camp-cli.test.mjs`、`test/camp-server.test.mjs` 验证共享 Codex 配置、单次会话、任务进度与 VS Code 过期计划拒绝，旧 HTTP 路由和双引擎通过隔离回归。原生会话实机结果另列。
 - [x] **M2.6** [用量命令](../apps/cli/usage.mjs)区分本机用量、趋势、额度和账单。CLI 隔离测试验证未知值、授权账户与组织账单分离、历史策略和清空确认。
 - [x] **M2.7** [诊断命令](../apps/cli/diagnostics.mjs)复用 Portal 过滤规则；CLI 进程测试覆盖轮转、记录缺失、按 ID 查询和摘要脱敏，管理接口只返回允许的诊断字段。
-- [x] **M2.8** `npm run pack:cli` 生成独立 `rockfox-camp-cli` 包，私有根包不变。Windows 已用 `npm run verify:cli` 在隔离全局前缀验证两个 bin、共享 Server、Portal、六客户端目录和卸载后保留状态。尚未向 npm 发布。
+- [x] **M2.8** `npm run pack:cli` 生成独立 `rockfox-camp-cli` 包，私有根包不变。Windows 已用 `npm run verify:cli` 在隔离全局前缀验证 `rockfox-camp` 单一入口、共享 Server、Portal、六客户端目录和卸载后保留状态。尚未向 npm 发布。
 - [x] **M2.9** [管理契约测试](../test/admin.test.mjs)核对七页导航、全部非旧版操作到 CLI 的映射、风险和平台判定来源。逐项对照 Portal 与控制入口的读取结果或拒绝语义；[进程测试](../test/camp-cli.test.mjs)补充实际命令执行。纯界面等价项见[命令手册](cli.md#与管理页的对应关系)。
 - [x] **M2.9a** [诊断窗口回归](../test/admin.test.mjs)固定同毫秒跨轮转日志，核对总览载入前后的最新一条和控制通道的最新两条。日志和用量按完整已落盘 ID 集合去重，避免旧记录因窗口较小重新排到末尾。
 - [x] **M2.9b** [诊断来源回归](../test/admin.test.mjs)暂停审计写入，按请求 ID 对照内存和落盘后的整条诊断。终态时间与网关来源保持一致，管理操作和客户端请求仍分开标记。

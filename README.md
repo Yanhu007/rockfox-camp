@@ -90,7 +90,7 @@ that a model will remain available to every account.
 | VS Code transport | Native Messages; full URL `http://127.0.0.1:18189/m365/claude/v1/messages` |
 | VS Code credentials | Native Secret Storage reference; no plaintext key in model JSON |
 | Desktop cache compatibility | M365 Desktop route only: explicit 1h TTL becomes 5m |
-| Background service | LaunchAgent `com.kosmos.copilot-llm-proxy` |
+| Background service | Rockfox Camp Server · LaunchAgent `com.rockfox.camp.server` |
 | Previous VM setup | Existing provider/tunnel retained; not needed by this gateway |
 
 ```text
@@ -118,8 +118,8 @@ package.
 
 | Location | Purpose |
 |---|---|
-| `~/Library/Application Support/copilot-llm-proxy/` | Private independent gateway state |
-| `.../app/node_modules/rockfox-camp/` | Permanent independently installed package |
+| `~/Library/Application Support/Rockfox/Camp/State/` | Private independent gateway state |
+| `~/Library/Application Support/Rockfox/Camp/Server/<state-id>/current/` | Verified service runtime, separate from user data |
 | `.../proxy.key` | Local gateway key; not a GitHub or M365 token |
 | `.../provider-accounts.json` | GitHub host/account classification, each Provider default and the legacy `/github` mapping; no token |
 | `.../github-account.json` | Legacy default GitHub login used for migration; no token |
@@ -135,17 +135,16 @@ package.
 | `~/Library/Application Support/Claude-3p/configLibrary/` | Separate local Claude third-party profiles |
 | `.../configLibrary/_meta.json` | Applied Claude profile ID and preserved profile entries |
 | `.../configLibrary/<id>.json` | Gateway settings, including the local key |
-| `~/Library/LaunchAgents/com.kosmos.copilot-llm-proxy.plist` | Persistent Node/CLI paths and state-directory selection |
+| `~/Library/LaunchAgents/com.rockfox.camp.server.plist` | Current user's verified login launcher |
 | `~/Library/Application Support/Code/User/chatLanguageModels.json` | Default-profile model groups and model capabilities; local key is a secret reference |
 | `~/Library/Application Support/Code/User/settings.json` | Agent Host BYOK enablement alongside existing preferences |
 
 The `.../` gateway entries refer to the private state directory in the first
 row; `configLibrary` entries refer to Claude's separate third-party directory.
 Other applications' profiles and normal Claude cloud history are not gateway data.
-Existing local state directory, command alias `copilot-llm-proxy` and LaunchAgent
-name are retained for deployment compatibility. They are names only, not a
-dependency on another application. Moving from an earlier scoped package requires
-regenerating the LaunchAgent with this package's installed CLI path.
+The new default state directory starts fresh; the previous directory is not
+read automatically. `rockfox-camp` is the only CLI command name. See the
+[cutover plan](docs/camp-naming.md) before switching an existing installation.
 
 ## Requirements and authorization
 
@@ -200,9 +199,9 @@ headers are rejected on those API routes. The separate local console uses an
 HttpOnly same-site session and exact same-origin/Host checks instead of exposing
 the gateway key to browser JavaScript.
 
-State defaults to `%APPDATA%\copilot-llm-proxy` on Windows and
-`~/Library/Application Support/copilot-llm-proxy` on macOS; override it
-with `COPILOT_PROXY_HOME`. State is outside the checkout, the directory is private
+State defaults to `%LOCALAPPDATA%\Rockfox\Camp\State` on Windows and
+`~/Library/Application Support/Rockfox/Camp/State` on macOS; override it
+with `ROCKFOX_CAMP_HOME`. State is outside the checkout, the directory is private
 and sensitive files use mode `0600`. `proxy.key` is a **local gateway key**, not an
 upstream credential. Only the two broker account-binding identifiers are saved
 per M365 account in `m365-accounts.json`; `m365-account.json` remains a
@@ -214,7 +213,7 @@ client application profiles. Admin status inspection is read-only. Explicit
 client setup is separate from **automatic catalog sync**: `serve` refreshes
 catalogs at startup and periodically. A catalog change can update the managed
 Codex model file and matching single-endpoint VS Code groups. Changing
-`COPILOT_PROXY_HOME` alone does not isolate the user's client profiles.
+`ROCKFOX_CAMP_HOME` alone does not isolate the user's client profiles.
 
 ### Local admin console
 
@@ -356,9 +355,8 @@ file versions and restores managed Codex selections or Claude's active profile,
 not unrelated settings. Do not share previews. VS Code remains a manual native
 configuration flow because its credential belongs in the application's Secret
 Storage; the console does not write plaintext keys or fabricate secret
-references. Microsoft login and operating-system service loading remain
-explicit actions; the Admin console can launch Broker login on supported hosts,
-while service installation remains CLI-only.
+references. The console can launch Broker login on supported hosts. A change
+to service login startup from the console requires a separate native confirmation.
 
 Overview metrics deliberately separate client inference from Admin model and
 smoke checks. A success rate appears only after enough client requests to be
@@ -738,56 +736,45 @@ conversation and match the answer to a successful Chat request in **请求诊断
 ## Standalone distribution and login startup
 
 ```sh
-npm pack --pack-destination /absolute/output/directory
-npm install --prefix /absolute/installation/directory /absolute/output/package.tgz
+npm run pack:cli
+npm install -g /absolute/output/rockfox-camp-cli-X.Y.Z.tgz
+rockfox-camp setup
+rockfox-camp service startup --json
+rockfox-camp service startup --set on
 ```
 
 The tarball includes all gateway modules, the local `admin/` console assets and
 this repository's own `broker-worker.mjs`, which uses the official MSAL package.
 The installed package needs neither checkout nor root `node_modules`. Do not
-distribute local state or client credentials.
-Run its installed `cli.mjs`, then:
+distribute local state or client credentials. Replace the example archive path
+with the one printed by `pack:cli`. Installation alone does not enable login startup.
 
-```sh
-node cli.mjs install-service
-launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.kosmos.copilot-llm-proxy.plist"
-```
-
-`install-service` only writes/backups the LaunchAgent; it does not silently load
-or restart it. The agent pins the current Node and installed CLI paths and
-inherits PATH for the existing `gh` command. Generate it from the permanent
-installation, not a temporary extraction directory. To stop and unload:
-
-```sh
-launchctl bootout "gui/$(id -u)/com.kosmos.copilot-llm-proxy"
-```
+Windows Task Scheduler runs **Rockfox Camp Server** at the current user's
+interactive logon. macOS uses `com.rockfox.camp.server`. Both target the
+managed runtime's `current` entry, not the checkout or the npm installation.
+In **系统信息 → 后台服务**, confirm a switch change in the native dialog on
+the host. Cancelling or timing out leaves the setting unchanged. The switch
+only affects the next login, not the current process or tray/menu startup.
+See [deployment](docs/deployment.md#设置登录启动) for local-prefix installation.
 
 ## Daily operations and upgrades
 
-For the verified permanent installation, set these convenience variables in
-your terminal. They contain paths, not credentials:
+For an installed CLI:
 
 ```sh
-PROXY_HOME="$HOME/Library/Application Support/copilot-llm-proxy"
-PROXY_CLI="$PROXY_HOME/app/node_modules/rockfox-camp/cli.mjs"
-```
-
-```sh
-# Inspect the loaded service.
-launchctl print "gui/$(id -u)/com.kosmos.copilot-llm-proxy"
-
-# Restart the loaded service after an intentional update.
-launchctl kickstart -k "gui/$(id -u)/com.kosmos.copilot-llm-proxy"
+# Check the process and the login registration separately.
+rockfox-camp status
+rockfox-camp service startup
 
 # Check credentials without printing tokens.
 env -u GH_TOKEN -u GITHUB_TOKEN gh auth status
 
 # Inspect the selected GitHub accounts on macOS.
-node "$PROXY_CLI" models --provider github-personal --account octocat
-node "$PROXY_CLI" models --provider github-emu --account work_emu
+rockfox-camp models --provider github-personal --account octocat
+rockfox-camp models --provider github-emu --account work_emu
 
 # Verify actual generation, not merely discovery.
-node "$PROXY_CLI" smoke --provider github-personal --account octocat --model gpt-6.1-sol
+rockfox-camp smoke --provider github-personal --account octocat --model gpt-6.1-sol
 ```
 
 For an authenticated health check without exposing the key in command arguments:
@@ -797,8 +784,8 @@ node --input-type=module <<'NODE'
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-const directory = process.env.COPILOT_PROXY_HOME
-  || join(homedir(), 'Library', 'Application Support', 'copilot-llm-proxy');
+const directory = process.env.ROCKFOX_CAMP_HOME
+  || join(homedir(), 'Library', 'Application Support', 'Rockfox', 'Camp', 'State');
 const key = (await readFile(join(directory, 'proxy.key'), 'utf8')).trim();
 const response = await fetch('http://127.0.0.1:18189/health', {
   headers: { Authorization: `Bearer ${key}` },
@@ -813,21 +800,18 @@ Health reports the listener's availability and supported Provider IDs, **not**
 their credentials, model permissions or inference readiness. Change the port if
 you selected a non-default port during setup.
 
-To update a loaded LaunchAgent installation, keep the previous archive for
-rollback, verify the new archive, then stop the agent and install into the same
-permanent prefix. Replace the example archive path and version:
+To upgrade within the new Camp layout, verify and install the next CLI archive,
+then review and confirm the managed service switch:
 
 ```sh
-launchctl bootout "gui/$(id -u)/com.kosmos.copilot-llm-proxy"
-npm install --prefix "$PROXY_HOME/app" /absolute/output/rockfox-camp-X.Y.Z.tgz
-launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.kosmos.copilot-llm-proxy.plist"
+rockfox-camp service update --plan
+rockfox-camp service update --apply PLAN_ID
 ```
 
 Do not regenerate the local key, repeat client setup, or replace account state
-just to update code. A new Node installation/path requires regenerating the
-LaunchAgent from the permanent installation. If the service is already loaded,
-unload the old agent before loading the regenerated one. Do not start a second
-foreground gateway on the same port.
+just to update code. The installed CLI and App share the same independent
+service. Use `rockfox-camp service rollback --plan` to inspect the previous
+compatible version. Do not start a second foreground gateway on the same port.
 
 ### Returning to the previous setup
 
@@ -845,9 +829,8 @@ foreground gateway on the same port.
   metadata file: use the normal sign-in/deployment chooser rather than deleting
   the third-party data directory. Standard cloud conversations and local
   third-party conversations remain separate.
-- **Gateway:** `launchctl bootout` stops and unloads the agent. Its plist remains,
-  so login startup is still configured. To disable future login startup, move
-  only that named plist to a private backup location after unloading. Keep
+- **Service:** use `rockfox-camp service startup --set off` to disable login
+  startup and `rockfox-camp stop` to stop the current service. Keep
   private state, account binding, logs and client backups unless deliberately
   retiring the installation. Do not delete other applications' profiles or Claude history.
 

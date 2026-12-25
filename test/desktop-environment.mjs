@@ -11,12 +11,12 @@ export async function desktopHome(prefix) {
 export function desktopEnvironment(home) {
   const env = githubEnvironment();
   for (const key of Object.keys(env)) {
-    if (/^(path|node_options|node_path|gateway_api_key|home|userprofile|localappdata|appdata|gh_config_dir|copilot_proxy_home|webview2_.*)$/i.test(key)) delete env[key];
+    if (/^(path|node_options|node_path|gateway_api_key|home|userprofile|localappdata|appdata|gh_config_dir|rockfox_camp_home|webview2_.*)$/i.test(key)) delete env[key];
   }
   return {
     ...env, HOME: home, USERPROFILE: home, LOCALAPPDATA: home, APPDATA: home,
     PATH: process.platform === 'win32' ? `${process.env.SystemRoot};${join(process.env.SystemRoot, 'System32')}` : '/usr/bin:/bin',
-    GH_CONFIG_DIR: join(home, 'gh'), COPILOT_PROXY_HOME: join(home, 'state'), WEBVIEW2_USER_DATA_FOLDER: join(home, 'webview'),
+    GH_CONFIG_DIR: join(home, 'gh'), WEBVIEW2_USER_DATA_FOLDER: join(home, 'webview'),
     CAMP_TEST_NO_UPDATES: '1',
   };
 }

@@ -1,4 +1,4 @@
-# Windows M365 Gateway 安装与双客户端配置 Instructions
+# Rockfox Camp 在 Windows 上的 M365 接入与双客户端配置
 
 适用于在 Windows 本机部署本仓库，并将 M365 模型接入 VS Code Copilot 和
 ChatGPT/Codex 桌面端的安装、维护与排障任务。本文依据 2026-11-19 本次会话的实际结果整理。
@@ -52,51 +52,24 @@ Windows PowerShell 中所有 `gh` / `git` 调用都使用清除注入 token 的�
 
 ## 3. 网关安装、认证与持久启动
 
-1. 在当前隔离 worktree 阅读文档并构建，不修改主 checkout。
-   首次安装依赖使用 `npm ci`，构建使用 `npm run build`，通过 `npm pack` 生成分发包。
-   已有依赖且没有缺包时，不为排障反复重装。
-2. 将分发包独立安装到 `%APPDATA%\copilot-llm-proxy\app`。
-   最终入口为 `app\node_modules\rockfox-camp\cli.mjs`，
-   不能让持久任务依赖临时 worktree 或会话目录。
-3. 使用已安装的 CLI 执行 `init`、`login-m365`。
-   本次 Windows Native Broker 登录成功；需要用户认证或设备合规处理时，
-   等待正常授权，不能以替代 public client 或其他登录方式规避策略。
-4. 前台确认可以启动，再配置持久任务。当前 `install-service` 只生成 macOS
-   LaunchAgent，不是 Windows 服务安装命令。
-5. Windows 使用当前用户的登录触发计划任务，使用同一用户的交互登录上下文和普通权限，
-   不存储账户密码。不要改成 SYSTEM 运行后期待能访问用户的 Broker 身份。
-
-本次持久部署约定：
+1. 使用已安装的 Rockfox Camp 桌面应用，或用 `npm run pack:cli` 生成独立候选包，按[部署手册](deployment.md)安装。不要让持久任务依赖 worktree 或会话目录。
+2. 在应用中启动后台服务，或运行 `rockfox-camp setup`。在「供应商连接」添加 Microsoft 365 账户，或使用安装版 CLI 的 `login-m365`。按组织策略完成 Windows Native Broker 交互授权及设备合规检查。
+3. 在「系统信息 → 后台服务」开启「登录时自动启动」，在本机弹窗确认；也可通过桌面设置或 `rockfox-camp service startup --set on` 设置。任务使用当前用户交互式登录上下文和普通权限，不保存密码，不以 SYSTEM 运行。
 
 | 项目 | 值 |
 |---|---|
-| 状态、安装与私有备份目录 | `%APPDATA%\copilot-llm-proxy` |
-| 登录入口 | `%APPDATA%\copilot-llm-proxy\start-gateway-hidden.vbs` |
-| 监控脚本 | `%APPDATA%\copilot-llm-proxy\start-gateway.ps1` |
-| 计划任务 | `Rockfox M365 LLM Gateway` |
+| 默认状态与私有备份目录 | `%LOCALAPPDATA%\Rockfox\Camp\State` |
+| 登录入口 | `%LOCALAPPDATA%\Rockfox\Camp\Server\<目录标识>\current\start-camp-server.vbs` |
+| 计划任务 | `Rockfox Camp Server` |
 | 本地地址 | `http://127.0.0.1:18189` |
 | 审计日志 | `gateway.log` |
-| 进程日志 | `service.stdout.log`、`service.stderr.log` |
 
-将安装包根目录的 `start-gateway.ps1` 与 `start-gateway-hidden.vbs` 复制到上表的状态目录。
-计划任务执行 `%SystemRoot%\System32\wscript.exe`，参数为
-`//B //NoLogo "<状态目录绝对路径>\start-gateway-hidden.vbs"`。直接执行 `powershell.exe`
-时，Windows Terminal 可能在 PowerShell 解析 `-WindowStyle Hidden` 前已创建窗口。
-由无控制台的 WScript 在创建进程时指定隐藏，并等待监控完成，将退出码返回计划任务。
-脚本设置 `COPILOT_PROXY_HOME`，清除 `GH_TOKEN` / `GITHUB_TOKEN`，
-默认使用 `%ProgramFiles%\nodejs\node.exe`（其他安装位置在 VBS 文件名后追加带引号的 Node 绝对路径）。
-Node 使用独立的无控制台进程。正常退出不重试；异常退出写入 `service.stderr.log`，
-依次等待 5、10、15 秒重试，连续失败后向计划任务返回失败。稳定运行 10 分钟后重置计数。
-正常运行时任务为 Running；若任务宿主被中断，仍需核对监控和监听进程。
-监控进程独占 `service.lock` 的写权限并记录自己的 PID；文件存在不代表进程存活。
-维护时先停止任务，再用启动命令行（当前脚本路径和 `-Supervise`）、进程创建时间、
-监听端口与父子关系核实身份，先停止监控进程再停止对应的 Node，避免触发自动重启。
-进程日志应有大小控制；本次为启动时超过 5 MiB 轮转。
-计划任务配置失败重试、避免重复实例，并取消默认运行时长限制。
+Windows 任务计划程序只负责在登录时调用固定入口，无需手动复制脚本。入口以同目录的 `node.exe` 运行 `packages\bootstrap\launcher.mjs`，不接受外部命令或参数。启动器从已核验的服务副本取得状态目录和端口，设置 `ROCKFOX_CAMP_HOME` 并清除注入的 GitHub 令牌变量。版本切换时固定入口不变。任务不限制运行时长、忽略重复启动；服务本身按状态目录互斥。
 
 ```powershell
-Get-ScheduledTask -TaskName 'Rockfox M365 LLM Gateway'
-Start-ScheduledTask -TaskName 'Rockfox M365 LLM Gateway'
+Get-ScheduledTask -TaskPath '\' -TaskName 'Rockfox Camp Server'
+rockfox-camp service startup --json
+rockfox-camp status
 ```
 
 “任务为 Running”不等于部署成功。还需确认鉴权健康请求成功、实际推理成功，

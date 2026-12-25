@@ -41,9 +41,9 @@ export async function portInUse(port) {
 async function launch({ directory, port, runtime, validate }) {
   const env = githubEnvironment();
   for (const key of Object.keys(env)) {
-    if (/^(GATEWAY_API_KEY|NODE_OPTIONS|NODE_PATH|NODE_TLS_REJECT_UNAUTHORIZED|COPILOT_PROXY_HOME)$/i.test(key)) delete env[key];
+    if (/^(GATEWAY_API_KEY|NODE_OPTIONS|NODE_PATH|NODE_TLS_REJECT_UNAUTHORIZED|ROCKFOX_CAMP_HOME)$/i.test(key)) delete env[key];
   }
-  env.COPILOT_PROXY_HOME = resolve(directory);
+  env.ROCKFOX_CAMP_HOME = resolve(directory);
   const args = runtime ? [runtime.launcher, ...(validate ? ['--candidate'] : [])] : [entry, 'serve', '--port', String(port)];
   const child = spawn(runtime?.node ?? process.execPath, args, {
     detached: true, windowsHide: true, stdio: 'ignore', env, cwd: runtime?.slot,
@@ -65,7 +65,6 @@ export async function startService({ directory = stateDirectory(), port, launchS
     const active = root && await activeRuntime(root, directory);
     if (root && !active && launchServer === launch && ['win32', 'darwin'].includes(process.platform)) {
       const record = await startupAdapter(root, { directory, home, env }).read();
-      if (record.kind === 'legacy') throw new ProxyError('LEGACY_MIGRATION_REQUIRED', 409);
       if (record.kind === 'managed') throw new ProxyError('RUNTIME_DAMAGED', 409);
       if (record.kind === 'unverified') throw new ProxyError('STARTUP_UNVERIFIED', 409);
     }

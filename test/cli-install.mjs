@@ -23,10 +23,10 @@ export async function upgradeBaseline(archive, target) {
 export function cliInstallation(prefix, directory, home = join(prefix, 'home')) {
   const windows = process.platform === 'win32';
   const root = windows ? join(prefix, 'node_modules', CLI_PACKAGE) : join(prefix, 'lib', 'node_modules', CLI_PACKAGE);
-  const env = { ...githubEnvironment(), COPILOT_PROXY_HOME: directory };
+  const env = { ...githubEnvironment(), ROCKFOX_CAMP_HOME: directory };
   const commandEnv = desktopEnvironment(home);
   commandEnv.PATH = `${dirname(process.execPath)}${delimiter}${commandEnv.PATH}`;
-  commandEnv.COPILOT_PROXY_HOME = directory;
+  if (directory) commandEnv.ROCKFOX_CAMP_HOME = directory;
   const npmRun = (...args) => {
     if (!process.env.npm_execpath) throw new Error('Run this check through npm');
     return execFileSync(process.execPath,

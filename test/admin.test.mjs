@@ -5,12 +5,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { request as httpRequest } from 'node:http';
 import { startGateway } from '../server.mjs';
-import { createAudit } from '../state.mjs';
+import { createAudit, ProxyError } from '../state.mjs';
 import { clientKey } from '../clientIdentity.mjs';
 
 const key = 'admin-test-local-key';
 
-async function fixture(t, clientHubOptions, platform = 'darwin') {
+async function fixture(t, clientHubOptions, platform = 'darwin', system) {
   const root = await mkdtemp(join(tmpdir(), 'copilot-admin-test-'));
   const directory = join(root, 'state');
   const home = join(root, 'home');
@@ -64,6 +64,7 @@ async function fixture(t, clientHubOptions, platform = 'darwin') {
     key,
     providers,
     clientHubOptions,
+    system,
     directory,
     home,
     platform,
@@ -226,6 +227,58 @@ test('named management operations share Portal rules, request provenance and tar
   assert.equal(log.matched.id, result.requestId);
 });
 
+test('browser login requests cannot assert local consent, target another program or open an arbitrary path', async t => {
+  const dialog = Promise.withResolvers();
+  const waiting = Promise.withResolvers();
+  const approvals = [];
+  let enabled = false;
+  let opened = 0;
+  const system = {
+    managed: true,
+    readStartup: async () => ({ kind: 'managed', enabled, managed: true }),
+    async setStartup(value, confirmedLocally) {
+      approvals.push(confirmedLocally);
+      waiting.resolve();
+      if (!confirmedLocally && !await dialog.promise) throw new ProxyError('OPERATION_CANCELLED', 409);
+      enabled = value;
+      return { enabled, changed: true };
+    },
+    async openDirectory(...args) { assert.deepEqual(args, []); opened++; },
+  };
+  const { admin, gateway } = await fixture(t, undefined, 'win32', system);
+  const startup = '/admin/api/service/startup';
+  const directory = '/admin/api/system/open-directory';
+  const post = (path, body, origin = gateway.url) => admin(path, {
+    method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+  const input = { enabled: true, confirm: true };
+  assert.equal((await post(startup, input, 'https://example.invalid')).status, 403);
+  for (const extra of [{ enabled: 'true' }, { command: 'other' }, { confirmedLocally: true }, { task: 'other' }]) {
+    assert.equal((await post(startup, { ...input, ...extra })).status, 400);
+  }
+  assert.equal((await post(directory, { confirm: true, path: 'other' })).status, 400);
+  assert.equal(opened, 0);
+  assert.equal((await post(directory, { confirm: true })).status, 200);
+  assert.equal(opened, 1);
+  assert.deepEqual(approvals, []);
+  const change = post(startup, input);
+  await waiting.promise;
+  try {
+    assert.equal((await (await post(startup, input)).json()).error.code, 'STARTUP_BUSY');
+    assert.equal((await (await admin(startup)).json()).status, 'disabled');
+  } finally { dialog.resolve(false); }
+  assert.equal((await (await change).json()).error.code, 'OPERATION_CANCELLED');
+  assert.equal(enabled, false);
+  await gateway.invoke('service.startup.set', input);
+  assert.deepEqual(approvals, [false, true]);
+  assert.deepEqual(await gateway.invoke('service.startup'), { status: 'enabled', canChange: true });
+  system.readStartup = async () => ({ kind: 'unverified', enabled: null, managed: true });
+  assert.deepEqual(await gateway.invoke('service.startup'), { status: 'unknown', canChange: false, issue: 'STARTUP_UNVERIFIED' });
+  system.readStartup = async () => { throw new ProxyError('STARTUP_INSPECTION_FAILED', 503); };
+  assert.equal((await gateway.invoke('service.startup')).issue, 'STARTUP_INSPECTION_FAILED');
+  assert.equal((await gateway.invoke('overview')).gateway.status, 'running');
+});
+
 test('each current control operation has a real Portal equivalent and a CLI binding', async t => {
   const { commands } = await import('../apps/cli/index.mjs');
   const { operations, PORTAL_PAGES } = await import('../packages/contracts/operations.mjs');
@@ -247,6 +300,7 @@ test('each current control operation has a real Portal equivalent and a CLI bind
   // Exercise reads and the admission boundary of every mutating route without touching a real provider.
   const cases = {
     overview: [{}, v => v.gateway.url], health: [{}, v => v.status],
+    'service.startup': [{}, v => v.status], 'service.startup.set': [{ enabled: true }], 'system.openDirectory': [{}],
     'accounts.list': [providerOnly, v => v.accounts], 'accounts.status': [providerOnly, v => v.status],
     'accounts.cancel': [providerOnly, v => v.status],
     'accounts.default': [account], 'accounts.assign': [account], 'accounts.login': [account], 'accounts.remove': [account],
@@ -356,7 +410,7 @@ test('admin model discovery, smoke test, metrics and logs use the existing gatew
   assert(logs.data.some(record =>
     record.action === 'responses'
     && record.outcome === 'success'
-    && record.source === 'copilot-proxy'
+    && record.source === 'rockfox-camp'
     && record.requestSource === 'admin'));
   assert(!JSON.stringify(logs).includes(key));
   assert(f.records.every(record => !JSON.stringify(record).includes('Reply with exactly OK.')));
@@ -992,7 +1046,7 @@ test('the same diagnostic has identical provenance and timestamp before and afte
   const requestId = response.headers.get('x-request-id');
   const read = async () => (await gateway.invoke('logs.list', { requestId })).matched;
   const pending = await read();
-  assert.equal(pending.source, 'copilot-proxy');
+  assert.equal(pending.source, 'rockfox-camp');
   assert.equal(pending.requestSource, 'admin');
   gate.resolve();
   await written;

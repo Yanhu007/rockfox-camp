@@ -8,7 +8,7 @@ import { CONTROL_VERSION, PORTAL_PAGES } from '../../packages/contracts/operatio
 import { callCamp } from '../../packages/control-client/index.mjs';
 import { restartService, serviceStatus, startService, stopService } from '../../packages/bootstrap/service.mjs';
 import { applyRuntimeChange, planRuntimeChange, planRuntimeRepair, repairRuntime } from '../../packages/bootstrap/transition.mjs';
-import { migrateStartup, planMigration, setServiceStartup, startupStatus } from '../../packages/bootstrap/migration.mjs';
+import { setServiceStartup, startupStatus } from '../../packages/bootstrap/startup.mjs';
 import { brokerInstalled, findGitHubCli } from '../../packages/bootstrap/dependencies.mjs';
 import { ERROR_LABELS } from '../../admin/modules/format.js';
 import { overviewCommands } from './overview.mjs';
@@ -40,15 +40,11 @@ const labels = {
   RUNTIME_RECOVERY_REQUIRED: '无法确认原版本已恢复。请检查端口、服务状态及私有备份，不要重复执行切换。',
   RUNTIME_SWITCH_INTERRUPTED: '发现未完成的版本切换。请先检查运行目录和原启动入口。',
   RUNTIME_NOT_CONFIGURED: '尚未配置本机服务。请先运行 rockfox-camp setup。',
-  LEGACY_STARTUP_NOT_FOUND: '没有可识别的旧版登录启动项。',
-  LEGACY_MIGRATION_REQUIRED: '发现旧版登录启动项。请先运行 rockfox-camp service migrate --plan。',
-  LEGACY_STARTUP_BUSY: '旧服务、登录任务或端口仍在使用。请先按部署手册正常停止旧服务并卸载已加载的旧 LaunchAgent。',
   STARTUP_UNVERIFIED: '无法核对登录启动项的用户、目标或触发条件，未修改系统设置。',
   STARTUP_CHANGED: '登录启动项已变化，请重新核对。',
   STARTUP_INSPECTION_FAILED: '无法核验系统登录启动设置，请检查当前用户的任务计划程序或 LaunchAgent 权限。',
   STARTUP_CHANGE_FAILED: '登录启动设置未能通过复核，请检查当前用户的系统设置。',
   STARTUP_PLATFORM_UNAVAILABLE: '当前系统未提供登录启动管理入口。',
-  MIGRATION_NOT_APPLIED: '迁移未完成，已保留或恢复原登录启动项。旧服务保持停止。',
   STANDALONE_RUNTIME_REQUIRED: '请使用独立的 Node.js 或 Rockfox Camp 桌面应用。',
   SERVER_START_TIMEOUT: '另一个入口正在准备本机服务，请稍后重新检测。',
   INVALID_ARGUMENT: '请检查命令和选项，使用 rockfox-camp help 查看用法。',
@@ -112,28 +108,14 @@ async function changeRuntime({ name, options, values, confirm, interactive }) {
   return apply(plan.planId);
 }
 
-function migrationLabel(plan) {
-  if (plan.outcome === 'migrated') return `已迁移至 ${plan.version} · 端口 ${plan.port} · 私有备份 ${plan.backupId}`;
-  return `将原登录启动项指向 ${plan.version}，保留端口 ${plan.port} 和登录启动${plan.enabled ? '开启' : '关闭'}状态。`
-    + `\n将备份私有状态、启动服务并核对模型目录，不发送推理。\n计划 ID：${plan.planId}`;
-}
-
-async function migrate({ options, values, interactive, confirm }) {
-  if (values.apply !== undefined && (!values.apply || values.plan)) throw new ProxyError('INVALID_ARGUMENT', 400);
-  if (values.apply) return migrateStartup(options, values.apply);
-  const plan = await planMigration(options);
-  if (values.plan) return plan;
-  if (!interactive) throw Object.assign(new ProxyError('CONFIRMATION_REQUIRED', 409),
-    { next: 'rockfox-camp service migrate --plan，核对后使用 --apply PLAN_ID' });
-  await confirm(`${migrationLabel(plan)}\n确认迁移？`);
-  return migrateStartup(options, plan.planId);
-}
-
-async function startup({ options, values, confirm }) {
+async function startup({ options, values, confirm, call }) {
   if (values.set === undefined) return startupStatus(options);
   if (!['on', 'off'].includes(values.set)) throw new ProxyError('INVALID_ARGUMENT', 400);
   const enabled = values.set === 'on';
   await confirm(`${enabled ? '启用' : '停用'}登录后自动启动本机服务？不会改变当前服务或系统菜单的运行状态。`);
+  const server = await serviceStatus(options);
+  if (server.status === 'running') return call('service.startup.set', { enabled, confirm: true });
+  if (server.status !== 'stopped') throw new ProxyError('SERVER_BUSY', 409);
   return setServiceStartup(options, enabled, true);
 }
 
@@ -160,11 +142,10 @@ export const commands = {
   'service update': { help: '切换到当前安装包的服务版本', flags: 'plan apply', run: changeRuntime, format: formatChange },
   'service repair': { help: '从当前安装包重建已停用的服务副本', flags: 'plan apply', run: changeRuntime, format: formatChange },
   'service rollback': { help: '切回上一兼容版本', flags: 'plan apply', run: changeRuntime, format: formatChange },
-  'service migrate': { help: '核对并迁移旧版登录启动项', flags: 'plan apply', run: migrate, format: migrationLabel },
   'service startup': {
-    help: '核对服务登录启动，--set on|off 单独设置下次登录行为', flags: 'set confirm', run: startup,
+    help: '核对服务登录启动，--set on|off 单独设置下次登录行为', flags: 'set confirm', run: startup, ops: ['service.startup.set'],
     format: s => s.kind === 'unverified' ? labels.STARTUP_UNVERIFIED
-      : `登录后启动服务：${s.enabled ? '开启' : '关闭'}${s.kind === 'legacy' ? ' · 旧版，请先预览迁移' : ''}`,
+      : `登录后启动服务：${s.enabled ? '开启' : '关闭'}`,
   },
   portal: { help: `在浏览器打开工作台，页面：${PORTAL_PAGES.join(', ')}`, flags: 'page print-url', run: portal },
   ...overviewCommands,

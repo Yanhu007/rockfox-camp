@@ -1,5 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { access, readFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -30,7 +30,7 @@ import { createAccountUsage } from './accountUsage.mjs';
 import { ProxyError } from './state.mjs';
 import { controlOperation, portalOperation } from './packages/contracts/operations.mjs';
 import { createConnectionPlans } from './packages/core/connection-plans.mjs';
-import { WINDOWS_LOGIN_TASK, windowsLoginTask } from './windows.mjs';
+import { SERVICE_LABEL, SERVICE_NAME } from './packages/bootstrap/startup.mjs';
 import { isInferenceInRange, summarizeInferenceUsage } from './usage.mjs';
 import {
   clearUsageHistory,
@@ -312,16 +312,6 @@ async function optionalFile(path) {
   }
 }
 
-async function pathPresent(path) {
-  try {
-    await access(path);
-    return true;
-  } catch (error) {
-    if (error.code === 'ENOENT') return false;
-    throw error;
-  }
-}
-
 function parseCodex(text, url, key) {
   const [top, ...sections] = `\n${text}`.split(/\r?\n(?=[ \t]*\[)/);
   const selected = /^[ \t]*model_provider\s*=\s*["']([^"'\r\n]+)["']/m.exec(top)?.[1];
@@ -409,15 +399,13 @@ async function inspectClients({ directory, home, platform, env, url, m365Support
   const codexPath = join(home, '.codex', 'config.toml');
   const claudePath = join(configureClaudePath(home, platform, env), '_meta.json');
   const vscodePath = vscodeModelsPath(home, platform, env);
-  const servicePath = join(home, 'Library', 'LaunchAgents', 'com.kosmos.copilot-llm-proxy.plist');
-  const [codexFile, claudeFile, vscodeFile, m365AccountFile, service] = await Promise.all([
+  const [codexFile, claudeFile, vscodeFile, m365AccountFile] = await Promise.all([
     optionalFile(codexPath),
     optionalFile(claudePath),
     optionalFile(vscodePath),
     directory && m365Supported
       ? optionalFile(join(directory, 'm365-account.json'))
       : Promise.resolve({ status: 'missing' }),
-    platform === 'darwin' ? pathPresent(servicePath) : Promise.resolve(false),
   ]);
   const inspect = (file, parse) => file.status === 'present'
     ? parse(file.content, url)
@@ -494,9 +482,6 @@ async function inspectClients({ directory, home, platform, env, url, m365Support
     managedCatalog,
     m365AccountConfigured: m365Account.configured,
     m365AccountError: m365Account.error,
-    serviceInstalled: platform === 'darwin' ? service : null,
-    servicePath: platform === 'darwin' ? displayPath(servicePath, home)
-      : platform === 'win32' ? 'Windows Task Scheduler' : '当前平台不自动管理',
   };
 }
 
@@ -585,6 +570,7 @@ export function createAdminConsole({
   accountUsage: suppliedAccountUsage,
   antigravityLauncher,
   clientHubOptions,
+  system,
 }) {
   const hub = createClientManager({ ...clientHubOptions, directory, home, platform, env });
   const startedAt = new Date().toISOString();
@@ -597,13 +583,23 @@ export function createAdminConsole({
   const restarts = new Map();
   let authorizationRequired = false;
   let historyLoaded = false;
-  let windowsService;
-  function loginTaskStatus() {
-    if (platform !== 'win32' || process.platform !== 'win32' || home !== homedir()) return null;
-    if (!windowsService || windowsService.expires <= Date.now()) {
-      windowsService = { expires: Date.now() + 30_000, status: windowsLoginTask() };
+  const systemSupported = platform === 'win32' || platform === 'darwin';
+  let changingStartup = false;
+  async function loginStartup() {
+    if (!systemSupported) return { status: 'unsupported', canChange: false };
+    if (!system) return { status: 'unknown', canChange: false, issue: 'STANDALONE_RUNTIME_REQUIRED' };
+    try {
+      const startup = await system.readStartup();
+      if (!['managed', 'none'].includes(startup.kind) || typeof startup.enabled !== 'boolean') {
+        return { status: 'unknown', canChange: false, issue: 'STARTUP_UNVERIFIED' };
+      }
+      const canChange = system.managed && startup.managed;
+      return { status: startup.enabled ? 'enabled' : 'disabled', canChange,
+        ...(!canChange && { issue: 'RUNTIME_NOT_CONFIGURED' }) };
+    } catch (error) {
+      if (!(error instanceof ProxyError)) throw error;
+      return { status: 'unknown', canChange: false, issue: error.code };
     }
-    return windowsService.status;
   }
   const accountUsage = suppliedAccountUsage || createAccountUsage({
     tokenProvider: (signal, account, providerId) =>
@@ -1689,7 +1685,6 @@ export function createAdminConsole({
   }
   const state = async runtime => {
     await hydrateHistory();
-    const loginTask = loginTaskStatus();
     const inspection = await inspectLocalClients(runtime);
     const sessions = await antigravity.state();
     let clientHub;
@@ -1730,10 +1725,11 @@ export function createAdminConsole({
       },
       storage: {
         stateDirectory: displayPath(directory, home) || '仅内存测试状态',
-        serviceInstalled: inspection.serviceInstalled,
-        servicePath: inspection.servicePath,
+        serviceName: SERVICE_NAME,
+        startupName: platform === 'darwin' ? SERVICE_LABEL : platform === 'win32' ? SERVICE_NAME : null,
+        runtimeDirectory: displayPath(import.meta.dirname, home),
+        canOpenDirectory: systemSupported && Boolean(system && directory),
         ...(platform === 'win32' ? {
-          loginTask: { name: WINDOWS_LOGIN_TASK, status: await loginTask || 'unknown' },
           cliPath: fileURLToPath(new URL('./cli.mjs', import.meta.url)),
           nodePath: process.execPath,
           windowsStateDirectory: directory,
@@ -1754,12 +1750,29 @@ export function createAdminConsole({
     return summaries;
   };
 
-  const execute = async ({ id, method }, body, runtime) => {
+  const execute = async ({ id, method }, body, runtime, localControl = false) => {
     if (method !== 'GET' && runtime.closing) {
       throwAdmin('GATEWAY_ADMISSION_STOPPED', 503);
     }
     const force = body.refresh === true || body.refresh === 'true';
     if (id === 'overview') return state(runtime);
+    if (id === 'service.startup') return loginStartup();
+    if (id === 'service.startup.set' || id === 'system.openDirectory') {
+      controlOperation(id, body);
+      if (body.confirm !== true) throwAdmin('RUNTIME_CONFIRMATION_REQUIRED', 409);
+      if (!systemSupported) throwAdmin('STARTUP_PLATFORM_UNAVAILABLE', 409);
+      if (!system || !directory) throwAdmin('STANDALONE_RUNTIME_REQUIRED', 409);
+      if (id === 'system.openDirectory') {
+        await system.openDirectory();
+        return { outcome: 'requested' };
+      }
+      if (typeof body.enabled !== 'boolean') throwAdmin('INVALID_OPERATION_INPUT');
+      if (!system.managed) throwAdmin('RUNTIME_NOT_CONFIGURED', 409);
+      if (changingStartup) throwAdmin('STARTUP_BUSY', 409);
+      changingStartup = true;
+      try { return await system.setStartup(body.enabled, localControl); }
+      finally { changingStartup = false; }
+    }
     if (id === 'accounts.list') {
       const provider = body.provider;
       if (provider) {
@@ -2125,7 +2138,8 @@ export function createAdminConsole({
       const operation = controlOperation(id, input);
       const args = operation.method === 'GET' ? Object.fromEntries(new URLSearchParams(
         Object.entries(input).filter(([, value]) => value != null))) : input;
-      return execute(operation, args, runtime);
+      // Only authenticated local commands have already obtained confirmation outside the browser.
+      return execute(operation, args, runtime, true);
     },
     close: () => Promise.all([antigravity.close(), hub.close()]),
     async beforeCodexSync(url) {

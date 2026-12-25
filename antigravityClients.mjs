@@ -31,7 +31,7 @@ async function openTerminal({ directory, url, provider, account, model, expected
   const args = [process.execPath, cliPath, 'antigravity', '--client', 'cli', '--port', new URL(url).port,
     '--provider', provider, ...(account ? ['--account', account] : []),
     ...(model ? ['--model', model] : []), '--', '--no-server'];
-  const env = { COPILOT_PROXY_HOME: directory, ROCKFOX_AGY_SNAPSHOT: expectedSnapshot };
+  const env = { ROCKFOX_CAMP_HOME: directory, ROCKFOX_AGY_SNAPSHOT: expectedSnapshot };
   if (process.platform === 'win32') {
     const quoteCmd = value => `"${String(value).replaceAll('"', '""')}"`;
     const scriptPath = join(directory, `antigravity-${randomUUID()}.cmd`);

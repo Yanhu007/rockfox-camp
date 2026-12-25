@@ -1,6 +1,6 @@
 import { mkdir, readFile, writeFile, rename, chmod, open, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, posix, win32 } from 'node:path';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { runPowerShell } from './windows.mjs';
 
@@ -13,12 +13,18 @@ export class ProxyError extends Error {
   }
 }
 
-export function stateDirectory(platform = process.platform, env = process.env, home = homedir()) {
-  if (env.COPILOT_PROXY_HOME) return env.COPILOT_PROXY_HOME;
+export function productDirectory(platform = process.platform, env = process.env, home = homedir()) {
   if (platform === 'win32') {
-    return join(env.APPDATA || join(home, 'AppData', 'Roaming'), 'copilot-llm-proxy');
+    return win32.join(env.LOCALAPPDATA || win32.join(home, 'AppData', 'Local'), 'Rockfox', 'Camp');
   }
-  return join(home, 'Library', 'Application Support', 'copilot-llm-proxy');
+  const base = platform === 'darwin' ? posix.join(home, 'Library', 'Application Support')
+    : posix.join(home, '.local', 'share');
+  return posix.join(base, 'Rockfox', 'Camp');
+}
+
+export function stateDirectory(platform = process.platform, env = process.env, home = homedir()) {
+  if (env.ROCKFOX_CAMP_HOME) return env.ROCKFOX_CAMP_HOME;
+  return (platform === 'win32' ? win32 : posix).join(productDirectory(platform, env, home), 'State');
 }
 
 async function writeWindowsPrivate(path, value, exclusive) {
@@ -369,7 +375,7 @@ export async function writeModelCatalogCache(directory, value) {
   );
 }
 
-export const AUDIT_SOURCE = 'copilot-proxy';
+export const AUDIT_SOURCE = 'rockfox-camp';
 
 export async function createAudit(directory) {
   const path = join(directory, 'gateway.log');

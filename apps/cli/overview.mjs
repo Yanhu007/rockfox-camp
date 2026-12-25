@@ -12,10 +12,8 @@ function healthReport(health) {
 async function systemInfo({ call, options }) {
   const server = await serviceStatus(options);
   if (server.status !== 'running') return { status: server.status };
-  const { gateway, storage, limits, providers } = await call('overview');
-  const loginStartup = storage.loginTask?.status ?? (storage.serviceInstalled == null ? 'unsupported'
-    : storage.serviceInstalled ? 'configured' : 'not_configured');
-  return { status: gateway.status, gateway, storage, limits, loginStartup, version: server.version,
+  const [{ gateway, storage, limits, providers }, startup] = await Promise.all([call('overview'), call('service.startup')]);
+  return { status: gateway.status, gateway, storage, limits, loginStartup: startup.status, startupIssue: startup.issue, version: server.version,
     protocol: server.protocol, providers: providers.map(({ id, supported }) => ({ id, supported })) };
 }
 
@@ -39,7 +37,7 @@ export const overviewCommands = {
     run: ({ call }) => call('health'), format: healthReport,
   },
   'system info': {
-    help: '显示服务版本、平台能力、运行限制和数据目录', ops: ['overview'], run: systemInfo,
+    help: '显示服务版本、平台能力、运行限制和数据目录', ops: ['overview', 'service.startup'], run: systemInfo,
     format: data => data.gateway ? [
       `Camp ${data.version} · ${data.gateway.platform} · Node ${data.gateway.node} · 已运行 ${formatUptime(data.gateway.uptimeSeconds)}`,
       `网关：${data.gateway.url}　工作台：${data.gateway.adminUrl}`,
@@ -48,11 +46,19 @@ export const overviewCommands = {
       `支持：${data.providers.filter(p => p.supported).map(p => p.id).join('、')}`,
     ].join('\n') : `服务未就绪（${data.status}），请运行 rockfox-camp doctor。`,
   },
+  'system open-directory': {
+    help: '在系统文件管理器打开当前服务的数据目录', ops: ['system.openDirectory'], flags: 'confirm',
+    async run({ call, confirm }) {
+      await confirm('在本机打开 Rockfox Camp 的私有数据目录？');
+      return call('system.openDirectory', { confirm: true });
+    },
+    format: () => '已请求打开数据目录。',
+  },
   'service status': {
-    help: '检查服务和登录启动登记状态', ops: ['overview'],
+    help: '检查服务和登录启动登记状态', ops: ['overview', 'service.startup'],
     async run(context) {
-      const { status, loginStartup, storage } = await systemInfo(context);
-      return { status, loginStartup: loginStartup ?? 'unknown', servicePath: storage?.servicePath };
+      const { status, loginStartup, startupIssue, storage } = await systemInfo(context);
+      return { status, loginStartup: loginStartup ?? 'unknown', startupIssue, startupName: storage?.startupName };
     },
     format: s => `本机服务：${({ stopped: '已停止', stopping: '正在停止', validating: '正在验证候选版本' })[s.status] ?? statusLabel(s.status)} · 登录启动：${statusLabel(s.loginStartup)}`,
   },

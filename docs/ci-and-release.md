@@ -14,7 +14,7 @@
 
 ## CLI 独立候选包
 
-在根目录依次执行 `npm run pack:cli` 和 `npm run verify:cli`。第一步校验源文件，将运行模块、Portal、说明和许可打入 `dist/rockfox-camp-cli-<version>.tgz`。第二步在临时全局前缀中实际安装同一个包，核对两个命令、离线状态、模拟服务、管理页面与六个客户端，并验证卸载保留私有数据。自定义输出目录用 `npm run pack:cli -- --out DIR`，验证时用 `npm run verify:cli -- ARCHIVE`。这些命令不发布 npm 包或修改正式服务。
+在根目录依次执行 `npm run pack:cli` 和 `npm run verify:cli`。第一步校验源文件，将运行模块、Portal、说明和许可打入 `dist/rockfox-camp-cli-<version>.tgz`。第二步在临时全局前缀中实际安装同一个包，核对 `rockfox-camp` 单一命令、离线状态、模拟服务、管理页面与六个客户端，并验证卸载保留私有数据。自定义输出目录用 `npm run pack:cli -- --out DIR`，验证时用 `npm run verify:cli -- ARCHIVE`。这些命令不发布 npm 包或修改正式服务。
 
 ### 跨版本升级演练
 
@@ -114,7 +114,9 @@ Cargo 增量复制资源不会清除旧文件。如果开发构建报 `Unexpecte
 
 构建桌面候选并安装 Playwright Chromium 后执行 `npm run verify:coexistence`。开发机只在两个不同的临时目录内分别按 CLI → App 和 App → CLI 的顺序部署：CLI 从 `.tgz` 安装到独立全局前缀，App 使用未注册到系统的 Release 程序及资源。CI 的 `verify:bundle` 则实际使用 NSIS 或 DMG。两种顺序都先启动正式桌面程序检查工作台会话，再用独立的原生驱动和已安装的运行资源核对交互，不向正式程序注入测试接口。
 
-应用进程的测试 PATH 不包含外部 Node 或 npm。开发驱动以 `--menu-only` 启动，验证窗口初始隐藏、打开设置和返回恢复页。设置页两个开关用替代系统接口验证，不修改测试者的真实登录项。混装演练卸载 CLI 后重开桌面应用，或卸载 App 后用已安装 CLI 查询客户端目录，分别核对本机密钥未改变。
+应用进程的测试 PATH 不包含外部 Node 或 npm。安装包演练为 CLI、App 和 Server 注入相同的临时用户，不设置 `ROCKFOX_CAMP_HOME`，核实三个入口解析到同一默认目录。单独的开发驱动显式指定隔离状态，以 `--menu-only` 启动，验证窗口初始隐藏、打开设置和返回恢复页。设置页两个开关用替代系统接口验证，不修改测试者的真实登录项。混装演练卸载 CLI 后重开桌面应用，或卸载 App 后用已安装 CLI 查询客户端目录，分别核对本机密钥未改变。
+
+Windows 的[原生任务计划程序验收](../test/startup.test.mjs)默认跳过。只在用户明确授权、具备交互式登录上下文时，为单次 `node --test test/startup.test.mjs` 设置 `CAMP_TEST_LOGIN_TASK=1`。测试注册一个带随机后缀的临时任务，调用无网络测试程序，最后注销并核对任务已移除。不会停止本机服务、操作正式任务或注销系统会话。手动运行验证启动链，不替代一次真实登录。
 
 首个入口提供 Server 代码，测试注入临时数据目录、模拟供应商、安装器和终端。已安装的 CLI 预览并执行 Codex CLI 接入，原生菜单和工作台按任务 ID 查看 50% 进度，独立 Chromium 从 CLI 给出的地址进入同一任务。浏览器显示完成，退出桌面应用后再从 CLI 执行 `jobs watch`；核对服务实例、任务 ID、下载和会话次数。真实上游、客户端安装和签名验证不在此演练内。
 
