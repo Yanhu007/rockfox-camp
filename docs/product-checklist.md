@@ -10,6 +10,7 @@
 - [x] **N2** [统一登录启动](../packages/bootstrap/startup.mjs)：Windows 任务 `Rockfox Camp Server`，macOS 标签 `com.rockfox.camp.server`，移除旧安装、迁移与脚本入口。[平台回归](../test/startup.test.mjs)检查用户、参数、状态目录、异常退出策略和未知定义。Windows x64 另用经授权的唯一临时任务验证当前用户登录触发器、禁用、启用、手动执行固定入口和清理；未注销用户会话。
 - [x] **N3** [后台服务面板](../admin/app.js)区分当前运行和登录启动，固定目录操作与技术详情分开。[管理契约](../test/admin.test.mjs)验证网页不能声明本机确认、传入路径或重复提交；[双引擎](../test/browser.mjs)在 Windows x64 的 Chromium 和 WebKit 验证 1280 / 390 宽度、开关确认与取消、重新检测、展开和键盘焦点。浏览器用系统替身，不写正式登录项。
 - [x] **N4-Windows** [默认目录与旧数据隔离](../test/camp-cli.test.mjs)、[独立服务版本切换、回退和修复](../test/verify-cli-package.mjs)、[CLI 与解包 Release 应用双顺序混装](../test/verify-desktop-package.mjs)在 Windows x64 验证。原生 WebView2 验证恢复、系统菜单、同一实例和跨入口任务。使用临时用户、模拟供应商；不代表签名安装、真实重新登录或上游验收。
+- [x] **N4-升级** Windows x64 用 `7dc41f1` 和 `fffaa2b` 两个独立构建的 CLI 归档完成升级、故障回滚和修复。`verify:coexistence -- --upgrade-from` 验证 App 切换服务、CLI 回退和卸载两个来源后保留独立服务。候选 CLI 安装目录通过 Chromium / WebKit；生成了未签名 NSIS 测试包，未覆盖本机安装。
 - [ ] **N4-macOS** 在 Mac 上实测用户 plist 的权限和 `plutil` 回读、LaunchAgent 登录加载、系统确认弹窗和 Finder、CLI 与桌面应用混装及回退。跨平台路径、登记识别和 WebKit 用例不替代原生验收。
 
 ## M0 · 明确边界和基线
