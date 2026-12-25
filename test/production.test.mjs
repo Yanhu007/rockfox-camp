@@ -4,10 +4,11 @@ import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { createConnection } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { publishCDN, r2, verifyDownload } from '../scripts/production/cdn.mjs';
-import { checkMainHead, latestKey, marker, tag, updatePublicKey, version } from '../scripts/production/identity.mjs';
+import { checkMainHead, latestKey, marker, tag, updatePublicKey, version, versionKey } from '../scripts/production/identity.mjs';
+import { releaseFiles } from '../scripts/production/package.mjs';
 import { checkReleaseIdentities, loadMacOSCredentials, loadR2Credentials, loadTauriCredentials,
   windowsApproval, windowsSigningAccount } from '../scripts/production/infisical.mjs';
 import { verifyAsset, verifyDraft } from '../scripts/production/github.mjs';
@@ -137,12 +138,19 @@ test('resuming npm distinguishes a missing version from a verified or conflictin
   assert.throws(() => checkNpm({ ...registry, 'dist-tags': { latest: 'different' } }, 'sha512-archive'), /conflict/);
 });
 
+function productionRun(version, id) {
+  return { id, head_branch: `v${version}`, head_sha: id.toString(16).padStart(40, '0'), status: 'completed',
+    conclusion: 'success', event: 'push', path: '.github/workflows/release.yml',
+    head_repository: { full_name: 'Yanhu007/rockfox-camp' }, actor: { login: 'Yanhu007' } };
+}
+
 function fixture() {
   const events = [];
   const file = (name, content) => ({ path: name, name, content, size: content.length,
     sha256: createHash('sha256').update(content).digest('hex') });
   const files = [file('setup.exe', 'signed exe'), file('app.tar.gz', 'signed app'), file('updater.json', 'update')];
-  const previous = { version: '0.9.0', generation: 9, etag: '"old"', sha256: 'previous' };
+  const prior = productionRun('0.9.0', 9);
+  const previous = { version: '0.9.0', generation: 9, revision: prior.head_sha, etag: '"old"', sha256: 'previous' };
   const next = { ...file('latest.json', 'current'), version: '0.10.0', generation: 10 };
   const store = { async put(key, path, condition) { events.push(['write', key, condition]); } };
   const verify = async (url, expected) => {
@@ -151,12 +159,15 @@ function fixture() {
     events.push(['read', expected.name]);
     await verifyDownload(url, expected, async () => new Response(expected.content));
   };
-  return { events, files, next, previous, store, verify };
+  const github = { rest: { actions: {} }, paginate: async () => [prior] };
+  return { events, files, next, previous, store, verify, github };
 }
 
 test('CDN reads back immutable bytes before conditionally changing the one production pointer', async () => {
+  const first = fixture();
+  assert.deepEqual(await publishCDN({ ...first, previous: null, github: null }), { kept: ['0.10.0'], removed: [] });
   const state = fixture();
-  await publishCDN(state);
+  assert.deepEqual(await publishCDN(state), { kept: ['0.10.0', '0.9.0'], removed: [] });
   assert.deepEqual(state.events.slice(-3), [
     ['read', 'updater.json'], ['write', 'apps/camp/production/latest.json', '"old"'], ['read', 'latest.json'],
   ]);
@@ -184,6 +195,164 @@ test('a corrupt download, stale run or concurrent pointer change stops CDN publi
   };
   await assert.rejects(publishCDN(conflict), /precondition failed/);
   assert(!conflict.events.some(([, key]) => key === 'latest.json'));
+});
+
+function retentionFixture() {
+  const state = fixture();
+  const { next, store, github, events } = state;
+  const hash = bytes => createHash('sha256').update(bytes).digest('hex');
+  const objects = new Map();
+  const releases = new Map();
+  const inventories = new Map();
+  const runs = [productionRun('0.7.0', 7), { ...productionRun('0.8.0', 8), conclusion: 'failure' },
+    productionRun('0.9.0', 9)];
+  for (const run of runs) {
+    const tag = run.head_branch;
+    const v = tag.slice(1);
+    const layout = releaseFiles(v);
+    const files = new Map();
+    for (const path of layout.cdnFiles) {
+      const name = basename(path);
+      const bytes = Buffer.from(name === 'release.json'
+        ? JSON.stringify({ version: v, tag, revision: run.head_sha }) : `${v}:${name}`);
+      files.set(name, bytes);
+      objects.set(versionKey(v, name), { bytes, etag: `"${hash(bytes)}"` });
+    }
+    files.set('dependencies.json', Buffer.from('not a CDN file'));
+    const sums = Buffer.from([...files].map(([name, bytes]) => `${hash(bytes)}  ${name}\n`).join(''));
+    inventories.set(run.id, sums);
+    files.set('SHA256SUMS', sums);
+    files.set('provenance.jsonl', Buffer.from('proof'));
+    releases.set(tag, { id: run.id, tag_name: tag, target_commitish: run.head_sha, author: { login: 'github-actions[bot]' },
+      body: marker(run.head_sha, run.id, tag), immutable: true, draft: false, prerelease: false,
+      assets: layout.githubFiles.map(path => {
+        const name = basename(path);
+        const bytes = files.get(name);
+        return { id: run.id, name, size: bytes.length, state: 'uploaded', digest: `sha256:${hash(bytes)}` };
+      }) });
+  }
+  const active = { bytes: Buffer.from(next.content), etag: '"current"' };
+  objects.set(latestKey, active);
+  objects.set(versionKey('0.7.0', 'unknown.txt'), { bytes: Buffer.from('unrelated') });
+  github.paginate = async (_method, options) => {
+    assert.equal(options.workflow_id, 'release.yml');
+    assert.equal(options.status, 'success');
+    events.push(['history']);
+    return runs;
+  };
+  github.rest.actions.listJobsForWorkflowRun = async () => ({ data: { jobs: [{ name: 'cdn', conclusion: 'success' }] } });
+  github.rest.repos = {
+    getReleaseByTag: async ({ tag }) => ({ data: releases.get(tag) }),
+    getReleaseAsset: async ({ asset_id, headers }) => {
+      assert.equal(headers.accept, 'application/octet-stream');
+      return { data: inventories.get(asset_id) };
+    },
+  };
+  store.read = async key => objects.get(key) ?? null;
+  store.remove = async (key, etag, previous) => {
+    assert.equal(previous, '0.9.0');
+    assert.equal(objects.get(key).etag, etag);
+    events.push(['delete', key]);
+    objects.delete(key);
+  };
+  return { ...state, objects, releases, inventories, runs };
+}
+
+test('retention runs after public pointer verification and deletes only older verified Camp objects', async () => {
+  const state = retentionFixture();
+  const { events, objects } = state;
+  const original = [...objects.keys()];
+  const result = await publishCDN(state);
+  assert.deepEqual(result.kept, ['0.10.0', '0.9.0']);
+  const history = events.findIndex(([action]) => action === 'history');
+  assert.deepEqual(events[history - 1], ['read', 'latest.json']);
+  const removed = events.filter(([action]) => action === 'delete').map(([, key]) => key);
+  assert.equal(removed.length, 12);
+  assert.deepEqual(result.removed, removed);
+  assert.equal(removed.at(-1), versionKey('0.7.0', 'release.json'));
+  assert(removed.every(key => key.startsWith('apps/camp/production/0.7.0/')));
+  assert(objects.has(versionKey('0.7.0', 'unknown.txt')));
+  assert(original.filter(key => !key.includes('/0.7.0/')).every(key => objects.has(key)));
+  const retry = await publishCDN({ ...state, previous: state.next });
+  assert.deepEqual(retry.removed, []);
+});
+
+test('failed pointer verification, missing fallback or ambiguous ownership prevents all cleanup', async () => {
+  for (const [invalidate, expected] of [
+    [s => { s.verify = async (_, file) => { if (file === s.next) throw new Error('unconfirmed pointer'); }; }, /unconfirmed/],
+    [s => { s.previous.revision = '1'.repeat(40); }, /Previous CDN pointer/],
+    [s => { s.previous.releaseSha256 = 'a'.repeat(64); }, /previous signed pointer/],
+    [s => { s.runs.push(productionRun('0.9.1', 10)); }, /Ambiguous/],
+    [s => { s.github.rest.actions.listJobsForWorkflowRun = async () => ({ data: { jobs: [] } }); }, /successful CDN/],
+    [s => { s.releases.get('v0.7.0').immutable = false; }, /Unverified historical/],
+    [s => { s.inventories.set(7, Buffer.from('untrusted')); }, /asset conflict/],
+    [s => { s.objects.delete(versionKey('0.9.0', 'updater.json')); }, /Missing or conflicting/],
+    [s => { s.objects.get(versionKey('0.7.0', 'updater.json')).bytes = Buffer.from('tampered'); }, /Missing or conflicting/],
+    [s => { s.objects.get(latestKey).bytes = Buffer.from('different pointer'); }, /pointer changed/],
+    [s => { s.previous.paused = true; }, /Paused/],
+  ]) {
+    const state = retentionFixture();
+    invalidate(state);
+    await assert.rejects(publishCDN(state), expected);
+    assert(!state.events.some(([action]) => action === 'delete'));
+  }
+});
+
+test('a pointer race stops further deletes; same-run retry finishes only outstanding objects', async () => {
+  const state = retentionFixture();
+  const active = state.objects.get(latestKey);
+  const remove = state.store.remove;
+  state.store.remove = async (...args) => {
+    await remove(...args);
+    state.objects.set(latestKey, { ...active, etag: '"changed"' });
+  };
+  await assert.rejects(publishCDN(state), /pointer changed/);
+  assert.equal(state.events.filter(([op]) => op === 'delete').length, 1);
+  assert(state.objects.has(versionKey('0.7.0', 'release.json')));
+  state.objects.set(latestKey, active);
+  state.store.remove = remove;
+  const result = await publishCDN({ ...state, previous: state.next });
+  assert.equal(result.removed.length, 11);
+  assert.equal(state.events.filter(([op, key]) => op === 'write' && key === latestKey).length, 1);
+});
+
+test('an acknowledged but still visible origin object stops removal before the next item', async () => {
+  const state = retentionFixture();
+  const attempts = [];
+  state.store.remove = async key => { attempts.push(key); };
+  await assert.rejects(publishCDN(state), /removal not confirmed/);
+  assert.equal(attempts.length, 1);
+});
+
+test('R2 deletes exact older file keys only, with ETag protection and no unconditional fallback', async () => {
+  const calls = [];
+  const etag = '"verified"';
+  const run = (_tool, args) => {
+    calls.push(args);
+    if (args[1] === 'delete-object') return '';
+    return JSON.stringify({ ETag: etag });
+  };
+  const store = r2({ endpoint: 'https://example.invalid', env: {} }, run);
+  const historical = versionKey('0.0.9', 'release.json');
+  for (const key of [latestKey, versionKey(version, 'release.json'), versionKey('0.1.0', 'release.json'),
+    versionKey('0.0.9', 'other.exe'), 'apps/other/production/0.0.9/release.json', 'apps/camp/production/0.0.9/']) {
+    await assert.rejects(store.remove(key, etag, '0.1.0'), /Unexpected/);
+  }
+  await assert.rejects(store.remove(historical, '*', '0.1.0'), /Unexpected/);
+  await assert.rejects(store.put(historical, 'unused', null), /Unexpected/);
+  assert.equal(calls.length, 0);
+  await store.remove(historical, etag, '0.1.0');
+  assert.deepEqual(calls.map(args => args[1]), ['head-object', 'delete-object']);
+  assert(calls.every(args => args[args.indexOf('--key') + 1] === historical && args[args.indexOf('--if-match') + 1] === etag));
+  await assert.rejects(store.remove(historical, '"stale"', '0.1.0'), /changed/);
+  assert.equal(calls.at(-1)[1], 'head-object');
+  const failed = r2({ endpoint: 'https://example.invalid', env: {} }, (tool, args) => {
+    const result = run(tool, args);
+    if (args[1] === 'delete-object') throw new Error('unsupported condition');
+    return result;
+  });
+  await assert.rejects(failed.remove(historical, etag, '0.1.0'), /delete-object failed/);
+  assert.equal(calls.filter(args => args[1] === 'delete-object').length, 2);
 });
 
 test('CDN dry-run lists only Camp objects, without signing credentials, a runner or a local login', () => {

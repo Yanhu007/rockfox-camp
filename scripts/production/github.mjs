@@ -51,9 +51,9 @@ export async function verifyMainHead(revision) {
   checkMainHead(await api('branches/main'), revision);
 }
 
-export function verifyDraft(release, { revision, runId }) {
-  if (!release || !Number.isSafeInteger(release.id) || release.tag_name !== tag || release.prerelease !== false
-    || !release.body?.includes(marker(revision, runId)) || release.author?.login !== 'github-actions[bot]') {
+export function verifyDraft(release, { revision, runId }, releaseTag = tag) {
+  if (!release || !Number.isSafeInteger(release.id) || release.tag_name !== releaseTag || release.prerelease !== false
+    || !release.body?.includes(marker(revision, runId, releaseTag)) || release.author?.login !== 'github-actions[bot]') {
     throw new Error('Unexpected release identity');
   }
 }

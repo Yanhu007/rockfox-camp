@@ -17,15 +17,22 @@ export const platforms = {
   'macos-x64': 'darwin-x86_64', 'macos-arm64': 'darwin-aarch64',
 };
 export const cli = join(primary, installer('cli'));
-export const installers = Object.keys(platforms).map(target => join(primary, installer(target)));
-const updatePaths = Object.keys(platforms).map(target => join(windows.includes(target) ? primary : updates, updateFile(target)));
-const signatures = updatePaths.map(path => join(updates, basename(path) + '.sig'));
 const manifestFile = join(attachments, 'release.json');
 const dependencyFile = join(attachments, 'dependencies.json');
 const updaterFile = join(updates, 'updater.json');
 const checksums = join(attachments, 'SHA256SUMS');
-export const githubFiles = [...installers, manifestFile, dependencyFile, checksums, join(attachments, 'provenance.jsonl')];
-export const cdnFiles = [...new Set([...installers, ...updatePaths, ...signatures, manifestFile, updaterFile])];
+export function releaseFiles(releaseVersion) {
+  const installers = Object.keys(platforms).map(target => join(primary, installer(target, releaseVersion)));
+  const updatePaths = Object.keys(platforms).map(target => join(windows.includes(target) ? primary : updates,
+    updateFile(target, releaseVersion)));
+  const signatures = updatePaths.map(path => join(updates, basename(path) + '.sig'));
+  const cdnFiles = [...new Set([...installers, ...updatePaths, ...signatures, manifestFile, updaterFile])];
+  const githubFiles = [...installers, manifestFile, dependencyFile, checksums, join(attachments, 'provenance.jsonl')];
+  return { installers, updatePaths, signatures, cdnFiles, githubFiles };
+}
+
+const { installers, updatePaths, signatures, cdnFiles, githubFiles } = releaseFiles(version);
+export { installers, cdnFiles, githubFiles };
 
 export function appManifest(manifest) {
   // The verified CLI archive is a build input, not a public desktop download.

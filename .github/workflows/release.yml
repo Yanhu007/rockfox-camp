@@ -363,6 +363,7 @@ jobs:
     timeout-minutes: 25
     permissions:
       contents: read
+      actions: read
       id-token: write
     steps:
       - *checkout
@@ -372,7 +373,7 @@ jobs:
         env:
           CAMP_API_TOKEN: ${{ github.token }}
       - *minisign
-      - name: Authenticate with Infisical OIDC, verify R2 objects and switch latest.json
+      - name: Verify CDN delivery, switch latest.json and retain the last two successful versions
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
         env:
           TAURI_SIGNING_PUBLIC_KEY: ${{ vars.TAURI_SIGNING_PUBLIC_KEY }}
@@ -382,4 +383,4 @@ jobs:
         with:
           script: |
             const { publish } = await import(`${process.env.GITHUB_WORKSPACE}/scripts/production/cdn.mjs`);
-            await publish(core);
+            await publish(core, github);

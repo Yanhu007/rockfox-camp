@@ -22,9 +22,9 @@ export function versionKey(releaseVersion, name) {
 }
 
 export const windows = ['windows-x64', 'windows-arm64'];
-export const installer = target => artifactName(version, target);
-export const updateFile = target => installer(target).replace(/\.dmg$/, '.app.tar.gz');
-export const marker = (revision, runId) => `<!-- camp:${tag}:${revision}:${runId} -->`;
+export const installer = (target, releaseVersion = version) => artifactName(releaseVersion, target);
+export const updateFile = (target, releaseVersion = version) => installer(target, releaseVersion).replace(/\.dmg$/, '.app.tar.gz');
+export const marker = (revision, runId, releaseTag = tag) => `<!-- camp:${releaseTag}:${revision}:${runId} -->`;
 
 export function required(name) {
   const value = process.env[name];

@@ -104,6 +104,7 @@
 - [x] **M4.4c.1** [Production 工作流](../.github/workflows/release.yml)与[本机签名助手](../scripts/production/local.mjs)接线。[离线测试](../test/production.test.mjs)覆盖批次错配、npm 冲突、CDN 字节校验、条件切换及旧任务拒绝。Windows 上用临时测试密钥验证四个更新目标的 Tauri 签名与 Minisign 复验，不是持证人签名或正式分发。
 - [x] **M4.4c.2** [Camp CDN 目录与 Infisical 接入](release-and-updates.md#infisical-与-r2)：[离线回归](../test/production.test.mjs)核对 `apps/camp/production/` 的 12 个版本文件和唯一更新指针，模拟 OIDC、五项按名读取、端点错配、外部凭据隔离和跨目录拒绝。未使用真实云端凭据，线上写入和回读另验。
 - [x] **M4.4c.3** [R2 真实前缀清理演练](release-and-updates.md#r2-版本目录与清理)：仅在授权的 `test/` 下验证三版保留两版、手建目录占位及控制台删除。最终 R2 与界面均无残留。使用本机授权，不代表 Actions OIDC 或正式发布已验证。
+- [x] **M4.4c.4a** [历史清理](../scripts/production/retention.mjs)按成功批次和不可变校验清单限制删除范围。[隔离回归](../test/production.test.mjs)覆盖首发、跳号、失败批次、回读失败、归属不明、并发变化及中断续跑。使用 `v0.1.0`、`v0.1.2` 真实公开文件和模拟下一版验证选中 12 件旧文件；AWS CLI 在回环模拟端点通过条件读取、单键删除及缺失回读。不是生产删除证据。
 - [ ] **M4.4c.4** 正式发布成功后自动保留当前和上一成功版本；失败、并发切换或对象归属不明时不得误删。
 - [x] **M4.4c.5** [发布提示词](../.github/prompts/release.prompt.md)和[只读预检](../scripts/production/preflight.mjs)。汇总本机身份、保护规则、环境、签名与 App 放行配置缺项。[回归](../test/production.test.mjs)确认不查询 npm 或读取 Secret。未通过预检不得创建标签。
 - [x] **M4.4c.6** [Apple 签名和 CDN 分别使用 Infisical OIDC](release-and-updates.md#infisical-与-r2)。[离线回归](../test/production.test.mjs)覆盖独立身份、路径、按名读取、较大证书和错误格式拒绝。不代表已完成云端授权或实际公证。

@@ -10,7 +10,7 @@
 
 **换机：** 授权只需要浏览器、Infisical 账号和手机。需要在新 Windows 电脑发起标签时再用[工具恢复入口](release-and-updates.md#新电脑恢复发布环境)。退出码 `2` 表示工具已恢复但发布条件未满足，不能据此打标签。
 
-**CDN 预览：** `node scripts/production/cdn.mjs --dry-run` 离线列出 `rockfoxai-cdn` 桶内 Camp 正式版的公开 URL。真正上传只在 `production-cdn` 作业用 [Infisical OIDC](release-and-updates.md#infisical-与-r2) 授权，逐件核对后最后写入 `apps/camp/production/latest.json`。
+**CDN 预览：** `node scripts/production/cdn.mjs --dry-run` 离线列出 `rockfoxai-cdn` 桶内 Camp 正式版的公开 URL，不读取历史、不删除。真正上传只在 `production-cdn` 作业用 [Infisical OIDC](release-and-updates.md#infisical-与-r2) 授权，逐件核对后写入并回读 `apps/camp/production/latest.json`，然后[只保留当前和上一成功版本](release-and-updates.md#r2-版本目录与清理)。清理以源站逐键回读和 `CDN retention` 日志为准，不以公网缓存命中判断。
 
 ## CLI 独立候选包
 

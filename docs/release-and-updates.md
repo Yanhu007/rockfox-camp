@@ -118,7 +118,7 @@ Windows 项目仅存 `CERTUM_EMAIL`、`CERTUM_CERT_SHA256`，后者对应 GitHub
 1. 在 Infisical **Access Control → Machine Identities** 为每个身份设置组织角色 `No Access`，仅对各自的长期配置项目授予 `Viewer`。[项目角色](https://infisical.com/docs/documentation/platform/access-controls/role-based-access-controls)不是按路径授权。唯一的写权限是 Windows 身份在独立临时授权项目中创建、读取和删除本批条目。该项目只允许本产品持证人和专用身份访问，不得放其他配置。其他环境留空，原 `rockfox` 项目不授予读取权限，也不是回退源。
 2. 只启用 [GitHub OIDC](https://infisical.com/docs/documentation/platform/identities/oidc-auth/github)。Issuer 和 Discovery URL 均为 `https://token.actions.githubusercontent.com`，Audience 为 `https://github.com/Yanhu007`。将本仓库[不可变 Subject](https://docs.github.com/en/actions/reference/security/oidc#immutable-subject-claims) 的 `sub_claim_prefix` 拼接 `:environment:` 和表中对应环境名。限定 `workflow_ref` 为 `Yanhu007/rockfox-camp/.github/workflows/release.yml@refs/tags/v*.*.*`、`event_name` 为 `push`、`actor_id` 为仓库所有者 ID、`runner_environment` 为 `github-hosted`。访问令牌有效期和最长有效期均为 5 分钟；Apple、CDN 各最多使用 5 次，更新签名最多 3 次。Windows 额外限制 `ref_type=tag`，每枚访问令牌最多 90 次，等待授权期间每 4 秒检查本批条目、每 3 分钟重新申请短期访问。
 3. 本机预检和 `prepare` 只检查 ID 格式、项目和身份是否分开，不能证明云端授权。各作业只接收自己的项目和身份 ID。[读取器](../scripts/production/infisical.mjs)逐项按名读取并校验返回的项目、环境与路径，不展开引用或导入其他目录。macOS 读取 `CSC_LINK`（Base64 编码的 P12，不能是 URL）、`CSC_KEY_PASSWORD`、`APPLE_ID`、`APPLE_TEAM_ID`、`APPLE_APP_SPECIFIC_PASSWORD`。仅签名子进程接收完整五项，验收进程仅接收 Team ID。CDN 在不可变 GitHub Release 及其附件核对通过后才读取下表五项，不读取 `CLOUDFLARE_R2_API_TOKEN`。Windows 本机发布不需要登录 Infisical。
-4. R2 凭据至少要能读取和写入 `rockfoxai-cdn` 中的 Camp 对象，不授予账户管理权限。**共享桶的目录不是权限边界。** 脚本仅允许操作本次版本清单列出的对象和正式更新指针，不列桶、不删除其他产品文件。若要求存储端也强制限制前缀，需另外部署[按前缀授权的临时凭据](https://developers.cloudflare.com/r2/api/s3/temporary-credentials/#paths)等控制。
+4. R2 凭据须能读取、写入和删除 `rockfoxai-cdn` 中的 Camp 对象，不授予账户管理权限。**共享桶的目录不是权限边界。** 脚本只写本次版本文件和更新指针，只删除[核准的旧版清单](#r2-版本目录与清理)中的对象，不列桶。若要求存储端也强制限制前缀，需另外部署[按前缀授权的临时凭据](https://developers.cloudflare.com/r2/api/s3/temporary-credentials/#paths)等控制。
 
 | Infisical 名称 | 用途 |
 |---|---|
@@ -211,7 +211,13 @@ apps/camp/production/
 
 2026-12-22 在 `rockfoxai-cdn` 空的 `test/` 前缀实测：手建 `test/` 后直接上传三个版本的样本和一份模拟指针，公开域名四个地址均返回 200 且内容一致。删除最旧样本后，控制台和 R2 分组只剩两版，旧地址返回 404，另两版和指针仍返回 200。清空样本后仅剩 `test/` 零字节对象。通过控制台删除该文件夹并重新加载，R2 原始对象数、版本分组和界面对象行均为零，五个地址全部返回 404。样本使用 `no-store`；正式文件的[边缘缓存](https://developers.cloudflare.com/r2/reference/consistency/#caching)可能在源站删除后仍可访问，不能只凭公网状态判断源站已清理。
 
-**保留策略（待实现）：** 新版和 `latest.json` 回读成功后，CDN 保留当前版和上一个成功发布的版本；更早版本仅按已核验的 Camp 文件清单清理，不影响 GitHub Releases。当前发布脚本没有生产删除操作。
+**自动保留最近两个成功版本。** [CDN 作业](../scripts/production/cdn.mjs)按序上传、逐件回读 12 个版本文件、条件切换并回读 `latest.json`，之后才进入[历史清理](../scripts/production/retention.mjs)。例如 `0.1.1` 只有标签、`0.1.0` 和 `0.1.2` 已成功时，`0.1.3` 交付后保留 `0.1.3` 与 `0.1.2`，仅核对并移除 `0.1.0` 的 12 件分发文件。首发或只有两版时不删除。
+
+1. `cdn` 使用 `actions: read` 查询本仓库 `release.yml` 成功的标签推送，按运行代次排序并核对版本严格递增。非正式标签、失败批次、未确认的版本目录不作为删除依据。正常切换前的已签名指针须与上一成功批次一致。续跑时从成功记录恢复上一版，不把当前版算两次。
+2. 确认上一版和候选批次的 `cdn` 作业成功，核对不可变 GitHub Release、标签、提交、批次、附件以及 `SHA256SUMS` 本身的摘要。使用本地发布规则生成精确文件名，回读 R2 原件逐项计算 SHA-256。上一版必须齐全。所有候选都核实完才能开始删除；无历史清单则不碰该前缀，清单之外的对象、占位符和其他产品均不操作。
+3. 每次删除前复查当前指针的 ETag 和摘要，使用带 `If-Match` 的 `HeadObject` 核对目标 ETag，再对同一键发送带 `If-Match` 的 `DeleteObject`。只在 R2 直接读取返回 `NoSuchKey` 时记为已清理。最后移除各版 `release.json`，中断后可以复核余项。既不清空目录，也不动 GitHub Release、标签和 npm。边缘缓存和已下载副本可能仍可用。
+
+发布与清理共用 `camp-production` 串行组。Cloudflare [兼容表](https://developers.cloudflare.com/r2/api/s3/api/#implemented-object-level-operations)列出条件读取，但未承诺跨键事务或 `DeleteObject` 的条件语义。不要同时手改生产对象。指针变动、核对失败或存储端拒绝条件操作时立即停止，不回退到无条件删除。若日志已有 `Verified 12 objects` 而清理中断，新版本可能已生效：先核对线上指针和 GitHub Latest，确认一致后只重试原 `cdn` 作业。已生效的同批次不会重写指针或安装包。
 
 ## 发布、续跑与撤回
 

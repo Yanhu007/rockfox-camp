@@ -4,20 +4,24 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { sha256 } from '../../packages/bootstrap/payload.mjs';
+import { isProductionVersion, sha256 } from '../../packages/bootstrap/payload.mjs';
 import { cdnBucket, cdnOrigin, compareVersion, latestKey, releaseRun, updateFile, version, versionKey } from './identity.mjs';
 import { loadR2Credentials } from './infisical.mjs';
 import { attachments, cdnFiles, describe, platforms, pointer, readPointer, updates } from './package.mjs';
+import { historicalKey, retainVersions } from './retention.mjs';
 
 const keys = new Set([...cdnFiles.map(file => versionKey(version, basename(file))), latestKey]);
 
 export function r2({ endpoint, env }, execute = execFileSync) {
   function request(action, key, ...args) {
-    if (!keys.has(key)) throw new Error('Unexpected Camp production object key');
+    if (!keys.has(key) && (action === 'put-object' || !historicalKey(key, version))) {
+      throw new Error('Unexpected Camp production object key');
+    }
     try {
       const output = execute('aws', ['s3api', action, '--bucket', cdnBucket, '--key', key,
         '--endpoint-url', endpoint, '--no-cli-pager', '--output', 'json', ...args],
       { env, timeout: 300_000, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+      if (action === 'delete-object') return;
       const { ETag } = JSON.parse(output);
       if (!ETag) throw new Error('Missing R2 ETag');
       return ETag;
@@ -47,6 +51,16 @@ export function r2({ endpoint, env }, execute = execFileSync) {
         throw new Error(`Immutable R2 object conflict: ${key}`);
       }
     },
+    async remove(key, etag, previous) {
+      if (!isProductionVersion(previous) || compareVersion(previous, version) >= 0
+        || !historicalKey(key, previous) || !/^"[A-Za-z0-9._-]+"$/.test(etag)) {
+        throw new Error('Unexpected historical Camp object or ETag');
+      }
+      if (request('head-object', key, '--if-match', etag) !== etag) {
+        throw new Error(`Historical R2 object changed: ${key}`);
+      }
+      request('delete-object', key, '--if-match', etag);
+    },
   };
 }
 
@@ -66,7 +80,7 @@ export async function verifyDownload(url, expected, request = fetch) {
   }
 }
 
-export async function publishCDN({ store, files, next, previous, verify = verifyDownload }) {
+export async function publishCDN({ store, files, next, previous, github, verify = verifyDownload }) {
   const resumed = previous?.sha256 === next.sha256;
   if (!resumed && previous && (compareVersion(next.version, previous.version) <= 0 || next.generation <= previous.generation)) {
     throw new Error('Refusing to replace a newer or conflicting CDN pointer');
@@ -78,9 +92,11 @@ export async function publishCDN({ store, files, next, previous, verify = verify
   }
   if (!resumed) await store.put(latestKey, next.path, previous?.etag);
   await verify(`${cdnOrigin}/${latestKey}`, next);
+  console.log(`Verified ${files.length} objects and ${cdnOrigin}/${latestKey}`);
+  return retainVersions({ store, github, next, previous });
 }
 
-export async function publish(core) {
+export async function publish(core, github) {
   const { revision, runId } = releaseRun();
   const meta = await readPointer(await readFile(pointer));
   const updater = join(updates, 'updater.json');
@@ -100,8 +116,9 @@ export async function publish(core) {
   const previous = current && { ...await readPointer(current.bytes), etag: current.etag,
     sha256: createHash('sha256').update(current.bytes).digest('hex') };
   const next = { ...meta, path: pointer, ...await describe(pointer) };
-  await publishCDN({ store, files, previous, next });
-  console.log(`Verified ${files.length} objects and ${cdnOrigin}/${latestKey}`);
+  const { kept, removed } = await publishCDN({ store, files, previous, next, github });
+  for (const key of removed) console.log(`Confirmed absent from R2: ${key}`);
+  console.log(`CDN retention: kept ${kept.join(', ')}; confirmed removal of ${removed.length} historical objects.`);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
