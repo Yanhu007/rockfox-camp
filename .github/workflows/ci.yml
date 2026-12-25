@@ -15,8 +15,8 @@ permissions:
   contents: read
 
 env:
-  # First shared baseline with native Windows ARM64 worker and ACL checks.
-  CAMP_UPGRADE_BASE: bfd8e2c16414d8156f15926095ad3c7aee36d69d
+  # First compatible Rockfox Camp state layout and managed login launcher.
+  CAMP_UPGRADE_BASE: 7dc41f181e19defa864493b4ac49d97341c4deb6
 
 jobs:
   payload:

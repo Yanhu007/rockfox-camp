@@ -29,6 +29,14 @@ rockfox-camp portal --page clients
 
 首次使用安装版先 `setup`。`service startup` 核对当前用户的登记；`service startup --set on|off` 经确认只改变下次登录时是否启动服务，不改变系统菜单或当前服务。Windows 只管理 `Rockfox Camp Server`，macOS 只管理 `com.rockfox.camp.server`。不会迁移旧服务，也不会改写未知的同名任务。见[设置登录启动](deployment.md#设置登录启动)。
 
+```sh
+rockfox-camp service startup --json
+rockfox-camp service startup --set on --confirm --no-input
+rockfox-camp service status
+```
+
+`kind: none` 表示未登记，`managed` 表示已核对启动定义，`unverified` 表示不能确认归属。`managed: true` 只说明存在托管服务副本。查看是否已开启要读 `enabled`，查看当前服务是否运行要读 `service status` 的 `status`。工作台发起的变更必须在本机系统弹窗确认，网页中的 `confirm` 不能代替系统确认。
+
 ### 诊断与修复
 
 `doctor --json` 的 `dependencies` 标明能否找到 GitHub CLI，以及 Windows 的 Microsoft 365 授权组件能否加载。`m365Broker` 仅在原生插件报告可用时为 `true`；组件缺失或本机无法加载时为 `false`，非 Windows 为 `null`。检查不会枚举账户或申请令牌，不能作为已授权的证明。缺少 GitHub CLI 时，可在「供应商连接」点击官方安装页，安装后选择「重新检测」。若当前服务来自旧终端或自定义 PATH，需从正确的环境重新启动服务。
