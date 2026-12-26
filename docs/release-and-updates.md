@@ -28,7 +28,7 @@ flowchart TD
 1. **只授权已核验的批次。** 独立作业使用固定版本的签名与封装工具。核验两个 `request.json` 的 GitHub 来源证明、仓库、受保护标签、完整提交、运行 ID、平台、原生架构及全部输入字节。输入下载到临时目录，不假设 `dist` 已存在。请求授权前在工作区独占创建 `dist/signed`，拒绝混入旧制品。授权绑定本次尝试和两份输入的摘要。不同尝试可以复用同一运行内已验收的输入，不可复用旧授权。
 2. **准备好再通知。** 两个 Windows 输入、两个 Mac 作业和封装工具都就绪才通知。持证人能查看产品、版本、来源提交、运行链接和签名范围。只在可信的授权入口确认；不在聊天、GitHub 参数、评论、日志、工作流制品或仓库中传递验证码、种子或个人会话。GitHub [环境审批](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/review-deployments)只能放行作业，不能代替证书服务授权。OIDC 证明运行身份，不代表持证人同意。
 3. **一次授权覆盖六个文件。** 两架构的主程序先签后封装；每个 NSIS 卸载器在生成时签名并验签，最终再签安装器。授权仅限本批这六项、短时有效，不能成为任意文件或摘要的签名服务。固定证书 SHA-256、RFC 3161 时间戳、签后不可修补二进制、保留第三方原签名。任一步失败都不提交部分结果。
-4. **分权和恢复。** 签名作业不获得 GitHub Release 写权限或 CDN 凭据。只有两份签名安装器都验收通过后才进入汇总和发布。拒绝、过期、来源或身份不符、签名不全时明确停止，绝不自动降级到本机签名或只签外壳。恢复时保留原标签，先核对原运行和制品摘要。签名已完成时只重试失败的后续阶段。
+4. **权限和恢复。** Windows 签名作业没有 GitHub Release 写权限，脚本不读取 CDN 凭据。各作业共用[同一 Infisical 身份](#infisical-与-r2)，按需读取不是作业间的权限隔离。只有两份签名安装器都验收通过后才进入汇总和发布。拒绝、过期、来源或身份不符、签名不全时明确停止，绝不自动降级到本机签名或只签外壳。恢复时保留原标签，先核对原运行和制品摘要。签名已完成时只重试失败的后续阶段。
 
 **签名实现。** [ssign](https://le-syl21.github.io/ssign/faq.html) 是第三方工具。原 [v0.1.8](https://docs.rs/crate/ssign/0.1.8/source/src/main.rs) 在使用缓存前先检查认证参数，不能按原方式反复调用 CLI。[批签进程](../scripts/production/windows-signer/src/main.rs)使用锁定的 `ssign-core`，只在内存中建立一次 SimplySign 授权，不加载或保存登录缓存。上线前须核对入口、权限、来源和拒绝路径；真实证书、托管运行器和线上交付的验收见 [M4](product-checklist.md#m4--制品与发布演练)，不能以模拟签名代替。
 
@@ -89,7 +89,7 @@ npm.cmd run release:production -- v0.2.0
 | Windows 签名作业 | `windows-latest` 托管机使用 PowerShell、Git for Windows、`gh attestation verify`、Windows SDK SignTool 和锁定的 Rust/Cargo、Tauri、`ssign-core`。不安装桌面签名客户端。 |
 | Actions 仓库变量 | `CAMP_WINDOWS_CERT_SHA256` 为预期签名证书的 64 位十六进制 SHA-256 指纹；`TAURI_SIGNING_PUBLIC_KEY` 为 Tauri 公钥文件内容。CDN 桶、域名和目录由[发布代码](../scripts/production/identity.mjs)固定，不需要再填。 |
 | Camp 更新签名 | 首次授权时用 Tauri 生成带随机密码的密钥对，核对签名后只将公钥、加密私钥、密码写入 Camp 专属 Infisical 项目。GitHub 只登记公钥和 ID，不保存私钥或密码。已有密钥时禁止自动覆盖。 |
-| Infisical | 分别填写[五个项目和四个 Camp 机器身份](#infisical-与-r2)的 ID，都是仓库变量。`INFISICAL_REGION` 默认 `us`，欧洲区填 `eu`。 |
+| Infisical | 仓库变量 `INFISICAL_PRODUCTION_IDENTITY_ID` 填 `rockfox-production` 的 Machine ID，另填[五个项目 ID](#infisical-与-r2)。`INFISICAL_REGION` 默认 `us`，欧洲区填 `eu`。 |
 
 完成[首发放行条件](#首发放行条件)并确认以上权限后，最后将仓库变量 `CAMP_RELEASE_ENABLED` 设为 `true`。此开关只控制新的 App 发布，不触发 npm，也不撤回已有发布。
 
@@ -103,21 +103,23 @@ npm.cmd run release:production -- v0.2.0
 
 ### Infisical 与 R2
 
-**Rockfox 按用途共享密钥，各产品独立授权。** Camp 是首个使用方。其他产品接入时复用对应项目，另建只绑定自己仓库和发布环境的机器身份，不扩大 Camp 的信任范围。Camp 的更新签名密钥和 npm 发布凭据不进共享项目。
+**Rockfox 组织下，Camp 发布只用一个机器身份 `rockfox-production`，保留五个独立项目。** macOS、Windows、Tauri 和 CDN 作业都用 `INFISICAL_PRODUCTION_IDENTITY_ID`，各自通过 GitHub OIDC 取得短期令牌，不跨作业传递令牌。项目不合并，凭据不复制。npm 仍独立发布，不使用这个身份。
 
-| Rockfox 项目与 `prod` 路径 | 项目 ID 变量 | Camp 机器身份与 ID 变量 | GitHub 环境 |
+**权限边界：** OIDC 限定哪些作业能登录，登录后均拥有同一身份在下表中的全部项目权限。比如 CDN 作业的脚本只读 R2 字段，但该身份也能读签名项目。项目 ID、路径和按名读取只限制正常脚本行为，不能阻止获准作业访问其他已授权项目。不得将普通分支、PR 或其他仓库自动加入信任范围；新增使用方前须明确审核其对全部项目的访问。
+
+| Rockfox 项目与 `prod` 路径 | 项目 ID 变量 | `rockfox-production` 项目角色 | 正常读取的 GitHub 环境 |
 |---|---|---|---|
-| `rockfox-production-macos` · `/macos-signing` | `INFISICAL_MACOS_PROJECT_ID` | `camp-production-macos` · `INFISICAL_MACOS_IDENTITY_ID` | `production-macos` |
-| `rockfox-production-cdn` · `/` | `INFISICAL_CDN_PROJECT_ID` | `camp-production-cdn` · `INFISICAL_CDN_IDENTITY_ID` | `production-cdn` |
-| `rockfox-production-windows` · `/` | `INFISICAL_WINDOWS_PROJECT_ID` | `camp-production-windows` · `INFISICAL_WINDOWS_IDENTITY_ID` · Viewer | `production-windows` |
-| `rockfox-camp-windows-approval` · `/` | `INFISICAL_WINDOWS_APPROVAL_PROJECT_ID` | 同一 Windows 身份 · 仅在此独立项目为 Member | `production-windows` |
-| `rockfox-camp` · `/tauri-signing` | `INFISICAL_TAURI_PROJECT_ID` | `camp-production-tauri` · `INFISICAL_TAURI_IDENTITY_ID` | `production-tauri` |
+| `rockfox-production-macos` · `/macos-signing` | `INFISICAL_MACOS_PROJECT_ID` | Viewer | `production-macos` |
+| `rockfox-production-cdn` · `/` | `INFISICAL_CDN_PROJECT_ID` | Viewer | `production-cdn` |
+| `rockfox-production-windows` · `/` | `INFISICAL_WINDOWS_PROJECT_ID` | Viewer | `production-windows` |
+| `rockfox-camp-windows-approval` · `/` | `INFISICAL_WINDOWS_APPROVAL_PROJECT_ID` | Member | `production-windows` |
+| `rockfox-camp` · `/tauri-signing` | `INFISICAL_TAURI_PROJECT_ID` | Viewer | `production-tauri` |
 
 Windows 项目仅存 `CERTUM_EMAIL`、`CERTUM_CERT_SHA256`，后者对应 GitHub 的 `CAMP_WINDOWS_CERT_SHA256`。不保存动态验证码或种子。Camp 项目仅存 `TAURI_SIGNING_PUBLIC_KEY`、`TAURI_SIGNING_PRIVATE_KEY` 和 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`；`assemble` 在核对制品和依赖清单后读取三项，公钥与 GitHub 不符即停止。只有签名子进程获得私钥及密码，签名后用公钥复验。
 
-1. 在 Infisical **Access Control → Machine Identities** 为每个身份设置组织角色 `No Access`，仅对各自的长期配置项目授予 `Viewer`。[项目角色](https://infisical.com/docs/documentation/platform/access-controls/role-based-access-controls)不是按路径授权。唯一的写权限是 Windows 身份在独立临时授权项目中创建、读取和删除本批条目。该项目只允许本产品持证人和专用身份访问，不得放其他配置。其他环境留空，原 `rockfox` 项目不授予读取权限，也不是回退源。
-2. 只启用 [GitHub OIDC](https://infisical.com/docs/documentation/platform/identities/oidc-auth/github)。Issuer 和 Discovery URL 均为 `https://token.actions.githubusercontent.com`，Audience 为 `https://github.com/Yanhu007`。将本仓库[不可变 Subject](https://docs.github.com/en/actions/reference/security/oidc#immutable-subject-claims) 的 `sub_claim_prefix` 拼接 `:environment:` 和表中对应环境名。限定 `workflow_ref` 为 `Yanhu007/rockfox-camp/.github/workflows/release.yml@refs/tags/v*.*.*`、`event_name` 为 `push`、`actor_id` 为仓库所有者 ID、`runner_environment` 为 `github-hosted`。访问令牌有效期和最长有效期均为 5 分钟；Apple、CDN 各最多使用 5 次，更新签名最多 3 次。Windows 额外限制 `ref_type=tag`，每枚访问令牌最多 90 次，等待授权期间每 4 秒检查本批条目、每 3 分钟重新申请短期访问。
-3. 本机预检和 `prepare` 只检查 ID 格式、项目和身份是否分开，不能证明云端授权。各作业只接收自己的项目和身份 ID。[读取器](../scripts/production/infisical.mjs)逐项按名读取并校验返回的项目、环境与路径，不展开引用或导入其他目录。macOS 读取 `CSC_LINK`（Base64 编码的 P12，不能是 URL）、`CSC_KEY_PASSWORD`、`APPLE_ID`、`APPLE_TEAM_ID`、`APPLE_APP_SPECIFIC_PASSWORD`。仅签名子进程接收完整五项，验收进程仅接收 Team ID。CDN 在不可变 GitHub Release 及其附件核对通过后才读取下表五项，不读取 `CLOUDFLARE_R2_API_TOKEN`。Windows 本机发布不需要登录 Infisical。
+1. 在 Infisical **Access Control → Machine Identities** 保留 `rockfox-production`，开启删除保护，组织角色 `No Access`。在各项目选择 **Assign Existing**，按表授予[项目角色](https://infisical.com/docs/documentation/platform/access-controls/role-based-access-controls)。内置角色覆盖项目内所有环境，不按路径授权。唯一可写项目只放 Windows 临时授权条目，不放长期配置。原 `rockfox` 项目不授权，也不是回退源。
+2. 只启用 [GitHub OIDC](https://infisical.com/docs/documentation/platform/identities/oidc-auth/github)。Issuer 和 Discovery URL 均为 `https://token.actions.githubusercontent.com`，Audience 为 `https://github.com/Yanhu007`。将本仓库[不可变 Subject](https://docs.github.com/en/actions/reference/security/oidc#immutable-subject-claims) 的 `sub_claim_prefix` 拼接 `:environment:production-{windows,macos,tauri,cdn}`，用[明确枚举](https://infisical.com/docs/documentation/platform/identities/oidc-auth/general)而不是环境通配符。限定 `workflow_ref` 为 `Yanhu007/rockfox-camp/.github/workflows/release.yml@refs/tags/v*.*.*`、`event_name=push`、`ref_type=tag`、`actor_id` 为仓库所有者 ID、`runner_environment=github-hosted`。访问令牌有效期和最长有效期均为 5 分钟，每枚最多 90 次请求，以覆盖 Windows 等待期间每 4 秒轮询、每 3 分钟重新登录。
+3. 本机预检和 `prepare` 检查一个机器身份与五个不同项目的 ID，不回退到旧分项身份变量。它们不能证明云端授权。各作业仅传入共用身份 ID 和所需项目 ID。[读取器](../scripts/production/infisical.mjs)逐项按名读取并校验返回的项目、环境与路径，不展开引用或导入其他目录。macOS 读取 `CSC_LINK`（Base64 编码的 P12，不能是 URL）、`CSC_KEY_PASSWORD`、`APPLE_ID`、`APPLE_TEAM_ID`、`APPLE_APP_SPECIFIC_PASSWORD`。仅签名子进程接收完整五项，验收进程仅接收 Team ID。CDN 在不可变 GitHub Release 及其附件核对通过后才读取下表五项，不读取 `CLOUDFLARE_R2_API_TOKEN`。Windows 本机发布不需要登录 Infisical。
 4. R2 凭据须能读取、写入和删除 `rockfoxai-cdn` 中的 Camp 对象，不授予账户管理权限。**共享桶的目录不是权限边界。** 脚本只写本次版本文件和更新指针，只删除[核准的旧版清单](#r2-版本目录与清理)中的对象，不列桶。若要求存储端也强制限制前缀，需另外部署[按前缀授权的临时凭据](https://developers.cloudflare.com/r2/api/s3/temporary-credentials/#paths)等控制。
 
 | Infisical 名称 | 用途 |
@@ -175,7 +177,7 @@ Windows 项目仅存 `CERTUM_EMAIL`、`CERTUM_CERT_SHA256`，后者对应 GitHub
 
 签名输入保留 7 天，不是发行包。两个 Windows 安装器都验签通过后才上传为内部制品，由 x64 和 ARM64 托管机分别实装。GitHub 草稿不再中转签名请求，只在所有目标验收与汇总成功后由 `github-release` 创建。
 
-签名、npm、GitHub 发布和 CDN 写入分别授权。仓库间不继承 Secrets；由持证人通过受保护环境或既有保管库授权，签名机不运行 PR 作业。工具固定到经审查版本，Actions 固定完整提交，安装依赖与执行候选都不带发布凭据，临时钥匙串和证书在退出时清理。只有写 Release 的作业获 `contents: write`，来源证明和 npm 发布按作业授予所需的 OIDC 权限。制品、日志和证明不含密钥或用户状态。
+平台签名、更新签名和 CDN 共用 Infisical 机器身份；Windows 持证人授权、GitHub 发布权限和 npm 授权仍彼此独立。仓库间不继承 Secrets，签名机不运行 PR 作业。工具固定到经审查版本，Actions 固定完整提交，不向依赖安装或验收命令显式传入签名私钥，临时钥匙串和证书在退出时清理。只有写 Release 的作业获 `contents: write`，来源证明和 npm 发布按作业授予所需的 OIDC 权限。制品、日志和证明不含密钥或用户状态。
 
 ## 制品与更新清单
 

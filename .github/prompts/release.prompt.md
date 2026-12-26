@@ -49,7 +49,7 @@ npm.cmd run release:check
 node .\scripts\production\cdn.mjs --dry-run
 ```
 
-预检有缺项则停止。首次接入或轮换时，按[授权表](../../docs/release-and-updates.md#infisical-与-r2)核对五个项目和四个机器身份，Windows 身份只在独立授权项目有写权限，不查看密钥值。预检只校验配置，不能证明云端读取成功。不要自行打开发布开关或更改仓库保护。预检通过后运行一次：
+预检有缺项则停止。首次接入或轮换时，按[授权表](../../docs/release-and-updates.md#infisical-与-r2)核对 Rockfox 组织的 `rockfox-production` 单一机器身份、四个发布环境的 OIDC 绑定和五个独立项目。组织角色为 `No Access`，仅临时授权项目为 `Member`，四个长期项目为 `Viewer`。不查看密钥值。预检只校验配置，不能证明云端读取成功。不要自行打开发布开关或更改仓库保护。预检通过后运行一次：
 
 ```powershell
 npm.cmd run release:production -- vX.Y.Z

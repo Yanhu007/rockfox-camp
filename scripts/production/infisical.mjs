@@ -2,47 +2,46 @@ import { devNull } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
 import { owner, updatePublicKey } from './identity.mjs';
 
+const identity = 'INFISICAL_PRODUCTION_IDENTITY_ID';
 const cdn = {
-  project: 'INFISICAL_CDN_PROJECT_ID', identity: 'INFISICAL_CDN_IDENTITY_ID', secretPath: '/',
+  project: 'INFISICAL_CDN_PROJECT_ID', secretPath: '/',
   keys: ['CLOUDFLARE_R2_ACCESS_KEY_ID', 'CLOUDFLARE_R2_SECRET_ACCESS_KEY', 'CLOUDFLARE_ACCOUNT_ID',
     'CLOUDFLARE_R2_DEFAULT_ENDPOINT', 'CLOUDFLARE_R2_REGION'],
 };
 const macos = {
-  project: 'INFISICAL_MACOS_PROJECT_ID', identity: 'INFISICAL_MACOS_IDENTITY_ID', secretPath: '/macos-signing',
+  project: 'INFISICAL_MACOS_PROJECT_ID', secretPath: '/macos-signing',
   keys: ['CSC_LINK', 'CSC_KEY_PASSWORD', 'APPLE_ID', 'APPLE_TEAM_ID', 'APPLE_APP_SPECIFIC_PASSWORD'],
 };
 const tauri = {
-  project: 'INFISICAL_TAURI_PROJECT_ID', identity: 'INFISICAL_TAURI_IDENTITY_ID', secretPath: '/tauri-signing',
+  project: 'INFISICAL_TAURI_PROJECT_ID', secretPath: '/tauri-signing',
   keys: ['TAURI_SIGNING_PUBLIC_KEY', 'TAURI_SIGNING_PRIVATE_KEY', 'TAURI_SIGNING_PRIVATE_KEY_PASSWORD'],
 };
 const windows = {
-  project: 'INFISICAL_WINDOWS_PROJECT_ID', identity: 'INFISICAL_WINDOWS_IDENTITY_ID', secretPath: '/',
+  project: 'INFISICAL_WINDOWS_PROJECT_ID', secretPath: '/',
   keys: ['CERTUM_EMAIL', 'CERTUM_CERT_SHA256'],
 };
 const approvals = 'INFISICAL_WINDOWS_APPROVAL_PROJECT_ID';
 const projects = [cdn.project, macos.project, tauri.project, windows.project, approvals];
-const identities = [cdn.identity, macos.identity, tauri.identity, windows.identity];
-export const releaseIds = [...projects, ...identities];
+export const releaseIds = [identity, ...projects];
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 
-function apiBase(env, requiredIds) {
+function apiBase(env, requiredProjects) {
   const { INFISICAL_REGION: region = 'us' } = env;
-  const invalid = requiredIds.filter(name => !uuid.test(env[name]));
+  const invalid = [identity, ...requiredProjects].filter(name => !uuid.test(env[name]));
   if (invalid.length) throw new Error(`Missing or invalid: ${invalid.join(', ')}`);
   if (!['us', 'eu'].includes(region)) throw new Error('INFISICAL_REGION must be us or eu');
-  for (const [kind, names] of Object.entries({ projects, identities })) {
-    const ids = names.map(name => env[name]?.toLowerCase()).filter(Boolean);
-    if (new Set(ids).size !== ids.length) throw new Error(`Release roles require different Infisical ${kind}`);
-  }
+  const ids = projects.map(name => env[name]?.toLowerCase()).filter(Boolean);
+  if (new Set(ids).size !== ids.length) throw new Error('Release roles require different Infisical projects');
+  if (ids.includes(env[identity].toLowerCase())) throw new Error('Infisical machine identity cannot be a project ID');
   return `https://${region}.infisical.com/api`;
 }
 
 export function checkReleaseIdentities(env = process.env) {
-  apiBase(env, releaseIds);
+  apiBase(env, projects);
 }
 
 function client(core, env, request, source) {
-  const base = apiBase(env, [source.project, source.identity]);
+  const base = apiBase(env, [source.project]);
   async function json(path, options, label, limit = 65536) {
     let response;
     try {
@@ -70,7 +69,7 @@ function client(core, env, request, source) {
     const jwt = await core.getIDToken(`https://github.com/${owner}`);
     const { accessToken } = await json('/v1/auth/oidc-auth/login', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ identityId: env[source.identity], jwt }),
+      body: JSON.stringify({ identityId: env[identity], jwt }),
     }, 'OIDC login');
     if (typeof accessToken !== 'string' || !/^\S+$/.test(accessToken)) throw new Error('Invalid Infisical login response');
     core.setSecret(accessToken);
@@ -109,7 +108,7 @@ export async function loadTauriCredentials(core, env = process.env, request = fe
 }
 
 export async function windowsSigningAccount(core, env = process.env, request = fetch) {
-  apiBase(env, [windows.project, windows.identity, approvals]);
+  apiBase(env, [windows.project, approvals]);
   const [email, fingerprint] = await readSecrets(core, env, request, windows);
   if (!/^[^@\s<>]+@[^@\s<>]+\.[^@\s<>]+$/.test(email)) throw new Error('Invalid CERTUM_EMAIL in Infisical');
   if (!/^[\da-f]{64}$/i.test(fingerprint) || fingerprint.toLowerCase() !== env.CAMP_WINDOWS_CERT_SHA256?.toLowerCase()) {
@@ -120,7 +119,7 @@ export async function windowsSigningAccount(core, env = process.env, request = f
 
 // The only writable project is dedicated to temporary Camp approvals, never the shared account.
 export function windowsApproval(core, name, env = process.env, request = fetch) {
-  apiBase(env, [windows.project, windows.identity, approvals]);
+  apiBase(env, [windows.project, approvals]);
   if (!/^CAMP_SIGN_\d+_\d+_\d+_\d+_\d+_[A-F0-9]{16}$/.test(name)) throw new Error('Invalid request key');
   const { login, json } = client(core, env, request, windows);
   const scope = { projectId: env[approvals], environment: 'prod', secretPath: '/', type: 'shared' };

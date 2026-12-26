@@ -51,9 +51,9 @@ test('App preflight reports missing protections without requiring npm provisioni
   assert.doesNotMatch(report, /CAMP_FIRST_|npm/i);
   assert.doesNotMatch(report, /CERTUM_EMAIL|SimplySign Desktop/);
   for (const field of ['production-windows', 'CAMP_WINDOWS_CERT_SHA256', 'production-cdn', 'production-macos', 'release.yml',
-    'INFISICAL_MACOS_PROJECT_ID', 'INFISICAL_MACOS_IDENTITY_ID', 'INFISICAL_CDN_PROJECT_ID', 'INFISICAL_CDN_IDENTITY_ID',
-    'production-tauri', 'INFISICAL_TAURI_PROJECT_ID', 'INFISICAL_TAURI_IDENTITY_ID', 'INFISICAL_WINDOWS_PROJECT_ID',
-    'INFISICAL_WINDOWS_IDENTITY_ID', 'INFISICAL_WINDOWS_APPROVAL_PROJECT_ID', 'CAMP_RELEASE_ENABLED']) {
+    'INFISICAL_PRODUCTION_IDENTITY_ID', 'INFISICAL_MACOS_PROJECT_ID', 'INFISICAL_CDN_PROJECT_ID',
+    'production-tauri', 'INFISICAL_TAURI_PROJECT_ID', 'INFISICAL_WINDOWS_PROJECT_ID',
+    'INFISICAL_WINDOWS_APPROVAL_PROJECT_ID', 'CAMP_RELEASE_ENABLED']) {
     assert(report.includes(field), field);
   }
 });
@@ -381,21 +381,19 @@ test('CDN dry-run lists only Camp objects, without signing credentials, a runner
 
 function infisical(target = 'cdn') {
   const account = 'a'.repeat(32);
-  const env = { INFISICAL_CDN_PROJECT_ID: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
-    INFISICAL_CDN_IDENTITY_ID: '22222222-2222-2222-2222-222222222222',
+  const env = { INFISICAL_PRODUCTION_IDENTITY_ID: '22222222-2222-2222-2222-222222222222',
+    INFISICAL_CDN_PROJECT_ID: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
     INFISICAL_MACOS_PROJECT_ID: 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb',
     INFISICAL_WINDOWS_PROJECT_ID: 'cccccccc-cccc-cccc-cccc-cccccccccccc',
     INFISICAL_WINDOWS_APPROVAL_PROJECT_ID: 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee',
-    INFISICAL_WINDOWS_IDENTITY_ID: '55555555-5555-5555-5555-555555555555',
     INFISICAL_TAURI_PROJECT_ID: 'dddddddd-dddd-dddd-dddd-dddddddddddd',
-    INFISICAL_TAURI_IDENTITY_ID: '44444444-4444-4444-4444-444444444444', TAURI_SIGNING_PUBLIC_KEY: 'fixture-public',
-    INFISICAL_MACOS_IDENTITY_ID: '33333333-3333-3333-3333-333333333333', AWS_ACCESS_KEY_ID: 'ambient',
+    TAURI_SIGNING_PUBLIC_KEY: 'fixture-public', AWS_ACCESS_KEY_ID: 'ambient',
     AWS_SESSION_TOKEN: 'ambient', CLOUDFLARE_R2_API_TOKEN: 'ambient', CLOUDFLARE_R2_DEFAULT_ENDPOINT: 'https://other.invalid' };
-  const [projectId, identityId, path] = {
-    windows: [env.INFISICAL_WINDOWS_PROJECT_ID, env.INFISICAL_WINDOWS_IDENTITY_ID, '/'],
-    macos: [env.INFISICAL_MACOS_PROJECT_ID, env.INFISICAL_MACOS_IDENTITY_ID, '/macos-signing'],
-    cdn: [env.INFISICAL_CDN_PROJECT_ID, env.INFISICAL_CDN_IDENTITY_ID, '/'],
-    tauri: [env.INFISICAL_TAURI_PROJECT_ID, env.INFISICAL_TAURI_IDENTITY_ID, '/tauri-signing'],
+  const [projectId, path] = {
+    windows: [env.INFISICAL_WINDOWS_PROJECT_ID, '/'],
+    macos: [env.INFISICAL_MACOS_PROJECT_ID, '/macos-signing'],
+    cdn: [env.INFISICAL_CDN_PROJECT_ID, '/'],
+    tauri: [env.INFISICAL_TAURI_PROJECT_ID, '/tauri-signing'],
   }[target];
   const values = { CLOUDFLARE_ACCOUNT_ID: account, CLOUDFLARE_R2_ACCESS_KEY_ID: 'test-id',
     CLOUDFLARE_R2_SECRET_ACCESS_KEY: 'test-secret', CLOUDFLARE_R2_REGION: 'auto',
@@ -412,7 +410,7 @@ function infisical(target = 'cdn') {
     assert.equal(options.redirect, 'error');
     if (options.method === 'POST') {
       assert.equal(url.pathname, '/api/v1/auth/oidc-auth/login');
-      assert.deepEqual(JSON.parse(options.body), { identityId, jwt: 'fixture-jwt' });
+      assert.deepEqual(JSON.parse(options.body), { identityId: env.INFISICAL_PRODUCTION_IDENTITY_ID, jwt: 'fixture-jwt' });
       return Response.json({ accessToken: 'fixture-access' });
     }
     assert.equal(options.headers.Authorization, 'Bearer fixture-access');
@@ -426,11 +424,24 @@ function infisical(target = 'cdn') {
   return { env, core, request, values, calls, masked };
 }
 
-test('release requires distinct projects and identities and cannot fall back to the old shared project', async () => {
+test('all release paths require the shared identity before requesting OIDC, even with legacy IDs present', async () => {
+  const { core, env, request } = infisical();
+  for (const role of ['MACOS', 'WINDOWS', 'TAURI', 'CDN']) env[`INFISICAL_${role}_IDENTITY_ID`] = env.INFISICAL_PRODUCTION_IDENTITY_ID;
+  delete env.INFISICAL_PRODUCTION_IDENTITY_ID;
+  core.getIDToken = async () => assert.fail('unexpected OIDC request');
+  for (const load of [loadMacOSCredentials, windowsSigningAccount, loadTauriCredentials, loadR2Credentials]) {
+    await assert.rejects(load(core, env, request), /INFISICAL_PRODUCTION_IDENTITY_ID/);
+  }
+  assert.throws(() => windowsApproval(core, 'CAMP_SIGN_1_0_0_1_1_0123456789ABCDEF', env, request), /INFISICAL_PRODUCTION_IDENTITY_ID/);
+  assert.throws(() => checkReleaseIdentities(env), /INFISICAL_PRODUCTION_IDENTITY_ID/);
+  env.INFISICAL_PRODUCTION_IDENTITY_ID = 'rockfox-production';
+  assert.throws(() => checkReleaseIdentities(env), /INFISICAL_PRODUCTION_IDENTITY_ID/);
+});
+
+test('one production identity still requires five distinct projects and cannot substitute a project ID', async () => {
   const { core, env, request, masked } = infisical();
   checkReleaseIdentities(env);
-  assert.throws(() => checkReleaseIdentities({ ...env, INFISICAL_MACOS_IDENTITY_ID: env.INFISICAL_CDN_IDENTITY_ID }), /different Infisical identities/);
-  assert.throws(() => checkReleaseIdentities({ ...env, INFISICAL_TAURI_IDENTITY_ID: env.INFISICAL_MACOS_IDENTITY_ID }), /different Infisical identities/);
+  assert.throws(() => checkReleaseIdentities({ ...env, INFISICAL_PRODUCTION_IDENTITY_ID: env.INFISICAL_CDN_PROJECT_ID }), /cannot be a project ID/);
   assert.throws(() => checkReleaseIdentities({ ...env, INFISICAL_WINDOWS_PROJECT_ID: env.INFISICAL_TAURI_PROJECT_ID }), /different Infisical projects/);
   const shared = { ...env, INFISICAL_MACOS_PROJECT_ID: env.INFISICAL_CDN_PROJECT_ID.toUpperCase() };
   assert.throws(() => checkReleaseIdentities(shared), /different Infisical projects/);
@@ -481,7 +492,7 @@ test('only a fresh edit to this request is accepted; a replacement is never cons
     const url = new URL(input);
     requests.push(JSON.stringify(args));
     if (url.pathname === '/api/v1/auth/oidc-auth/login') {
-      assert.equal(JSON.parse(args.body).identityId, env.INFISICAL_WINDOWS_IDENTITY_ID);
+      assert.equal(JSON.parse(args.body).identityId, env.INFISICAL_PRODUCTION_IDENTITY_ID);
       return Response.json({ accessToken: 'test-access' });
     }
     assert.equal(args.headers.Authorization, 'Bearer test-access');
@@ -588,7 +599,7 @@ test('the packaging hook can only sign one uninstaller followed by the expected 
 test('only the update signer requests the three Camp fields and it pins the public key', async () => {
   const { core, env, request, calls, values, masked } = infisical('tauri');
   const signer = { INFISICAL_TAURI_PROJECT_ID: env.INFISICAL_TAURI_PROJECT_ID,
-    INFISICAL_TAURI_IDENTITY_ID: env.INFISICAL_TAURI_IDENTITY_ID, TAURI_SIGNING_PUBLIC_KEY: updatePublicKey };
+    INFISICAL_PRODUCTION_IDENTITY_ID: env.INFISICAL_PRODUCTION_IDENTITY_ID, TAURI_SIGNING_PUBLIC_KEY: updatePublicKey };
   const credentials = { TAURI_SIGNING_PRIVATE_KEY: 'fixture-private', TAURI_SIGNING_PRIVATE_KEY_PASSWORD: 'fixture-pass' };
   Object.assign(values, credentials, { TAURI_SIGNING_PUBLIC_KEY: signer.TAURI_SIGNING_PUBLIC_KEY });
   assert.deepEqual(await loadTauriCredentials(core, signer, request), credentials);
@@ -600,13 +611,12 @@ test('only the update signer requests the three Camp fields and it pins the publ
   await assert.rejects(loadTauriCredentials(core, signer, request), /public key mismatch/);
 });
 
-test('macOS signing uses its own prod project, identity and folder without exposing R2 settings', async () => {
+test('macOS signing uses the shared identity with its own prod project and folder without exposing R2 settings', async () => {
   const { core, env, request, calls, values, masked } = infisical('macos');
   const apple = { CSC_LINK: Buffer.alloc(6000, 1).toString('base64'), CSC_KEY_PASSWORD: 'fixture-password',
     APPLE_TEAM_ID: 'TESTTEAM01', APPLE_ID: 'test@example.invalid', APPLE_APP_SPECIFIC_PASSWORD: 'fixture-app-password' };
   Object.assign(values, apple);
   delete env.INFISICAL_CDN_PROJECT_ID;
-  delete env.INFISICAL_CDN_IDENTITY_ID;
   const result = await loadMacOSCredentials(core, env, request);
   assert.deepEqual(calls.sort(), Object.keys(apple).sort());
   assert.equal(result.APPLE_PASSWORD, apple.APPLE_APP_SPECIFIC_PASSWORD);
@@ -620,7 +630,6 @@ test('macOS signing uses its own prod project, identity and folder without expos
 test('only the five named prod settings reach the R2 adapter; other bucket prefixes are refused', async () => {
   const { core, env, request, calls, values, masked } = infisical();
   delete env.INFISICAL_MACOS_PROJECT_ID;
-  delete env.INFISICAL_MACOS_IDENTITY_ID;
   const credentials = await loadR2Credentials(core, env, request);
   assert.deepEqual(calls.sort(), Object.keys(values).sort());
   for (const value of ['fixture-access', 'test-id', 'test-secret']) assert(masked.includes(value));

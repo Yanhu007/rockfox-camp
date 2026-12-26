@@ -39,14 +39,11 @@ jobs:
       - name: Check annotated tag, protected main, version and provisioning
         env:
           CAMP_API_TOKEN: ${{ github.token }}
+          INFISICAL_PRODUCTION_IDENTITY_ID: ${{ vars.INFISICAL_PRODUCTION_IDENTITY_ID }}
           INFISICAL_CDN_PROJECT_ID: ${{ vars.INFISICAL_CDN_PROJECT_ID }}
-          INFISICAL_CDN_IDENTITY_ID: ${{ vars.INFISICAL_CDN_IDENTITY_ID }}
           INFISICAL_MACOS_PROJECT_ID: ${{ vars.INFISICAL_MACOS_PROJECT_ID }}
-          INFISICAL_MACOS_IDENTITY_ID: ${{ vars.INFISICAL_MACOS_IDENTITY_ID }}
           INFISICAL_TAURI_PROJECT_ID: ${{ vars.INFISICAL_TAURI_PROJECT_ID }}
-          INFISICAL_TAURI_IDENTITY_ID: ${{ vars.INFISICAL_TAURI_IDENTITY_ID }}
           INFISICAL_WINDOWS_PROJECT_ID: ${{ vars.INFISICAL_WINDOWS_PROJECT_ID }}
-          INFISICAL_WINDOWS_IDENTITY_ID: ${{ vars.INFISICAL_WINDOWS_IDENTITY_ID }}
           INFISICAL_WINDOWS_APPROVAL_PROJECT_ID: ${{ vars.INFISICAL_WINDOWS_APPROVAL_PROJECT_ID }}
           INFISICAL_REGION: ${{ vars.INFISICAL_REGION || 'us' }}
           TAURI_SIGNING_PUBLIC_KEY: ${{ vars.TAURI_SIGNING_PUBLIC_KEY }}
@@ -168,12 +165,12 @@ jobs:
       - *native-checks
       - *compile
       - run: node node_modules/playwright/cli.js install --only-shell chromium
-      - name: Sign with the macOS Infisical identity, notarize and verify the installed app
+      - name: Sign macOS with Rockfox production, notarize and verify the installed app
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
         env:
           CAMP_TEST_HOST: ${{ runner.environment }}
           INFISICAL_MACOS_PROJECT_ID: ${{ vars.INFISICAL_MACOS_PROJECT_ID }}
-          INFISICAL_MACOS_IDENTITY_ID: ${{ vars.INFISICAL_MACOS_IDENTITY_ID }}
+          INFISICAL_PRODUCTION_IDENTITY_ID: ${{ vars.INFISICAL_PRODUCTION_IDENTITY_ID }}
           INFISICAL_REGION: ${{ vars.INFISICAL_REGION || 'us' }}
         with:
           script: |
@@ -222,7 +219,7 @@ jobs:
           CAMP_API_TOKEN: ${{ github.token }}
           CAMP_SIGN_HOST: ${{ runner.environment }}
           INFISICAL_WINDOWS_PROJECT_ID: ${{ vars.INFISICAL_WINDOWS_PROJECT_ID }}
-          INFISICAL_WINDOWS_IDENTITY_ID: ${{ vars.INFISICAL_WINDOWS_IDENTITY_ID }}
+          INFISICAL_PRODUCTION_IDENTITY_ID: ${{ vars.INFISICAL_PRODUCTION_IDENTITY_ID }}
           INFISICAL_WINDOWS_APPROVAL_PROJECT_ID: ${{ vars.INFISICAL_WINDOWS_APPROVAL_PROJECT_ID }}
           INFISICAL_REGION: ${{ vars.INFISICAL_REGION || 'us' }}
         with:
@@ -237,7 +234,7 @@ jobs:
           CAMP_APPROVAL_REQUEST: ${{ steps.approval.outputs.request }}
           CAMP_APPROVAL_RECORD: ${{ steps.approval.outputs.record }}
           INFISICAL_WINDOWS_PROJECT_ID: ${{ vars.INFISICAL_WINDOWS_PROJECT_ID }}
-          INFISICAL_WINDOWS_IDENTITY_ID: ${{ vars.INFISICAL_WINDOWS_IDENTITY_ID }}
+          INFISICAL_PRODUCTION_IDENTITY_ID: ${{ vars.INFISICAL_PRODUCTION_IDENTITY_ID }}
           INFISICAL_WINDOWS_APPROVAL_PROJECT_ID: ${{ vars.INFISICAL_WINDOWS_APPROVAL_PROJECT_ID }}
           INFISICAL_REGION: ${{ vars.INFISICAL_REGION || 'us' }}
         with:
@@ -310,7 +307,7 @@ jobs:
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
         env:
           INFISICAL_TAURI_PROJECT_ID: ${{ vars.INFISICAL_TAURI_PROJECT_ID }}
-          INFISICAL_TAURI_IDENTITY_ID: ${{ vars.INFISICAL_TAURI_IDENTITY_ID }}
+          INFISICAL_PRODUCTION_IDENTITY_ID: ${{ vars.INFISICAL_PRODUCTION_IDENTITY_ID }}
           INFISICAL_REGION: ${{ vars.INFISICAL_REGION || 'us' }}
           TAURI_SIGNING_PUBLIC_KEY: ${{ vars.TAURI_SIGNING_PUBLIC_KEY }}
         with:
@@ -378,7 +375,7 @@ jobs:
         env:
           TAURI_SIGNING_PUBLIC_KEY: ${{ vars.TAURI_SIGNING_PUBLIC_KEY }}
           INFISICAL_CDN_PROJECT_ID: ${{ vars.INFISICAL_CDN_PROJECT_ID }}
-          INFISICAL_CDN_IDENTITY_ID: ${{ vars.INFISICAL_CDN_IDENTITY_ID }}
+          INFISICAL_PRODUCTION_IDENTITY_ID: ${{ vars.INFISICAL_PRODUCTION_IDENTITY_ID }}
           INFISICAL_REGION: ${{ vars.INFISICAL_REGION || 'us' }}
         with:
           script: |
