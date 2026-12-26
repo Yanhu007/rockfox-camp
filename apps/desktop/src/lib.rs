@@ -135,20 +135,41 @@ fn cli(runtime: &Path, args: &[&str]) -> Result<Value, String> {
 
 // Only the embedded recovery page can request a start.
 #[tauri::command]
-async fn connect(window: WebviewWindow, start: bool) -> Result<(), String> {
+async fn connect(
+    window: WebviewWindow,
+    start: bool,
+    proof: Option<String>,
+) -> Result<Option<Value>, String> {
     if window.label() != "main" || !window.url().is_ok_and(|url| recovery(&url)) {
         return Err("NOT_RECOVERY_PAGE".into());
     }
+    updates::ready(window.app_handle()).await;
     let runtime = window
         .path()
         .resource_dir()
         .map_err(|_| "RUNTIME_UNAVAILABLE")?
         .join("runtime");
-    let endpoint = tauri::async_runtime::spawn_blocking(move || {
-        portal_url(&cli(&runtime, &[if start { "start" } else { "status" }])?)
+    let runtime_dir = runtime.clone();
+    let preview = start && proof.is_none();
+    let reply = tauri::async_runtime::spawn_blocking(move || {
+        if let Some(id) = proof {
+            if !start {
+                return Err("RUNTIME_PLAN_CHANGED".to_owned());
+            }
+            updates::service::legacy(&runtime_dir, Some(&id))?;
+        }
+        cli(&runtime_dir, &[if preview { "start" } else { "status" }])
     })
     .await
-    .map_err(|_| "RUNTIME_UNAVAILABLE")??;
+    .map_err(|_| "RUNTIME_UNAVAILABLE")?;
+    if preview && matches!(&reply, Err(code) if code == "SERVER_PORT_IN_USE") {
+        return tauri::async_runtime::spawn_blocking(move || {
+            updates::service::legacy(&runtime, None)
+        })
+        .await
+        .map_err(|_| "RUNTIME_UNAVAILABLE")?;
+    }
+    let endpoint = portal_url(&reply?)?;
     let url = endpoint.url.clone();
     #[cfg(windows)]
     titlebar::authorize(&window, &url)?;
@@ -157,9 +178,8 @@ async fn connect(window: WebviewWindow, start: bool) -> Result<(), String> {
         .0
         .lock()
         .map_err(|_| "CONTROL_CONNECTION_FAILED")? = Some(endpoint);
-    window
-        .navigate(url)
-        .map_err(|_| "PORTAL_UNAVAILABLE".into())
+    window.navigate(url).map_err(|_| "PORTAL_UNAVAILABLE")?;
+    Ok(None)
 }
 
 fn show_main(app: &AppHandle) -> tauri::Result<()> {
@@ -317,7 +337,6 @@ pub fn build(
                 })
                 .on_download(|_, _| false)
                 .build()?;
-            menu::watch(app.handle());
             updates::start(app.handle());
             Ok(())
         })

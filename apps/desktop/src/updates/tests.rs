@@ -2,6 +2,7 @@ use super::*;
 use manifest::{digest, Identity};
 use serde_json::{json, Value};
 use std::fs;
+use storage::{Pending, Restart};
 
 // The public v0.1.2 signed feed, with no keys for signing and no executable files.
 const POINTER: &[u8] = include_bytes!("../../../../test/fixtures/updates/latest.json");
@@ -225,16 +226,114 @@ fn installation_needs_a_ready_matching_offer_and_a_verified_restart() {
     let local = serde_json::from_value(data).unwrap();
     for (file, ok) in [("original", true), ("tampered", false)] {
         fs::write(root.join("page.js"), file).unwrap();
-        store.pending(Some(expected.clone())).unwrap();
+        store
+            .pending(Some(Pending {
+                identity: expected.clone(),
+                restart: Restart::Bound("original-slot".into()),
+            }))
+            .unwrap();
         let mut reopened = Store::open(root.join("updates")).unwrap();
-        assert_eq!(reopened.reconcile(&local, root).unwrap(), Some(ok));
-        assert_eq!(reopened.reconcile(&local, root).unwrap(), None);
+        let result = reopened
+            .reconcile(&local, root, |restart, installed| {
+                assert!(ok && installed, "never execute a changed payload");
+                assert_eq!(restart, Restart::Bound("original-slot".into()));
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(result, Some((ok, (!ok).then_some(Problem::Corrupt))));
+        assert_eq!(
+            reopened
+                .reconcile(&local, root, |_, _| panic!("replayed"))
+                .unwrap(),
+            None
+        );
     }
+    fs::write(root.join("page.js"), "original").unwrap();
     store
-        .pending(Some(Identity {
-            version: "0.1.3".into(),
-            ..expected
+        .pending(Some(Pending {
+            identity: Identity {
+                version: "0.1.3".into(),
+                ..expected.clone()
+            },
+            restart: Restart::Bound("old-version".into()),
         }))
         .unwrap();
-    assert_eq!(store.reconcile(&local, root).unwrap(), Some(false));
+    let restored = store
+        .reconcile(&local, root, |restart, installed| {
+            assert!(!installed);
+            assert_eq!(restart, Restart::Bound("old-version".into()));
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(restored, Some((false, None)));
+
+    let path = root.join("updates/state.json");
+    let mut old: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    old["pending"] = json!(expected);
+    fs::write(path, old.to_string()).unwrap();
+    let mut previous = Store::open(root.join("updates")).unwrap();
+    let result = previous
+        .reconcile(&local, root, |restart, installed| {
+            assert!(installed);
+            assert_eq!(restart, Restart::PreviousUpdater);
+            Err(Problem::ServiceBusy)
+        })
+        .unwrap();
+    assert_eq!(result, Some((true, Some(Problem::ServiceBusy))));
+}
+
+#[test]
+fn installer_waits_for_the_service_and_restores_it_on_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let node = if cfg!(windows) { "node.exe" } else { "node" };
+    let staged = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("gen/runtime");
+    fs::copy(staged.join(node), root.join(node)).unwrap();
+    fs::create_dir_all(root.join("packages/bootstrap")).unwrap();
+    fs::write(root.join("packages/bootstrap/desktop-update.mjs"), r#"
+        import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+        const [action, proof] = process.argv.slice(2);
+        const result = { ok: true };
+        if (action === 'plan') {
+            result.data = { planId: 'instance', binding: 'slot', unchanged: true };
+        } else if (action === 'suspend' && proof === 'instance') {
+            if (!JSON.parse(readFileSync('updates/state.json')).pending) throw new Error('no restart record');
+            if (existsSync('busy')) Object.assign(result, { ok: false, code: 'SERVER_BUSY' });
+            else writeFileSync('status', 'stopped');
+        } else if (['restore', 'resume'].includes(action) && proof === 'slot') {
+            writeFileSync('status', action);
+        } else throw new Error('unexpected service action');
+        console.log(JSON.stringify(result));
+        if (!result.ok) process.exitCode = 1;
+    "#).unwrap();
+    let mut store = Store::open(root.join("updates")).unwrap();
+    let expected = Identity {
+        version: "0.2.0".into(),
+        revision: "a".repeat(40),
+        payload_sha256: digest(b"candidate"),
+    };
+    let status = || fs::read_to_string(root.join("status")).unwrap();
+    fs::write(root.join("busy"), "").unwrap();
+    assert_eq!(
+        service::install(root, &mut store, expected.clone(), || panic!("busy")),
+        Err(Problem::ServiceBusy)
+    );
+    assert!(!root.join("status").exists());
+    fs::remove_file(root.join("busy")).unwrap();
+    let failure = service::install(root, &mut store, expected.clone(), || {
+        assert_eq!(status(), "stopped");
+        Err(Problem::Install)
+    });
+    assert_eq!(failure, Err(Problem::Install));
+    assert_eq!(status(), "restore");
+    assert_eq!(
+        store
+            .reconcile(&local(), root, |_, _| panic!("replayed"))
+            .unwrap(),
+        None
+    );
+    service::install(root, &mut store, expected, || Ok(())).unwrap();
+    assert_eq!(status(), "stopped");
+    service::finish(root, Restart::Bound("slot".into()), true).unwrap();
+    assert_eq!(status(), "resume");
 }

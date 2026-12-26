@@ -9,28 +9,31 @@ import { ProxyError, writePrivate } from '../../state.mjs';
 import { runPowerShell } from '../../windows.mjs';
 import { withStartupLock } from '../server/control.mjs';
 import { activeRuntime, packaged, runtimeRoot } from './managed.mjs';
-import { WINDOWS_LAUNCHER } from './payload.mjs';
+import { LEGACY_LAUNCHER, WINDOWS_LAUNCHER } from './payload.mjs';
 
 export const SERVICE_NAME = 'Rockfox Camp Server';
 export const SERVICE_LABEL = 'com.rockfox.camp.server';
+const legacyTask = 'Rockfox M365 LLM Gateway';
+const legacyLabel = 'com.kosmos.copilot-llm-proxy';
 const execute = promisify(execFile);
 const absent = { kind: 'none', enabled: false, busy: false, stamp: '' };
 const foreign = { kind: 'unverified', enabled: null };
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const winEqual = (a, b) => typeof a === 'string' && win32.normalize(a).toLowerCase() === win32.normalize(b).toLowerCase();
 
-function windowsAction(root, systemRoot) {
+function windowsAction(root, systemRoot, legacy) {
   const folder = win32.join(root, 'current');
+  const script = legacy ? LEGACY_LAUNCHER : WINDOWS_LAUNCHER;
   return {
     executable: win32.join(systemRoot, 'System32', 'wscript.exe'),
-    args: `//B //NoLogo "${win32.join(folder, WINDOWS_LAUNCHER)}"`,
+    args: `//B //NoLogo "${win32.join(folder, script)}"${legacy ? ' --managed' : ''}`,
     cwd: folder,
   };
 }
 
-export function classifyTask(task, { root, systemRoot }) {
+export function classifyTask(task, { root, systemRoot, legacy }) {
   if (!task) return absent;
-  const action = windowsAction(root, systemRoot);
+  const action = windowsAction(root, systemRoot, legacy);
   if (task.owned !== true || typeof task.enabled !== 'boolean' || typeof task.xml !== 'string' || !task.xml
     || !winEqual(task.executable, action.executable) || !winEqual(task.cwd, action.cwd)
     || typeof task.args !== 'string' || task.args.toLowerCase() !== action.args.toLowerCase()) return foreign;
@@ -81,14 +84,14 @@ const changeTask = String.raw`
 `;
 
 function windowsStartup(options) {
-  const { root, systemRoot, taskRunner } = options;
-  const vars = { CAMP_TASK: SERVICE_NAME };
+  const { root, systemRoot, taskRunner, legacy } = options;
+  const vars = { CAMP_TASK: legacy ? legacyTask : SERVICE_NAME };
   return {
     async read() {
       return classifyTask(JSON.parse(await taskRunner(readTask, { vars })), options);
     },
     async write(before, mode) {
-      const action = windowsAction(root, systemRoot);
+      const action = windowsAction(root, systemRoot, legacy);
       if (mode === 'enable') {
         await lstat(action.executable);
         await lstat(join(action.cwd, WINDOWS_LAUNCHER));
@@ -125,12 +128,12 @@ export function launchAgentContent(root, directory, searchPath) {
 `;
 }
 
-export function classifyAgent(config, { root, directory }) {
+export function classifyAgent(config, { root, directory, legacy }) {
   const path = config?.EnvironmentVariables?.PATH;
   if (typeof path !== 'string' || !path) return foreign;
   const expected = {
-    Label: SERVICE_LABEL, ProgramArguments: macArgs(root),
-    EnvironmentVariables: { ROCKFOX_CAMP_HOME: directory, PATH: path },
+    Label: legacy ? legacyLabel : SERVICE_LABEL, ProgramArguments: macArgs(root),
+    EnvironmentVariables: { [legacy ? 'COPILOT_PROXY_HOME' : 'ROCKFOX_CAMP_HOME']: directory, PATH: path },
     RunAtLoad: true, KeepAlive: { SuccessfulExit: false },
     StandardOutPath: posix.join(directory, 'service.stdout.log'),
     StandardErrorPath: posix.join(directory, 'service.stderr.log'),
@@ -138,8 +141,8 @@ export function classifyAgent(config, { root, directory }) {
   return isDeepStrictEqual(config, expected) ? { kind: 'managed', enabled: true } : foreign;
 }
 
-function macStartup({ root, directory, home, env }) {
-  const path = join(home, 'Library', 'LaunchAgents', `${SERVICE_LABEL}.plist`);
+function macStartup({ root, directory, home, env, legacy }) {
+  const path = join(home, 'Library', 'LaunchAgents', `${legacy ? legacyLabel : SERVICE_LABEL}.plist`);
   const options = { env: githubEnvironment(env), encoding: 'utf8', timeout: 10_000 };
   const read = async () => {
     let info;
@@ -149,7 +152,7 @@ function macStartup({ root, directory, home, env }) {
     const content = await readFile(path);
     const { stdout } = await execute('/usr/bin/plutil', ['-convert', 'json', '-o', '-', path], options);
     const config = JSON.parse(stdout);
-    const record = classifyAgent(config, { root, directory });
+    const record = classifyAgent(config, { root, directory, legacy });
     if (record.kind === 'unverified') return foreign;
     return { ...record, busy: false, stamp: digest(content) };
   };
@@ -165,10 +168,11 @@ function macStartup({ root, directory, home, env }) {
   };
 }
 
-export function startupAdapter(root, { directory, platform = process.platform, env = process.env, home = homedir(), taskRunner = runPowerShell }) {
+export function startupAdapter(root, { directory, platform = process.platform, env = process.env, home = homedir(),
+  taskRunner = runPowerShell, legacy = false }) {
   if (!['win32', 'darwin'].includes(platform)) throw new ProxyError('STARTUP_PLATFORM_UNAVAILABLE', 409);
-  const adapter = platform === 'darwin' ? macStartup({ root, directory, home, env })
-    : windowsStartup({ root, systemRoot: env.SystemRoot || 'C:\\Windows', taskRunner });
+  const adapter = platform === 'darwin' ? macStartup({ root, directory, home, env, legacy })
+    : windowsStartup({ root, systemRoot: env.SystemRoot || 'C:\\Windows', taskRunner, legacy });
   return {
     async read() {
       try { return await adapter.read(); }
@@ -178,7 +182,8 @@ export function startupAdapter(root, { directory, platform = process.platform, e
       }
     },
     async write(before, mode) {
-      if (!['none', 'managed'].includes(before.kind) || !['enable', 'disable'].includes(mode)) {
+      if (!['none', 'managed'].includes(before.kind) || !['enable', 'disable'].includes(mode)
+        || (legacy && (before.kind !== 'managed' || mode !== 'disable'))) {
         throw new ProxyError('STARTUP_UNVERIFIED', 409);
       }
       try { await adapter.write(before, mode); }

@@ -111,12 +111,17 @@ try {
   let starts = 0;
   let failActivation = false;
   let authorizing = false;
+  let managedServer = true;
   const options = {
     home, env, directory, port,
     async launchServer({ runtime, port, validate }) {
       starts++;
       const managed = await import(pathToFileURL(join(runtime.slot, 'packages', 'server', 'runtime.mjs')));
       instance = await managed.startCampServer({ home, directory, env: {}, port, validate,
+        system: {
+          get managed() { return managedServer; },
+          readStartup: async () => ({ managed: true, kind: 'none', enabled: false }),
+        },
         providers: {
           setCatalogChangeListener() {}, close() {},
           providerIds: () => ['github-personal'],
@@ -227,6 +232,43 @@ try {
   assert.equal((await command('status')).payloadSha256, payload.payloadSha256);
   await assertPreserved(join(directory, 'service-backups', back.backupId));
   await assertPreserved();
+  if (!upgrade && ['win32', 'darwin'].includes(process.platform)) {
+    const helper = base => import(pathToFileURL(join(base, 'packages', 'bootstrap', 'desktop-update.mjs')));
+    const { desktopUpdate: before } = await helper(root);
+    const { desktopUpdate: after } = await helper(candidate);
+    managedServer = false;
+    await assert.rejects(before('plan', null, options), { code: 'RUNTIME_NOT_CONFIGURED' });
+    managedServer = true;
+    const offer = await before('plan', null, options);
+    authorizing = true;
+    await assert.rejects(before('suspend', offer.planId, options), { code: 'SERVER_BUSY' });
+    assert.equal((await command('status')).instanceId, back.instanceId);
+    authorizing = false;
+    await before('suspend', offer.planId, options);
+    assert.equal((await command('status')).status, 'stopped');
+    await before('restore', offer.binding, options);
+    assert.equal((await command('status')).version, initialVersion);
+    await assert.rejects(before('suspend', offer.planId, options), { code: 'RUNTIME_PLAN_CHANGED' });
+    const retry = await before('plan', null, options);
+    await before('suspend', retry.planId, options);
+    await assert.rejects(after('resume', 'unrelated', options), { code: 'RUNTIME_PLAN_CHANGED' });
+    await after('resume', retry.binding, options);
+    const live = await command('status');
+    assert.equal(live.version, nextVersion);
+    assert.equal(live.url, first.url);
+    assert.notEqual(live.instanceId, back.instanceId);
+    await assert.rejects(after('resume', retry.binding, options), { code: 'RUNTIME_PLAN_CHANGED' });
+    await applyRuntimeChange(options, (await planRuntimeChange(options, true)).planId, true);
+    await instance.close();
+    const stopped = await before('plan', null, options);
+    await before('suspend', stopped.planId, options);
+    await after('resume', stopped.binding, options);
+    assert.equal((await command('status')).status, 'stopped');
+    assert.equal((await activeRuntime(store, directory)).version, nextVersion);
+    await nextService.startService(options);
+    await applyRuntimeChange(options, (await planRuntimeChange(options, true)).planId, true);
+    await assertPreserved();
+  }
   const beforeRestart = starts;
   if (receipt && !upgrade) await writeInventory(receipt, root, process.version);
   uninstall();

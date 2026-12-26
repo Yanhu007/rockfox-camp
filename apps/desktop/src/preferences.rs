@@ -33,6 +33,7 @@ pub async fn settings_action(
     if window.label() != "main" || !window.url().is_ok_and(|url| local(&url)) {
         return Err("NOT_SETTINGS_PAGE".into());
     }
+    crate::updates::ready(window.app_handle()).await;
     tauri::async_runtime::spawn_blocking(move || {
         let runtime = window.path().resource_dir().map_err(|_| "RUNTIME_UNAVAILABLE")?.join("runtime");
         let command = |args: &[&str]| cli(&runtime, args).map(|mut reply| reply["data"].take());

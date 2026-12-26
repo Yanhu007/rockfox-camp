@@ -64,7 +64,8 @@ async function checkPreferences(browser) {
       const state = { menu: false, service: true };
       window.writes = [];
       window.updates = [];
-      const update = { phase: 'current', current: '0.1.2', automatic: true, percent: 0 };
+      const update = { phase: 'current', current: '0.1.2', automatic: true, percent: 0,
+        lastInstall: true, serviceProblem: 'service-rolled-back' };
       window.__TAURI__ = { core: { invoke: async (name, { action, proof }) => {
         if (name === 'desktop_update') {
           if (action !== 'status') window.updates.push([action, proof]);
@@ -100,6 +101,7 @@ async function checkPreferences(browser) {
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     await page.getByText('当前桌面应用 0.1.2').waitFor();
     await page.getByText('暂无可用更新。').waitFor();
+    assert.match(await page.locator('#installResult').textContent(), /桌面应用已更新.*已恢复原服务/);
     assert.match(await page.locator('#state').textContent(), /0\.1\.0/);
     await page.getByRole('checkbox', { name: '自动下载更新' }).uncheck();
     await page.getByRole('button', { name: '检查更新' }).focus();
@@ -116,6 +118,7 @@ async function checkPreferences(browser) {
     await page.locator('#checkApp:focus:enabled').waitFor();
     const install = page.getByRole('button', { name: '重启并更新' });
     assert(await install.isVisible());
+    assert.match(await page.locator('#updateMessage').textContent(), /原端口重启/);
     assert(await install.evaluate(button => button.ariaDescribedByElements?.includes(document.querySelector('#updateMessage'))));
     await page.getByRole('button', { name: '稍后提醒' }).click();
     await page.getByText(/已推迟提醒/).waitFor();
@@ -148,6 +151,10 @@ async function checkPreferences(browser) {
     await page.getByRole('status').filter({ hasText: '暂时无法连接更新服务' }).waitFor();
     assert(await page.locator('#checkApp:focus:enabled').isVisible());
     assert(await install.isHidden() && await recover.isHidden());
+    await page.evaluate(() => { window.updateFailure = 'service-busy'; });
+    await page.locator('#checkApp').click();
+    await page.getByText(/请等任务完成后再试/).waitFor();
+    assert(await install.isHidden() && await recover.isHidden());
     assert.deepEqual(await page.evaluate(() => window.writes), []);
     await page.locator('#menu').check();
     await page.locator('#service:enabled').waitFor();
@@ -176,6 +183,42 @@ async function checkPreferences(browser) {
   } finally { await page.close(); }
 }
 
+async function checkUpdateRecovery(browser) {
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  try {
+    await page.addInitScript(() => {
+      window.calls = [];
+      window.__TAURI__ = { core: { invoke: async (name, { start, proof }) => {
+        if (name !== 'connect') throw new Error(name);
+        window.calls.push([start, proof]);
+        if (!start) throw 'SERVER_NOT_RUNNING';
+        if (proof) throw 'RUNTIME_PLAN_CHANGED';
+        if (window.unknown) throw 'SERVER_PORT_IN_USE';
+        return { planId: 'verified', version: '0.1.0', transferStartup: true };
+      } } };
+    });
+    await page.goto(pathToFileURL(resolve('apps', 'desktop', 'gen', 'ui', 'index.html')).href);
+    const start = page.getByRole('button', { name: '启动本机服务' });
+    const replace = page.getByRole('button', { name: '停止旧版并启动新版' });
+    await start.click();
+    await page.getByText('旧版 Camp 0.1.0 仍在运行').waitFor();
+    assert.match(await page.locator('#detail').textContent(), /登录自启将转到新版.*旧数据会保留/);
+    assert(await page.locator('#retry:focus').isVisible());
+    assert.deepEqual(await page.evaluate(() => window.calls), [[false, null], [true, null]]);
+    await page.locator('#retry').click();
+    await start.click();
+    await replace.click();
+    await page.getByText('服务或启动项已变化').waitFor();
+    assert.deepEqual(await page.evaluate(() => window.calls.slice(-3)), [[false, null], [true, null], [true, 'verified']]);
+    await page.evaluate(() => { window.unknown = true; });
+    await page.locator('#retry').click();
+    await start.click();
+    await page.getByText('服务端口已被占用').waitFor();
+    assert(await replace.isHidden());
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  } finally { await page.close(); }
+}
+
 let app;
 let server;
 let browser;
@@ -185,7 +228,10 @@ try {
     const { chromium, webkit } = await import('playwright');
     for (const engine of [chromium, webkit]) {
       const instance = await engine.launch();
-      try { await checkPreferences(instance); } finally { await instance.close(); }
+      try {
+        await checkPreferences(instance);
+        await checkUpdateRecovery(instance);
+      } finally { await instance.close(); }
     }
   }
   const { startCampServer } = await import(pathToFileURL(join(owner, 'packages', 'server', 'runtime.mjs')));

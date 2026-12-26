@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -15,6 +16,7 @@ import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import { restartService, serviceStatus, startService, stopService } from '../packages/bootstrap/service.mjs';
 import { createConnectionPlans } from '../packages/core/connection-plans.mjs';
+import { desktopEnvironment } from './desktop-environment.mjs';
 
 async function fixture(t) {
   const home = await mkdtemp(join(tmpdir(), 'camp-runtime-'));
@@ -235,6 +237,35 @@ test('service lifecycle never starts on status, reuses an instance and rejects b
   await assert.rejects(stopService(request), { code: 'SERVER_INSTANCE_CHANGED' });
   assert.deepEqual(await stopService({ ...request, instanceId: restarted.instanceId }), { status: 'stopped' });
   assert.equal(f.providers.stops, 2);
+});
+
+test('a restart waits for the old process, not just the disappearance of its control descriptor', async t => {
+  const { directory, home } = await fixture(t);
+  const child = spawn(process.execPath, ['--input-type=module', '-e', `
+    import { acquireControl } from '${new URL('../packages/server/control.mjs', import.meta.url)}';
+    import { createServer } from 'node:net';
+    import { once } from 'node:events';
+    const listener = createServer(socket => socket.end()).listen(0, '127.0.0.1');
+    await once(listener, 'listening');
+    const control = await acquireControl(process.argv[1]);
+    await control.publish({
+      url: 'http://127.0.0.1:' + listener.address().port,
+      activity: () => ({}),
+      beginStop: () => async () => {
+        await control.close();
+        setTimeout(() => listener.close(), 450);
+      },
+    });
+    process.send('ready');
+  `, directory], { cwd: home, env: desktopEnvironment(home), windowsHide: true, timeout: 30_000,
+    stdio: ['ignore', 'ignore', 'inherit', 'ipc'] });
+  const exit = once(child, 'exit');
+  assert.equal((await Promise.race([once(child, 'message'), exit]))[0], 'ready');
+  const info = await serviceStatus({ directory });
+  assert.equal(info.pid, child.pid);
+  await stopService({ directory, instanceId: info.instanceId, confirm: true, waitForExit: true });
+  assert.equal(child.exitCode, 0);
+  await exit;
 });
 
 test('startup waits for the launched control endpoint to become ready without spawning twice', async t => {

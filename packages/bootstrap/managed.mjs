@@ -83,7 +83,7 @@ function verifyBroker(slot) {
   if (isAbsolute(path) || path.startsWith('..')) throw new ProxyError('M365_BROKER_NOT_INSTALLED', 503);
 }
 
-export async function inspectRuntime(slot, directory, { metadataOnly = false } = {}) {
+export async function inspectRuntime(slot, directory, { metadataOnly = false, legacy = false } = {}) {
   try {
     const meta = JSON.parse(await readFile(join(slot, 'camp-runtime.json'), 'utf8'));
     if (meta.format !== 1 || meta.platform !== process.platform || meta.arch !== process.arch
@@ -96,7 +96,7 @@ export async function inspectRuntime(slot, directory, { metadataOnly = false } =
       throw new ProxyError('RUNTIME_IDENTITY_INVALID', 409);
     }
     if (metadataOnly) return { ...meta, slot };
-    const payload = await verifyPayload(slot, meta.version, meta.revision);
+    const payload = await verifyPayload(slot, meta.version, meta.revision, { legacy });
     const paths = launcherPaths(slot);
     if (payload.payloadSha256 !== meta.payloadSha256 || await sha256(paths.node) !== meta.nodeSha256) {
       throw new ProxyError('RUNTIME_DAMAGED', 409);
@@ -188,10 +188,12 @@ export async function switchRuntime(root, active, candidate, accept, { repair = 
   const current = join(root, 'current');
   const undo = join(root, 'switch-back');
   if (await optionalInfo(undo)) throw new ProxyError('RUNTIME_SWITCH_INTERRUPTED', 409);
-  if (await realpath(current) !== await realpath(active.slot)) throw new ProxyError('SERVER_INSTANCE_CHANGED', 409);
-  if (!repair) await writePrivate(join(root, `previous-${basename(candidate.slot)}`), basename(active.slot));
-  // Windows cannot rename a junction over an existing junction. Retain the verified old link until activation.
-  await rename(current, undo);
+  if (active) {
+    if (await realpath(current) !== await realpath(active.slot)) throw new ProxyError('SERVER_INSTANCE_CHANGED', 409);
+    if (!repair) await writePrivate(join(root, `previous-${basename(candidate.slot)}`), basename(active.slot));
+    // Windows cannot rename a junction over an existing junction. Retain the verified old link until activation.
+    await rename(current, undo);
+  }
   let linked = false;
   try {
     await linkRuntime(root, candidate.slot);
@@ -202,8 +204,8 @@ export async function switchRuntime(root, active, candidate, accept, { repair = 
       if (await realpath(current) !== await realpath(candidate.slot)) throw new ProxyError('SERVER_INSTANCE_CHANGED', 409);
       await unlink(current);
     }
-    await rename(undo, current);
+    if (active) await rename(undo, current);
     throw error;
   }
-  await unlink(undo);
+  if (active) await unlink(undo);
 }

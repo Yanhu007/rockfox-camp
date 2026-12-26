@@ -16,7 +16,24 @@ struct Record {
     manual_download: bool,
     remind_after: u64,
     notified: bool,
-    pending: Option<Identity>,
+    pending: Option<Pending>,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct Pending {
+    #[serde(flatten)]
+    pub identity: Identity,
+    #[serde(default)]
+    pub restart: Restart,
+}
+
+#[derive(Default, Deserialize, Serialize, Debug, PartialEq)]
+pub enum Restart {
+    // 0.1.3 and 0.1.4 saved the target identity but left the service running.
+    #[default]
+    PreviousUpdater,
+    NotConfigured,
+    Bound(String),
 }
 
 pub struct Store {
@@ -140,27 +157,39 @@ impl Store {
         }
     }
 
-    pub fn pending(&mut self, identity: Option<Identity>) -> Result<()> {
-        self.record.pending = identity;
+    pub fn pending(&mut self, pending: Option<Pending>) -> Result<()> {
+        self.record.pending = pending;
         self.save()
     }
 
-    pub fn reconcile(&mut self, local: &Runtime, root: &Path) -> Result<Option<bool>> {
-        let Some(expected) = self.record.pending.take() else {
+    pub fn reconcile(
+        &mut self,
+        local: &Runtime,
+        root: &Path,
+        finish: impl FnOnce(Restart, bool) -> Result<()>,
+    ) -> Result<Option<(bool, Option<Problem>)>> {
+        let Some(pending) = self.record.pending.take() else {
             return Ok(None);
         };
-        let matched = local.version == expected.version
+        let expected = pending.identity;
+        let verified = verify_installed(root, local)?;
+        let matched = verified
+            && local.version == expected.version
             && local.camp.revision.as_ref() == Some(&expected.revision)
-            && local.camp.payload_sha256 == expected.payload_sha256
-            && verify_installed(root, local)?;
+            && local.camp.payload_sha256 == expected.payload_sha256;
+        let problem = if verified {
+            finish(pending.restart, matched).err()
+        } else {
+            Some(Problem::Corrupt)
+        };
         self.discard()?;
         self.save()?;
-        Ok(Some(matched))
+        Ok(Some((matched, problem)))
     }
 }
 
 // Use the inventory compiled into this executable, never paths supplied by a download or a webview.
-fn verify_installed(root: &Path, local: &Runtime) -> Result<bool> {
+pub(super) fn verify_installed(root: &Path, local: &Runtime) -> Result<bool> {
     let Some(package) = read(&root.join("package.json"), 1024 * 1024)? else {
         return Ok(false);
     };

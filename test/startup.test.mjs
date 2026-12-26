@@ -44,6 +44,35 @@ test('Windows only recognizes the current user’s fixed Camp launcher for this 
   }
 });
 
+test('only the update handoff recognizes the exact pre-0.1.4 managed login entries', async () => {
+  const root = 'C:\\Rockfox\\CampServer\\fixture';
+  const options = { root, systemRoot: 'C:\\Windows', legacy: true };
+  const task = { owned: true, enabled: true, xml: '<fixture/>', busy: true,
+    executable: 'C:\\Windows\\System32\\wscript.exe', cwd: `${root}\\current`,
+    args: `//B //NoLogo "${root}\\current\\start-gateway-hidden.vbs" --managed` };
+  assert.equal(classifyTask(task, { ...options, legacy: false }).kind, 'unverified');
+  assert.equal(classifyTask(task, options).kind, 'managed');
+  assert.equal(classifyTask({ ...task, args: task.args.replace(' --managed', '') }, options).kind, 'unverified');
+  const adapter = startupAdapter(root, { platform: 'win32', legacy: true, env: {}, taskRunner: async (_, { vars }) => {
+    assert.equal(vars.CAMP_TASK, 'Rockfox M365 LLM Gateway');
+    if (!vars.CAMP_MODE) return JSON.stringify(task);
+    assert.equal(vars.CAMP_MODE, 'disable');
+    assert.equal(vars.CAMP_STAMP, classifyTask(task, options).stamp);
+  } });
+  const record = await adapter.read();
+  await assert.rejects(adapter.write(record, 'enable'), { code: 'STARTUP_UNVERIFIED' });
+  await adapter.write(record, 'disable');
+
+  const mac = { root: '/private/test/CampServer/fixture', directory: '/private/test/old', legacy: true };
+  const agent = { Label: 'com.kosmos.copilot-llm-proxy', RunAtLoad: true, KeepAlive: { SuccessfulExit: false },
+    EnvironmentVariables: { COPILOT_PROXY_HOME: mac.directory, PATH: '/usr/bin:/bin' },
+    StandardOutPath: `${mac.directory}/service.stdout.log`, StandardErrorPath: `${mac.directory}/service.stderr.log`,
+    ProgramArguments: [`${mac.root}/current/node`, `${mac.root}/current/packages/bootstrap/launcher.mjs`] };
+  assert.equal(classifyAgent(agent, { ...mac, legacy: false }).kind, 'unverified');
+  assert.equal(classifyAgent(agent, mac).kind, 'managed');
+  assert.equal(classifyAgent({ ...agent, KeepAlive: true }, mac).kind, 'unverified');
+});
+
 test('LaunchAgent binds the Camp label, private state and fixed launcher, restarting only on failure', () => {
   const options = { directory: '/private/test/Camp & data', root: '/private/test/server' };
   const agent = { Label: 'com.rockfox.camp.server', RunAtLoad: true, KeepAlive: { SuccessfulExit: false },

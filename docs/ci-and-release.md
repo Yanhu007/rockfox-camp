@@ -104,7 +104,9 @@ Cargo 增量复制资源不会清除旧文件。如果开发构建报 `Unexpecte
 
 需要校验真实文件时，把样本 `updater.json` 对应的两份 EXE 和两份 `.app.tar.gz` 放入隔离目录，仅为该测试进程设置 `CAMP_TEST_UPDATE_ASSETS` 为其绝对路径。加 `-- --nocapture` 查看四份文件的 Tauri 验签和 Mac 归档解包结果。此步骤不运行安装器，不是签名覆盖安装。
 
-已装配桌面资源且备好 Playwright Chromium 和 WebKit 后，执行 `npm run verify:desktop -- --settings`，在原生窗口验收前用两种引擎验证内置设置页。模拟更新、启动项和服务操作；核对键盘焦点、推迟提醒、暂停、断网及安装失败后的手动恢复入口。下载完成不能自动聚焦「重启并更新」，也不能抢走用户已移到别处的焦点。混装驱动默认只需 Chromium。
+已装配桌面资源且备好 Playwright Chromium 和 WebKit 后，执行 `npm run verify:desktop -- --settings`，在原生窗口验收前用两种引擎验证设置页和恢复页。模拟更新、启动项和服务操作；核对键盘焦点、推迟提醒、暂停、断网、服务繁忙、旧版交接确认和未知占用。下载完成不能自动聚焦「重启并更新」，也不能抢走用户已移到别处的焦点。混装驱动默认只需 Chromium。
+
+`npm run verify:cli` 的单包演练还覆盖同目录联合更新、前台和忙时拒绝、安装失败恢复、停服升级与回退。跨目录另用 `node test/verify-legacy-update.mjs OLD_ARCHIVE`，只接受可信的 `0.1.4` 之前的内部 CLI 归档及其 `.camp.json`，搭配已装配的新版桌面资源。在临时用户目录用独立进程和动态端口验证旧版载荷、实际进程退出、失败恢复、原端口启动及新旧状态隔离。供应商和登录项使用替身，不运行系统安装器。
 
 ### 原生窗口响应取样
 

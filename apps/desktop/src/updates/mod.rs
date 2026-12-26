@@ -1,5 +1,6 @@
 mod manifest;
 mod platform;
+pub(super) mod service;
 mod storage;
 #[cfg(test)]
 mod tests;
@@ -8,6 +9,7 @@ use crate::{menu, preferences};
 use manifest::{installer, target, Plan, Pointer, Runtime, Stamp, ORIGIN};
 use reqwest::{redirect::Policy, Client, StatusCode};
 use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use storage::Store;
@@ -30,6 +32,12 @@ pub enum Problem {
     Corrupt,
     Platform,
     Busy,
+    ServiceBusy,
+    ServicePort,
+    ServiceUnverified,
+    ServiceRolledBack,
+    ServiceStartup,
+    ServiceRecovery,
     Install,
     Unavailable,
 }
@@ -83,6 +91,7 @@ pub struct View {
     percent: u8,
     problem: Option<Problem>,
     last_install: Option<bool>,
+    service_problem: Option<Problem>,
 }
 
 impl View {
@@ -101,6 +110,7 @@ impl View {
             percent: 0,
             problem: None,
             last_install: None,
+            service_problem: None,
         }
     }
 
@@ -130,6 +140,7 @@ impl View {
 struct Updates {
     view: Mutex<View>,
     work: tokio::sync::Mutex<()>,
+    startup: tokio::sync::OnceCell<()>,
 }
 
 fn now() -> Result<u64> {
@@ -162,15 +173,82 @@ pub fn initialize(app: &AppHandle) {
     app.manage(Updates {
         view: Mutex::new(View::new(enabled)),
         work: tokio::sync::Mutex::new(()),
+        startup: tokio::sync::OnceCell::new(),
     });
 }
 
-pub fn start(app: &AppHandle) {
-    if app.state::<Updates>().view.lock().unwrap().phase == Phase::Disabled {
-        return;
+fn local_runtime(app: &AppHandle) -> Result<(Store, Runtime, PathBuf)> {
+    let store = Store::open(
+        app.path()
+            .app_local_data_dir()
+            .map_err(|_| Problem::Storage)?
+            .join("updates"),
+    )?;
+    let local: Runtime = serde_json::from_str(include_str!("../../gen/runtime/package.json"))
+        .map_err(|_| Problem::Incompatible)?;
+    if local.version != CURRENT || app.package_info().version.to_string() != CURRENT {
+        return Err(Problem::Incompatible);
     }
+    let root = app
+        .path()
+        .resource_dir()
+        .map_err(|_| Problem::Storage)?
+        .join("runtime");
+    Ok((store, local, root))
+}
+
+// Finish an interrupted installer handoff once, before the first portal connection or network check.
+pub async fn ready(app: &AppHandle) {
+    let updates = app.state::<Updates>();
+    updates
+        .startup
+        .get_or_init(|| async {
+            if updates.view.lock().unwrap().phase == Phase::Disabled {
+                return;
+            }
+            let handle = app.clone();
+            let result = tauri::async_runtime::spawn_blocking(move || {
+                let (mut store, local, root) = local_runtime(&handle)?;
+                let _exclusive = crate::RUNTIME_USE.try_write().map_err(|_| Problem::Busy)?;
+                store.reconcile(&local, &root, |restart, installed| {
+                    service::finish(&root, restart, installed)
+                })
+            })
+            .await
+            .unwrap_or(Err(Problem::ServiceRecovery));
+            let mut view = updates.view.lock().unwrap();
+            let message = match result {
+                Ok(None) => return,
+                Ok(Some((installed, problem))) => {
+                    view.last_install = Some(installed);
+                    view.service_problem = problem;
+                    match (installed, problem) {
+                        (true, None) => "Rockfox Camp 已更新。",
+                        (true, Some(_)) => "桌面应用已更新，本机服务需要处理。请查看桌面设置。",
+                        (false, _) => "未能确认上次更新，请打开桌面设置检查。",
+                    }
+                }
+                Err(error) => {
+                    eprintln!("CAMP_UPDATE_RECOVERY: {error:?}");
+                    view.phase = Phase::Failed;
+                    view.problem = Some(error);
+                    "无法核对本机更新状态，请打开桌面设置检查。"
+                }
+            };
+            drop(view);
+            menu::feedback(app, message);
+        })
+        .await;
+}
+
+pub fn start(app: &AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
+        ready(&app).await;
+        menu::watch(&app);
+        if app.state::<Updates>().view.lock().unwrap().phase == Phase::Disabled {
+            return;
+        }
         loop {
             if let Err(error) = perform(&app, Action::Scheduled, None).await {
                 eprintln!("CAMP_UPDATE_CHECK: {error:?}");
@@ -208,6 +286,7 @@ pub async fn desktop_update(
 }
 
 async fn perform(app: &AppHandle, action: Action, proof: Option<&str>) -> Result<View> {
+    ready(app).await;
     let updates = app.state::<Updates>();
     if action == Action::Status {
         return Ok(updates.view.lock().unwrap().clone());
@@ -305,34 +384,8 @@ fn plugin_update(
 }
 
 async fn run(app: &AppHandle, view: &mut View, action: Action, proof: Option<&str>) -> Result<()> {
-    let mut store = Store::open(
-        app.path()
-            .app_local_data_dir()
-            .map_err(|_| Problem::Storage)?
-            .join("updates"),
-    )?;
-    let local: Runtime = serde_json::from_str(include_str!("../../gen/runtime/package.json"))
-        .map_err(|_| Problem::Incompatible)?;
-    if local.version != CURRENT || app.package_info().version.to_string() != CURRENT {
-        return Err(Problem::Incompatible);
-    }
+    let (mut store, local, root) = local_runtime(app)?;
     view.automatic = store.automatic();
-    let root = app
-        .path()
-        .resource_dir()
-        .map_err(|_| Problem::Storage)?
-        .join("runtime");
-    if let Some(ok) = store.reconcile(&local, &root)? {
-        view.last_install = Some(ok);
-        menu::feedback(
-            app,
-            if ok {
-                "桌面应用已更新，原有本机服务未切换。"
-            } else {
-                "未能确认上次更新，请打开桌面设置检查。"
-            },
-        );
-    }
     if action == Action::Later {
         store.defer(now()? + INTERVAL)?;
         view.deferred = true;
@@ -444,34 +497,35 @@ async fn run(app: &AppHandle, view: &mut View, action: Action, proof: Option<&st
     if current.paused || refreshed != stamp {
         return Err(Problem::Changed);
     }
+    if !storage::verify_installed(&root, &local)? {
+        return Err(Problem::Corrupt);
+    }
     view.publish(app, Phase::Installing);
-    install(app, &mut store, plan.identity, update, bytes).await
+    install(app, store, root, plan.identity, update, bytes).await
 }
 
 async fn install(
     app: &AppHandle,
-    store: &mut Store,
+    mut store: Store,
+    root: PathBuf,
     identity: manifest::Identity,
     update: Update,
     bytes: Vec<u8>,
 ) -> Result<()> {
-    // On Windows a successful handoff exits this process. Only the new process can confirm the result.
-    store.pending(Some(identity))?;
     let handle = app.clone();
-    let result = tauri::async_runtime::spawn_blocking(move || {
+    tauri::async_runtime::spawn_blocking(move || {
         let _exclusive = crate::RUNTIME_USE.try_write().map_err(|_| Problem::Busy)?;
         menu::stop_for_update(&handle)?;
-        if update.install(bytes).is_err() {
+        let installed = service::install(&root, &mut store, identity, || {
+            update.install(bytes).map_err(|_| Problem::Install)
+        });
+        if let Err(problem) = installed {
             menu::watch(&handle);
-            return Err(Problem::Install);
+            return Err(problem);
         }
         handle.request_restart();
         Ok(())
     })
     .await
-    .unwrap_or(Err(Problem::Install));
-    if result.is_err() {
-        store.pending(None)?;
-    }
-    result
+    .unwrap_or(Err(Problem::Install))
 }

@@ -7,6 +7,7 @@ import { CONTROL_VERSION, STATE_FORMAT } from '../contracts/operations.mjs';
 
 export const CLI_PACKAGE = 'rockfox-camp-cli';
 export const WINDOWS_LAUNCHER = 'start-camp-server.vbs';
+export const LEGACY_LAUNCHER = 'start-gateway-hidden.vbs';
 
 export function isProductionVersion(value) {
   return typeof value === 'string' && /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(value);
@@ -33,11 +34,15 @@ export async function moveRuntime(from, to) {
   }
 }
 
-export function isPayloadFile(path) {
+function commonFile(path) {
   return typeof path === 'string' && path !== 'build.mjs'
-    && (['LICENSE', 'README.md', 'docs/cli.md', WINDOWS_LAUNCHER].includes(path)
+    && (['LICENSE', 'README.md', 'docs/cli.md'].includes(path)
       || /^(?:(?:packages\/[\w-]+|apps\/cli)\/)?[\w-]+\.mjs$/.test(path)
       || /^admin\/(?:modules\/)?[\w-]+\.(?:js|html|css|svg)$/.test(path));
+}
+
+export function isPayloadFile(path) {
+  return commonFile(path) || path === WINDOWS_LAUNCHER;
 }
 
 export async function sha256(path) {
@@ -53,12 +58,13 @@ export function checkRevision(revision) {
   }
 }
 
-export async function describePayload(directory, files, revision) {
+export async function describePayload(directory, files, revision, { legacy = false } = {}) {
   if (revision !== null) checkRevision(revision);
-  if (!Array.isArray(files) || !files.every(isPayloadFile)
+  const launchers = legacy ? [LEGACY_LAUNCHER, 'start-gateway.ps1'] : [WINDOWS_LAUNCHER];
+  if (!Array.isArray(files) || !files.every(path => commonFile(path) || launchers.includes(path))
     || new Set(files.map(path => path.toLowerCase())).size !== files.length
     || !['cli.mjs', 'server.mjs', 'admin/index.html', 'admin/app.js', 'packages/server/runtime.mjs',
-      'packages/contracts/operations.mjs', 'packages/bootstrap/launcher.mjs', WINDOWS_LAUNCHER,
+      'packages/contracts/operations.mjs', 'packages/bootstrap/launcher.mjs', ...launchers,
       'broker-worker.mjs', 'LICENSE'].every(path => files.includes(path))) {
     throw new Error('Invalid Camp payload inventory');
   }
@@ -71,15 +77,16 @@ export async function describePayload(directory, files, revision) {
     payloadSha256: digest.digest('hex'), files: sorted };
 }
 
-export async function verifyPayload(directory, version, revision) {
+export async function verifyPayload(directory, version, revision, { legacy = false } = {}) {
   const pkg = JSON.parse(await readFile(join(directory, 'package.json'), 'utf8'));
   if (pkg.name !== CLI_PACKAGE || pkg.version !== version || pkg.private || pkg.scripts
-    || pkg.bin?.['rockfox-camp'] !== 'cli.mjs' || Object.keys(pkg.bin).length !== 1
+    || pkg.bin?.['rockfox-camp'] !== 'cli.mjs' || Object.keys(pkg.bin).length !== (legacy ? 2 : 1)
+    || (legacy && (!revision || compareVersion(version, '0.1.4') >= 0 || pkg.bin['copilot-llm-proxy'] !== 'cli.mjs'))
     || pkg.camp?.protocol !== CONTROL_VERSION || pkg.camp.stateFormat !== STATE_FORMAT
     || (revision !== undefined && pkg.camp.revision !== revision)) {
     throw new Error('Incompatible Camp package');
   }
-  const actual = await describePayload(directory, pkg.camp.files, pkg.camp.revision);
+  const actual = await describePayload(directory, pkg.camp.files, pkg.camp.revision, { legacy });
   if (actual.payloadSha256 !== pkg.camp.payloadSha256) throw new Error('Camp payload digest mismatch');
   return actual;
 }

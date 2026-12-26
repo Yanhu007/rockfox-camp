@@ -29,11 +29,12 @@ let settingsBusy = false;
 
 function lock(busy) {
   settingsBusy = busy;
-  const blocked = busy || Boolean(pending);
+  const installing = updateView?.phase === 'installing';
+  const blocked = busy || Boolean(pending) || installing;
   for (const id of [...actions, 'refresh']) element(id).disabled = blocked;
   for (const id of ['menu', 'service']) element(id).disabled = blocked || element(id).dataset.available !== 'yes';
   for (const id of ['apply', 'cancel']) element(id).disabled = busy;
-  element('back').hidden = busy;
+  element('back').hidden = busy || installing;
   lockUpdates();
 }
 
@@ -144,6 +145,12 @@ const updateProblems = {
   storage: '无法读写更新文件，请检查磁盘空间和当前用户权限。',
   platform: '无法确认发布者或安装位置。请使用官方安装包修复。',
   busy: '正在执行其他操作，请稍后重试。',
+  'service-busy': '还有请求、授权、安装或同步任务。请等任务完成后再试。',
+  'service-port': '无法确认原端口上的服务。请核对占用者，正常退出后再试。不会强制退出或更换端口。',
+  'service-unverified': '无法核实服务副本或登录启动项。请重新检测；如果在终端运行了服务，请先在原终端正常停止。',
+  'service-rolled-back': '新版服务未通过检查，已恢复原服务。请检查本机服务后再切换。',
+  'service-startup': '未能确认登录启动项已切换。请检查旧登录项，再核对「登录时」的设置。',
+  'service-recovery': '未能确认服务已恢复。请重新检测，核对服务状态和原端口后再启动。',
   install: '更新未完成，请重新检查或使用官方安装包修复。',
   unavailable: '无法读取更新状态，请重新打开桌面设置。',
 };
@@ -164,7 +171,7 @@ function lockUpdates() {
 }
 
 function showUpdate(view) {
-  const { current, phase, version, percent, problem, automatic, deferred, lastInstall } = view;
+  const { current, phase, version, percent, problem, automatic, deferred, lastInstall, serviceProblem } = view;
   updateView = view;
   const messages = {
     idle: '可以检查是否有新版本。',
@@ -175,8 +182,8 @@ function showUpdate(view) {
     available: `发现新版本 ${version}。`,
     downloading: `正在下载 ${version} · ${percent}%`,
     verifying: `正在核对 ${version} 的签名和发布者…`,
-    ready: `新版 ${version} 已准备好。重启桌面应用即可更新。`,
-    installing: `正在安装 ${version}，请等待应用重新打开。`,
+    ready: `新版 ${version} 已准备好。更新会短暂中断模型接入，正在运行的本机服务将在原端口重启。忙时不会安装。`,
+    installing: `正在更新应用和本机服务至 ${version}，请等待应用重新打开。`,
     failed: updateProblems[problem],
   };
   const ready = phase === 'ready';
@@ -184,8 +191,13 @@ function showUpdate(view) {
   const active = document.activeElement;
   element('appVersion').textContent = `当前桌面应用 ${current}`;
   element('installResult').hidden = lastInstall == null;
-  element('installResult').classList.toggle('warning', lastInstall === false);
-  element('installResult').textContent = lastInstall ? '已确认本次升级成功。' : '未能确认上次升级，请核对当前版本或重新安装。';
+  element('installResult').classList.toggle('warning', lastInstall === false || Boolean(serviceProblem));
+  const serviceHint = serviceProblem === 'service-busy' && lastInstall
+    ? '服务仍在忙。任务结束后，请在下方切换本机服务版本；如服务已停，请返回工作台启动。'
+    : updateProblems[serviceProblem] || updateProblems['service-recovery'];
+  element('installResult').textContent = serviceProblem
+    ? (lastInstall ? '桌面应用已更新。' : '上次更新未完成。') + serviceHint
+    : lastInstall ? '上次更新已完成。' : '未能确认上次升级，请核对当前版本或重新安装。';
   element('updateMessage').classList.toggle('warning', phase === 'failed');
   element('updateMessage').textContent = (messages[phase] || updateProblems.unavailable)
     + (canDefer && deferred ? ' 已推迟提醒。' : '');
@@ -196,7 +208,7 @@ function showUpdate(view) {
   element('installApp').hidden = !ready;
   element('laterApp').hidden = !canDefer || deferred;
   element('recoverApp').hidden = !(lastInstall === false || ['platform', 'install', 'corrupt', 'storage'].includes(problem));
-  lockUpdates();
+  lock(settingsBusy);
   if (active?.hidden && element('appUpdates').contains(active)) element('checkApp').focus();
 }
 

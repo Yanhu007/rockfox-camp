@@ -121,16 +121,36 @@ async function waitForService(directory, target, child, occupied, validate) {
   throw new ProxyError(occupied ? 'SERVER_PORT_IN_USE' : 'SERVER_START_FAILED', 503);
 }
 
-export async function stopService({ directory = stateDirectory(), port, instanceId, confirm, requireRunning = false } = {}) {
+function processExited(pid) {
+  // Signal 0 only checks liveness. Never signal or terminate a process based on a port or PID.
+  try { process.kill(pid, 0); }
+  catch (error) {
+    if (error.code === 'ESRCH') return true;
+    throw new ProxyError('SERVER_STOP_UNVERIFIED', 503);
+  }
+  return false;
+}
+
+export async function stopService({ directory = stateDirectory(), port, instanceId, confirm, requireRunning = false,
+  waitForExit = false } = {}) {
   const current = await serviceStatus({ directory, port });
   if (requireRunning && current.status !== 'running') throw new ProxyError('SERVER_INSTANCE_CHANGED', 409);
   if (current.status === 'stopped') return current;
   if (!instanceId || current.instanceId !== instanceId) throw new ProxyError('SERVER_INSTANCE_CHANGED', 409);
+  if (waitForExit && (!Number.isSafeInteger(current.pid) || current.pid < 1)) {
+    throw new ProxyError('CONTROL_IDENTITY_INVALID', 403);
+  }
   await callCamp('server.stop', { instanceId, confirm }, { directory });
   for (const deadline = Date.now() + 20_000; Date.now() < deadline;) {
     await delay(100);
     const next = await serviceStatus({ directory, port });
-    if (next.status === 'stopped') return next;
+    if (next.status === 'stopped') {
+      if (!waitForExit) return next;
+      // An embedded server closes its control endpoint without exiting the host process.
+      if (current.pid !== process.pid && !processExited(current.pid)) continue;
+      if (await portInUse(Number(new URL(current.url).port))) throw new ProxyError('SERVER_PORT_IN_USE', 503);
+      return next;
+    }
     if (next.instanceId !== instanceId) throw new ProxyError('SERVER_INSTANCE_CHANGED', 409);
   }
   throw new ProxyError('SERVER_STOP_TIMEOUT', 504);
@@ -148,7 +168,7 @@ export async function restartService(options) {
     if (active && (current.payloadSha256 !== active.payloadSha256 || current.revision !== active.revision)) {
       throw new ProxyError('RUNTIME_IDENTITY_INVALID', 409);
     }
-    await stopService({ ...options, requireRunning: true });
+    await stopService({ ...options, requireRunning: true, waitForExit: true });
     return startAtPort({ directory, root, active, target, launchServer: options.launchServer ?? launch });
   });
 }
