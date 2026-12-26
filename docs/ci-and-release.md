@@ -108,6 +108,10 @@ Cargo 增量复制资源不会清除旧文件。如果开发构建报 `Unexpecte
 
 `npm run verify:cli` 的单包演练还覆盖同目录联合更新、前台和忙时拒绝、安装失败恢复、停服升级与回退。跨目录另用 `node test/verify-legacy-update.mjs OLD_ARCHIVE`，只接受可信的 `0.1.4` 之前的内部 CLI 归档及其 `.camp.json`，搭配已装配的新版桌面资源。在临时用户目录用独立进程和动态端口验证旧版载荷、实际进程退出、失败恢复、原端口启动及新旧状态隔离。供应商和登录项使用替身，不运行系统安装器。
 
+**Windows 安装器**：本机候选和云签名工程使用[同一份 NSIS 钩子](../apps/desktop/installer.nsh)。无参数启动自动安装并打开 Camp；应用内更新由 Tauri 的 `/P /UPDATE /R /ARGS` 负责重开和传参，不重复启动。显式 `/P` 或 `/S` 不带 `/R` 时不打开应用，保留实装驱动的 `/S /NS /D=…` 行为。
+
+在 Windows 上运行 `npm run bundle:desktop` 后执行 `node test/verify-windows-installer.mjs`。驱动使用本次生成的 Tauri 页面、参数解析和启动回调，替换系统登记、文件部署和应用载荷，在临时目录观察可见控件及实际启动次数。不执行正式安装包，不读写本机 Camp 安装项。签名包在真实桌面上的覆盖安装另按 W5 验收。
+
 ### 原生窗口响应取样
 
 在空闲的交互式测试桌面运行 `npm run verify:desktop -- --timings`（Windows PowerShell 用 `npm.cmd run verify:desktop '--' '--timings'`）。程序会反复切换页面、隐藏并还原测试窗口。四个桌面作业在构建安装器前执行此项。使用真实 WebView 和调试驱动，先预热两轮，再取 20 轮，分别报告第 19 个从快到慢的耗时和参考目标；共享运行器的时延用于观察，不作为正式设备达标的依据。

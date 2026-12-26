@@ -197,7 +197,7 @@ test('five records bind the actual files, shared payload, native architectures a
     await writeFile(node, header(target));
     if (windows) await checkWindowsModules(root, runtime, target, record);
     records.push(await record());
-    if (target === 'windows-x64') await t.test('the local signer refuses a different run or modified native input', async () => {
+    if (target === 'windows-x64') await t.test('Windows packaging rejects changed input and stages the reviewed installer hooks', async () => {
       const folder = join(root, 'handoff');
       const input = join(folder, 'input');
       await cp(installed, input, { recursive: true });
@@ -207,6 +207,13 @@ test('five records bind the actual files, shared payload, native architectures a
       await assert.rejects(prepareBundle(folder, target, { ...run, runId: '124' }), /Signing input changed/);
       await writeFile(join(input, 'rockfox-camp.exe'), Buffer.concat([header(target), Buffer.from('changed')]));
       await assert.rejects(prepareBundle(folder, target, run), /Signing input changed/);
+      await writeFile(join(input, 'rockfox-camp.exe'), header(target));
+      const { cwd } = await prepareBundle(folder, target, run);
+      const config = JSON.parse(await readFile(join(cwd, 'tauri.conf.json'), 'utf8'));
+      const { installerHooks, installerIcon } = config.bundle.windows.nsis;
+      for (const path of [installerHooks, installerIcon]) {
+        assert.deepEqual(await readFile(join(cwd, path)), await readFile(join('apps', 'desktop', path)));
+      }
     });
   }
   const release = await releaseManifest(dir, tag, revision);

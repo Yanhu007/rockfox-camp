@@ -6,7 +6,8 @@
   "plugins": {
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IENCMzZGQ0QyMjFFQjU3MjgKUldRb1Yrc2gwdncyeTd2bGN6YW9JTitpM04zVXcyKzBpS0RRTXhLTm1McG1BaWxyUHMvNHhVdE4K",
-      "requireSignedVersion": true
+      "requireSignedVersion": true,
+      "windows": { "installMode": "passive" }
     }
   },
   "app": {
@@ -29,6 +30,14 @@
       "../../docs/brand/camp/camp.icns"
     ],
     "resources": { "gen/runtime/": "runtime/" },
-    "windows": { "nsis": { "installMode": "currentUser" } }
+    "windows": {
+      "allowDowngrades": false,
+      "nsis": {
+        "installMode": "currentUser",
+        "installerHooks": "installer.nsh",
+        "installerIcon": "../../docs/brand/camp/camp.ico",
+        "languages": ["English", "SimpChinese"]
+      }
+    }
   }
 }

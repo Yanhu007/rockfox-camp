@@ -41,7 +41,8 @@ export async function prepareBundle(folder, target, run) {
   const project = join(folder, 'project');
   await mkdir(project);
   for (const file of ['package.json', 'rust-toolchain.toml', 'docs/brand/camp', 'apps/desktop/Cargo.toml',
-    'apps/desktop/Cargo.lock', 'apps/desktop/build.rs', 'apps/desktop/src', 'apps/desktop/permissions', 'apps/desktop/ui']) {
+    'apps/desktop/Cargo.lock', 'apps/desktop/build.rs', 'apps/desktop/installer.nsh', 'apps/desktop/src',
+    'apps/desktop/permissions', 'apps/desktop/ui']) {
     await cp(file, join(project, file), { recursive: true });
   }
   const cwd = join(project, 'apps', 'desktop');
