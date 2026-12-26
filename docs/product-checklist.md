@@ -20,7 +20,7 @@
 - [x] **W4.2 · 官方制品** 2026-12-26，Windows x64 [隔离核验](../test/verify-client-artifacts.mjs)：Codex CLI `0.179.0` 的 SHA-256 与固定值及 GitHub 发行资产一致；`agy 1.6.4` 通过官方 SHA-512、Google 签名和临时目录复检。VS Code `1.151.1`、Antigravity App `2.42.0` 的安装器均通过固定 SHA-256 与发布者验签。另核对 Claude Desktop `20.3155.1` 引导程序，`Anthropic, PBC` 签名及时间戳有效。未执行安装器或下载的 CLI，未改动 W4.1 的本机安装。
 - [ ] **W4 · 原生客户端** 按[六客户端实机验收](#六客户端实机验收)的 Windows x64 列在获准的独立测试账户中验证接入、交互就绪及失败恢复。单独记录需本人操作的登录、密钥和原生调用。
 - [x] **W5.1 · 本地隔离混装** Windows x64 使用独立应用标识、未签名的 Release 模式候选和同一份 CLI 归档。[双顺序演练](../test/verify-desktop-package.mjs)分别验证 CLI 先装和 App 先部署，工作台可用、跟踪同一任务、移除一方后另一方仍可用、原网关身份不变。未注册系统安装项，不是 NSIS 或正式 App 覆盖升级。
-- [ ] **W5 · App 生命周期与覆盖升级（M4.5、M4.5d）** 待条件：一次性 Windows x64 环境及高于 `v0.1.3` 的正式签名包。按[共同通过标准](#生命周期与更新共同通过标准)验证 NSIS、覆盖升级、重开、回退和卸载；不替换本机日常应用。
+- [ ] **W5 · App 生命周期与覆盖升级（M4.5、M4.5d）** 待一次性 Windows x64 环境。使用 `v0.1.3` → `v0.1.4` 签名包按[共同通过标准](#生命周期与更新共同通过标准)验证 NSIS、覆盖升级、重开、回退和卸载；不替换本机日常应用。
 - [ ] **M4.4c.9 · 全新 Windows 恢复** 待条件：干净的 Windows x64 主机或一次性系统环境。当前未找到 Windows Sandbox、`wsb` 或 `Get-VM` 入口。按[恢复入口](release-and-updates.md#新电脑恢复发布环境)在无旧机文件和登录缓存的环境恢复发版工具，核实不重建密钥、不触发发布。已有开发机的模拟安装不作通过依据。
 
 ### macOS ARM64 · 待上机
@@ -29,7 +29,7 @@
 - [ ] **N4-macOS** 在 Mac 上实测用户 plist 的权限和 `plutil` 回读、LaunchAgent 登录加载、系统确认弹窗和 Finder、CLI 与桌面应用混装及回退。跨平台路径、登记识别和 WebKit 用例不替代原生验收。
 - [ ] **A3 · 桌面交互（M3.4）** 在 Apple Silicon 真机覆盖与 W3 相同的输入、窗口、辅助功能、通知和恢复场景；记录菜单到可交互、隐藏窗口还原 P95，分别对照 100 ms、500 ms。
 - [ ] **A4 · 客户端** 用与 W4.2 相同的[制品驱动](../test/verify-client-artifacts.mjs)补验 Codex CLI 并复核当前版本，按[六客户端实机验收](#六客户端实机验收)的 macOS ARM64 列逐项完成。历史下载和解包不代表已启动应用。
-- [ ] **A5 · App 生命周期与覆盖升级（M4.5、M4.5d）** 以已公证的 `v0.1.3` 为基线，按[共同通过标准](#生命周期与更新共同通过标准)核验 DMG 安装、更新、混装和恢复，另查 Gatekeeper、可写安装位置及重开后的签名。
+- [ ] **A5 · App 生命周期与覆盖升级（M4.5、M4.5d）** 使用已公证的 `v0.1.3` → `v0.1.4` 按[共同通过标准](#生命周期与更新共同通过标准)核验 DMG 安装、更新、混装和恢复，另查 Gatekeeper、可写安装位置及重开后的签名。
 
 ### 暂缓的真机组合
 
@@ -57,11 +57,12 @@
 
 **M4.5**：在各自的测试环境完成全新安装、CLI 与 App 两种安装顺序、共享实例、显式切换与兼容回退、依次卸载和数据保留。**M4.5d**：从首个含更新器的签名 App `v0.1.3` 升到后续正式版，验证自动发现、手动检查、通知、推迟、下载、确认安装和重开核对。覆盖非正式版、错误签名、断网、损坏缓存、暂停或撤回、安装失败。桌面更新本身不中断共享服务；切换服务另行确认。结果只记在 W5、A5 和对应的 Hold 项，不能用 CLI 归档升级代替。
 
+`v0.1.3` → `v0.1.4` 跨越[目录切换](camp-naming.md)，应验证旧状态未被覆盖、未自动接管旧服务，新版需独立设置。服务自身的切换与兼容回退只用相同布局的版本验证，不跨用新旧状态目录。
+
 ### 共用工程与发布
 
 - [ ] **M4.3 · 再分发审查** 核实 Node 和厂商原生库的分发条款及随附声明，特别是 `@azure/msal-node-runtime`。复核 M4.3b 的 5 个 MPL-2.0 组件的源码提供方式和 3 个组合许可，补齐所需声明并留存批准证据。清单对账不等于放行。
 - [ ] **M4.4c.14 · 云签名恢复** 单次授权、超时续跑、签后实装见 M4.4c.14a–e。待获准的签名批次中验证发起机关机后换机授权和持证人真实拒绝；不在日常回归中发起授权。
-- [ ] **M4.4c.15 · 单身份正式验收与清理** 下次获准发版时核实四个发布环境均通过 `rockfox-production` 登录，持证人授权、签名、公证、更新验签、GitHub Release 和 CDN 回读均成功。成功前保留原身份和变量；成功后核对无在途任务和其他引用，再清理 `camp-production-macos`、`camp-production-tauri`、`camp-production-cdn` 及四个旧分项身份变量。原 Windows 身份已重用，只移除旧变量，不能删除该身份。不得为此单独发版。
 - [ ] **M4.4 · 发布放行与撤回推荐** 中断续跑及暂停保护见 M4.4e。还须完成 M4.3，验收更高代次的签名暂停指针、回读、撤回 GitHub Latest 推荐与授权恢复。保留原件；不得用生产撤回来测试。
 - [ ] **M4.4d · CLI 独立发行与更新** 按决定暂缓。恢复后核实 npm 所有权、首发授权、OIDC、`latest` 和 CLI 独立更新；不阻塞 App，不因本清单自动发版。
 
@@ -177,6 +178,8 @@
 - [x] **M4.4c.14e** `v0.1.3` [授权超时](https://github.com/Yanhu007/rockfox-camp/actions/runs/51728090591/job/159931898783)后未发布，原运行仅重开[签名作业](https://github.com/Yanhu007/rockfox-camp/actions/runs/51728090591/job/160037107509)，重新核实输入并取得新授权，未重建四个目标。[最终运行](https://github.com/Yanhu007/rockfox-camp/actions/runs/51728090591) 11 项作业成功，签名来源证明覆盖 13 项摘要。未触发 npm 或 Gateway 工作流。
 - [x] **M4.4c** 2026-12-24 [App v0.1.0](https://github.com/Yanhu007/rockfox-camp/releases/tag/v0.1.0) 正式发布。受保护标签指向 `e81224e`；交接超时后在[原运行](https://github.com/Yanhu007/rockfox-camp/actions/runs/51351066192)复用四个构建，重验来源和输入摘要，完成 Windows 签名交接。不可变 GitHub Release 含四个安装包、四份校验附件。[CDN 作业](https://github.com/Yanhu007/rockfox-camp/actions/runs/51351066192/job/159176970910)核对 12 个版本文件并切换 `latest.json`；公网回读确认版本、提交、代次、清单和各下载摘要一致。未触发 npm。
 - [x] **M4.4c.15a** 2026-12-26 复用原 Windows 身份并更名 `rockfox-production`。已回读 Infisical 组织角色 `No Access`、删除保护、四个 `Viewer` 项目、一个授权 `Member` 项目、OIDC 四环境枚举和标签限制。GitHub `INFISICAL_PRODUCTION_IDENTITY_ID` 与该身份一致；[工作流](../.github/workflows/release.yml)与[预检](../scripts/production/infisical.mjs)只用此变量。[离线回归](../test/production.test.mjs)验证按项目读取，缺失共享身份时不用旧变量兜底。未签名或发版，旧身份仍占用名额。
+- [x] **M4.4c.15b** 2026-12-26 [App v0.1.4](https://github.com/Yanhu007/rockfox-camp/releases/tag/v0.1.4)（[`56f531f`](https://github.com/Yanhu007/rockfox-camp/commit/56f531ff35d01d53899d7697597969569e8a6e5f)）首次使用 `rockfox-production` 跑通四个发布环境，[11 项作业](https://github.com/Yanhu007/rockfox-camp/actions/runs/51915161603)一次通过。macOS 双架构签名公证、[Windows 单次授权](https://github.com/Yanhu007/rockfox-camp/actions/runs/51915161603/job/160515223550)、四目标签后实装与[更新签名](https://github.com/Yanhu007/rockfox-camp/actions/runs/51915161603/job/160524741363)成功。不可变 Latest 含 8 件附件，来源证明覆盖 13 项摘要。[CDN](https://github.com/Yanhu007/rockfox-camp/actions/runs/51915161603/job/160525403603) 回读并切换至代次 `51915161603`，公网 12 件均与清单一致，`0.1.3` 仍可用，`0.1.2` 的 12 件确认已删除且公网均为 404。未发布 npm，未替代 W5 / A5。
+- [x] **M4.4c.15** 2026-12-26 单身份正式验收后，确认无在途发布、当前工作流和脚本无旧引用。经授权删除三个旧机器身份和四个旧分项变量，保留原 Windows 身份对应的 `rockfox-production` 及其删除保护。Infisical 回读为一个组织级机器身份、零个项目级机器身份。Camp 的四个只读项目、单独可写的临时授权项目及 GitHub 五个项目映射均保留。
 - [x] **M4.4e** [渠道中断演练](../test/release.test.mjs)从四个安装器已公开且不可变的合成快照出发，第 3 件回读返回 503 时不切换指针；已存在内容冲突时不覆盖，同摘要续跑核对全部 12 件，最后才写指针，GitHub 快照仍匹配。[暂停保护](../test/production.test.mjs)验证普通发布和迟到的重试均在首次写入前停止。使用模拟 R2 和 HTTP 响应，未修改任何线上渠道。
 - [x] **M4.5a** Windows x64 [双归档演练](ci-and-release.md#跨版本升级演练)：已实装 `8b6340a` → `7b154cd`、`7b154cd` → `e2cc626`，验证共享实例、失败恢复、兼容回退、损坏副本修复、依次卸载两个 CLI 后用户数据及私有备份字节不变。三个提交均为 `0.1.0`，以不同的源码提交和载荷摘要区分；使用模拟上游和启动登记。Windows/macOS Node 24 CI 增设固定基线，不代表签名 App 已完成升级。
 - [x] **M4.5a.1** [归档读取回归](../test/release.test.mjs)覆盖清单读取和 App 实际解包。Windows 系统 tar 与 Git Bash 的 GNU tar 均从本地文件句柄读取，避免将盘符解析为主机。

@@ -1,6 +1,6 @@
 # Rockfox Camp 发布与自动更新设计
 
-> [App v0.1.3](https://github.com/Yanhu007/rockfox-camp/releases/tag/v0.1.3) 于 2026-12-25 完成四目标签名实装、GitHub 正式发布和 [CDN 两版保留](https://github.com/Yanhu007/rockfox-camp/actions/runs/51728090591/job/160043712485)，首次包含[桌面更新器](#用户如何更新)。`v0.1.2` 及之前的用户需手动安装一次。签名覆盖安装和恢复验收进度见 [M4](product-checklist.md#m4--制品与发布演练)。
+> [App v0.1.4](https://github.com/Yanhu007/rockfox-camp/releases/tag/v0.1.4) 于 2026-12-26 使用一个生产身份完成[四目标签名实装与发布](https://github.com/Yanhu007/rockfox-camp/actions/runs/51915161603)。CDN 保留 `0.1.4` 和 `0.1.3`。**升级前先阅读[版本切换说明](camp-naming.md)**：新目录不自动导入旧状态。签名覆盖安装验收另见 [Checklist](product-checklist.md#生命周期与更新共同通过标准)。
 
 **Camp 只对外发布 Production 正式版。** 不发布 Dev 或 RC，不设独立预览版、安装目录或渠道切换开关。桌面应用沿用 `com.rockfox.camp`，CLI 沿用 `rockfox-camp-cli` 和命令 `rockfox-camp`。
 
@@ -105,7 +105,7 @@ npm.cmd run release:production -- v0.2.0
 
 **Rockfox 组织下，Camp 发布只用一个机器身份 `rockfox-production`，保留五个独立项目。** macOS、Windows、Tauri 和 CDN 作业都用 `INFISICAL_PRODUCTION_IDENTITY_ID`，各自通过 GitHub OIDC 取得短期令牌，不跨作业传递令牌。项目不合并，凭据不复制。npm 仍独立发布，不使用这个身份。
 
-**权限边界：** OIDC 限定哪些作业能登录，登录后均拥有同一身份在下表中的全部项目权限。比如 CDN 作业的脚本只读 R2 字段，但该身份也能读签名项目。项目 ID、路径和按名读取只限制正常脚本行为，不能阻止获准作业访问其他已授权项目。不得将普通分支、PR 或其他仓库自动加入信任范围；新增使用方前须明确审核其对全部项目的访问。
+**权限边界：** 下表只列 Camp 发布所需的项目，不是共用身份的完整授权清单。OIDC 限定哪些作业能登录，登录后所有使用方都拥有该身份的全部项目权限。例如 CDN 脚本只读 R2 字段，但该身份也能读签名项目。项目 ID、路径和按名读取只限制正常脚本行为。新增使用方前须明确审核其对全部项目的访问；维护 Camp 的绑定时保留其他已授权使用方的规则。
 
 | Rockfox 项目与 `prod` 路径 | 项目 ID 变量 | `rockfox-production` 项目角色 | 正常读取的 GitHub 环境 |
 |---|---|---|---|
@@ -118,7 +118,7 @@ npm.cmd run release:production -- v0.2.0
 Windows 项目仅存 `CERTUM_EMAIL`、`CERTUM_CERT_SHA256`，后者对应 GitHub 的 `CAMP_WINDOWS_CERT_SHA256`。不保存动态验证码或种子。Camp 项目仅存 `TAURI_SIGNING_PUBLIC_KEY`、`TAURI_SIGNING_PRIVATE_KEY` 和 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`；`assemble` 在核对制品和依赖清单后读取三项，公钥与 GitHub 不符即停止。只有签名子进程获得私钥及密码，签名后用公钥复验。
 
 1. 在 Infisical **Access Control → Machine Identities** 保留 `rockfox-production`，开启删除保护，组织角色 `No Access`。在各项目选择 **Assign Existing**，按表授予[项目角色](https://infisical.com/docs/documentation/platform/access-controls/role-based-access-controls)。内置角色覆盖项目内所有环境，不按路径授权。唯一可写项目只放 Windows 临时授权条目，不放长期配置。原 `rockfox` 项目不授权，也不是回退源。
-2. 只启用 [GitHub OIDC](https://infisical.com/docs/documentation/platform/identities/oidc-auth/github)。Issuer 和 Discovery URL 均为 `https://token.actions.githubusercontent.com`，Audience 为 `https://github.com/Yanhu007`。将本仓库[不可变 Subject](https://docs.github.com/en/actions/reference/security/oidc#immutable-subject-claims) 的 `sub_claim_prefix` 拼接 `:environment:production-{windows,macos,tauri,cdn}`，用[明确枚举](https://infisical.com/docs/documentation/platform/identities/oidc-auth/general)而不是环境通配符。限定 `workflow_ref` 为 `Yanhu007/rockfox-camp/.github/workflows/release.yml@refs/tags/v*.*.*`、`event_name=push`、`ref_type=tag`、`actor_id` 为仓库所有者 ID、`runner_environment=github-hosted`。访问令牌有效期和最长有效期均为 5 分钟，每枚最多 90 次请求，以覆盖 Windows 等待期间每 4 秒轮询、每 3 分钟重新登录。
+2. 只启用 [GitHub OIDC](https://infisical.com/docs/documentation/platform/identities/oidc-auth/github)。Issuer 和 Discovery URL 均为 `https://token.actions.githubusercontent.com`，Audience 为 `https://github.com/Yanhu007`。共用身份中 **Camp 对应的条目**按本仓库[不可变 Subject](https://docs.github.com/en/actions/reference/security/oidc#immutable-subject-claims) 的 `sub_claim_prefix` 拼接 `:environment:production-{windows,macos,tauri,cdn}`，用[明确枚举](https://infisical.com/docs/documentation/platform/identities/oidc-auth/general)而不是环境通配符。Camp 仅允许 `workflow_ref` 为 `Yanhu007/rockfox-camp/.github/workflows/release.yml@refs/tags/v*.*.*` 的标签推送，`event_name=push`、`actor_id` 为仓库所有者 ID、`runner_environment=github-hosted`。不得给 Camp 的分支或 PR 授权。访问令牌有效期和最长有效期均为 5 分钟，每枚最多 90 次请求，以覆盖 Windows 等待期间每 4 秒轮询、每 3 分钟重新登录。
 3. 本机预检和 `prepare` 检查一个机器身份与五个不同项目的 ID，不回退到旧分项身份变量。它们不能证明云端授权。各作业仅传入共用身份 ID 和所需项目 ID。[读取器](../scripts/production/infisical.mjs)逐项按名读取并校验返回的项目、环境与路径，不展开引用或导入其他目录。macOS 读取 `CSC_LINK`（Base64 编码的 P12，不能是 URL）、`CSC_KEY_PASSWORD`、`APPLE_ID`、`APPLE_TEAM_ID`、`APPLE_APP_SPECIFIC_PASSWORD`。仅签名子进程接收完整五项，验收进程仅接收 Team ID。CDN 在不可变 GitHub Release 及其附件核对通过后才读取下表五项，不读取 `CLOUDFLARE_R2_API_TOKEN`。Windows 本机发布不需要登录 Infisical。
 4. R2 凭据须能读取、写入和删除 `rockfoxai-cdn` 中的 Camp 对象，不授予账户管理权限。**共享桶的目录不是权限边界。** 脚本只写本次版本文件和更新指针，只删除[核准的旧版清单](#r2-版本目录与清理)中的对象，不列桶。若要求存储端也强制限制前缀，需另外部署[按前缀授权的临时凭据](https://developers.cloudflare.com/r2/api/s3/temporary-credentials/#paths)等控制。
 
@@ -229,6 +229,8 @@ apps/camp/production/
 4. **撤回推荐。** 先以更高 `generation` 暂停自动更新并回读，再把 GitHub 推荐版恢复到上一已验版本，给问题版本加说明。若没有可回退版本，保持暂停并公告。保留原标签和资产；已安装设备不自动降级，修复走更高版本。不改变 CLI 的 npm 分发状态。普通 CDN 作业发现已签名的暂停指针时，在写入任何版本文件、切换指针或清理历史前停止。重试原作业不能解除暂停；恢复推荐须另行授权，进度见[实施 Checklist](product-checklist.md#待办总表)。
 
 ## 用户如何更新
+
+**从 `v0.1.3` 或更早版本升级至 `v0.1.4`**：先私下备份旧状态和客户端配置，禁用旧登录项、停止旧服务并确认原端口空闲。更新并重开应用后重新设置服务、绑定账户和接入客户端。历史用量不会自动带入。回退时停用新服务和登录项，恢复旧程序及对应的原状态、客户端配置与启动项；不要将新版本指向旧目录。
 
 **首次升级。** `v0.1.2` 及更早版本不会发现新版本。请先从 [GitHub Releases](https://github.com/Yanhu007/rockfox-camp/releases/latest) 手动安装一次对应系统和架构的 `v0.1.3` 或更高版本。`v0.1.3` 是首个能发起更新的正式版，不代表已完成升级至下一版的覆盖安装验收。
 
