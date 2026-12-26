@@ -1,36 +1,22 @@
-// Installed by the Windows shell at document start, including on an older Server's Portal.
-function installTitlebar(css) {
+// Installed by the desktop shell at document start, including on an older Server's Portal.
+function installTitlebar(css, macOS) {
   if (window !== window.top) return;
   const sheet = new CSSStyleSheet();
   sheet.replaceSync(css);
   document.adoptedStyleSheets.push(sheet);
 
-  document.addEventListener('DOMContentLoaded', () => {
-    let bar = document.querySelector('.topbar, main > header');
-    if (!bar) {
-      bar = document.createElement('header');
-      bar.textContent = 'Rockfox Camp';
-      document.body.prepend(bar);
-    }
-    bar.id = 'campTitlebar';
+  function label(button, text) {
+    button.title = text;
+    button.setAttribute('aria-label', text);
+  }
+
+  function installWindowsControls(bar, invoke, error, failed) {
     const controls = document.createElement('div');
     controls.id = 'campWindowControls';
     controls.setAttribute('role', 'group');
     controls.setAttribute('aria-label', '窗口控制');
     bar.append(controls);
 
-    const invoke = action => window.__TAURI__.core.invoke('window_action', { action });
-    const error = document.createElement('div');
-    error.id = 'campWindowError';
-    error.setAttribute('role', 'alert');
-    bar.after(error);
-    function failed() {
-      error.textContent = '窗口操作失败，请通过系统托盘重新打开工作台。';
-    }
-    function label(button, text) {
-      button.title = text;
-      button.setAttribute('aria-label', text);
-    }
     function button(action, text, icon) {
       const el = document.createElement('button');
       el.type = 'button';
@@ -65,6 +51,39 @@ function installTitlebar(css) {
     window.addEventListener('resize', syncWindow);
     window.addEventListener('focus', syncWindow);
     void syncWindow();
+  }
+
+  document.addEventListener('DOMContentLoaded', () => {
+    let bar = document.querySelector('.topbar, main > header');
+    if (!bar) {
+      bar = document.createElement('header');
+      bar.textContent = 'Rockfox Camp';
+      document.body.prepend(bar);
+    }
+    bar.id = 'campTitlebar';
+    const invoke = action => window.__TAURI__.core.invoke('window_action', { action });
+    const error = document.createElement('div');
+    error.id = 'campWindowError';
+    error.setAttribute('role', 'alert');
+    bar.after(error);
+    function failed() {
+      error.textContent = macOS ? '窗口操作失败，请通过菜单栏重新打开工作台。'
+        : '窗口操作失败，请通过系统托盘重新打开工作台。';
+    }
+    if (macOS) {
+      bar.dataset.macos = '';
+      // The page heading is rendered outside the bar and replaced on navigation.
+      document.addEventListener('mousedown', event => {
+        if (event.button !== 0 || event.ctrlKey || event.clientY >= bar.getBoundingClientRect().bottom
+          || !event.target.closest('#campTitlebar, #pageContent .page-header')
+          || event.target.closest('button, a, input, select, label, textarea, summary, [contenteditable], [role="button"], .page-actions')) return;
+        event.preventDefault();
+        error.textContent = '';
+        invoke(event.detail === 2 ? 'toggle-maximize' : 'drag').catch(failed);
+      });
+    } else {
+      installWindowsControls(bar, invoke, error, failed);
+    }
 
     const page = document.querySelector('#pageContent');
     if (!page) return;

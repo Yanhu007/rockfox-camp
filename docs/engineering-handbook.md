@@ -43,7 +43,7 @@ flowchart LR
 
 [登录启动](../packages/bootstrap/startup.mjs)与进程状态分开核验。CLI 和内置设置通过受信本机入口确认；来自 HTTP 的请求即使带 `confirm: true` 也必须通过[独立系统弹窗](../packages/server/system.mjs)，不能由网页声明本机确认。只接受开关值，不接受任务名、文件、路径或命令。固定目录操作只打开当前服务数据目录。嵌入式测试默认没有这些系统权限；浏览器和控制通道测试注入替身。详见[切换方案](camp-naming.md)。
 
-[Windows 标题栏](../apps/desktop/src/titlebar.rs)由桌面壳装入主窗口，不由 Server 下发。WebView2 123 起用原生 `app-region` 处理拖动、双击和右键系统菜单；版本过低或无法确认时保留系统标题栏。握手后只向核验过的工作台来源授予 `window_action`，执行时再次检查当前窗口与页面。`connect` 和 `settings_action` 仍限本地页面，不向工作台开放通用窗口、文件或进程接口。
+[沉浸式标题栏](../apps/desktop/src/titlebar.rs)由桌面壳装入主窗口，不由 Server 下发。macOS 使用透明覆盖标题栏，保留原生红绿灯，顶栏仅能请求拖动和切换最大化。Windows 从 WebView2 123 起用原生 `app-region` 处理拖动、双击和右键系统菜单；版本过低或无法确认时保留系统标题栏。握手后只向核验过的工作台来源授予 `window_action`，执行时再次检查当前窗口与页面。`connect` 和 `settings_action` 仍限本地页面，不向工作台开放通用窗口、文件或进程接口。
 
 | 入口 | 模型 ID | 账户选择 |
 |---|---|---|

@@ -13,7 +13,7 @@ use tauri::{
 
 mod menu;
 mod preferences;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 mod titlebar;
 mod updates;
 pub use menu::{handle_menu, notify};
@@ -171,7 +171,7 @@ async fn connect(
     }
     let endpoint = portal_url(&reply?)?;
     let url = endpoint.url.clone();
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     titlebar::authorize(&window, &url)?;
     *window
         .state::<Portal>()
@@ -284,7 +284,7 @@ pub fn build(
             connect,
             preferences::settings_action,
             updates::desktop_update,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             titlebar::window_action
         ])
         .on_window_event(|window, event| {
@@ -304,6 +304,16 @@ pub fn build(
             let menu_only = std::env::args_os().skip(1).any(|arg| arg == "--menu-only");
             let url = WebviewUrl::App("index.html".into());
             let builder = WebviewWindowBuilder::new(app, "main", url);
+            #[cfg(target_os = "macos")]
+            let builder = {
+                app.manage(titlebar::Origins::default());
+                builder
+                    .title_bar_style(tauri::TitleBarStyle::Overlay)
+                    .hidden_title(true)
+                    // Wry offsets the titlebar container, not the button center.
+                    .traffic_light_position(tauri::LogicalPosition::new(16.0, 26.0))
+                    .initialization_script(titlebar::script()?)
+            };
             #[cfg(windows)]
             let builder = if titlebar::supported() {
                 app.manage(titlebar::Origins::default());

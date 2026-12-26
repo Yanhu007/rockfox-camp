@@ -213,3 +213,19 @@ body:has(#drawerLayer:not([hidden])) :is(.page-actions, .topbar-actions, #mobile
   #campTitlebar .console-host { display: none; }
   #campTitlebar #mobileMenu { margin-left: 6px; }
 }
+
+/* Keep the native traffic lights clear without shifting the sidebar boundary. */
+#campTitlebar[data-macos] {
+  padding-inline: 88px 12px;
+  font-family: system-ui, sans-serif;
+  -webkit-user-select: none;
+}
+#campTitlebar[data-macos] .console-host {
+  width: calc(var(--camp-rail) - 88px);
+  padding: 0;
+}
+#campTitlebar[data-macos] .environment-tag,
+:root[data-camp-collapsed] #campTitlebar[data-macos] .console-host { display: none; }
+@media (max-width: 900px) {
+  #campTitlebar[data-macos] .console-host { display: none; }
+}

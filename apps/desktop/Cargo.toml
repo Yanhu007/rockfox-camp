@@ -35,3 +35,6 @@ tar = "0.4"
 flate2 = "1"
 tar = "0.4"
 tauri = { version = "2.13", features = ["test"] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSButton", "NSView", "NSWindow"] }

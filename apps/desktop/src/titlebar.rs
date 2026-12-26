@@ -1,9 +1,12 @@
 use crate::{allowed, Portal};
 use serde::Deserialize;
 use std::{collections::HashSet, sync::Mutex};
-use tauri::{ipc::CapabilityBuilder, menu::Menu, Manager, Url, WebviewWindow, Wry};
+use tauri::{ipc::CapabilityBuilder, Manager, Url, WebviewWindow};
+#[cfg(windows)]
+use tauri::{menu::Menu, Wry};
 
 // WebView2 123 introduced the native app-region handling enabled by Wry.
+#[cfg(windows)]
 pub fn supported() -> bool {
     tauri::webview_version()
         .ok()
@@ -13,9 +16,10 @@ pub fn supported() -> bool {
 
 pub fn script() -> serde_json::Result<String> {
     Ok(format!(
-        "({})({});",
+        "({})({}, {});",
         include_str!("../ui/titlebar.js"),
-        serde_json::to_string(include_str!("../ui/titlebar.css"))?
+        serde_json::to_string(include_str!("../ui/titlebar.css"))?,
+        cfg!(target_os = "macos")
     ))
 }
 
@@ -47,10 +51,16 @@ pub fn authorize(window: &WebviewWindow, url: &Url) -> Result<(), String> {
 #[derive(Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Action {
+    #[cfg(target_os = "macos")]
+    Drag,
+    #[cfg(windows)]
     Maximized,
+    #[cfg(windows)]
     Menu,
+    #[cfg(windows)]
     Minimize,
     ToggleMaximize,
+    #[cfg(windows)]
     Close,
 }
 
@@ -66,7 +76,11 @@ pub async fn window_action(window: WebviewWindow, action: Action) -> Result<Opti
     }
     let maximized = || window.is_maximized().map_err(|_| "WINDOW_STATE_FAILED");
     match action {
+        #[cfg(target_os = "macos")]
+        Action::Drag => window.start_dragging(),
+        #[cfg(windows)]
         Action::Maximized => return Ok(Some(maximized()?)),
+        #[cfg(windows)]
         Action::Menu => {
             let menu = window
                 .state::<Mutex<Menu<Wry>>>()
@@ -75,9 +89,11 @@ pub async fn window_action(window: WebviewWindow, action: Action) -> Result<Opti
                 .clone();
             window.popup_menu(&menu)
         }
+        #[cfg(windows)]
         Action::Minimize => window.minimize(),
         Action::ToggleMaximize if maximized()? => window.unmaximize(),
         Action::ToggleMaximize => window.maximize(),
+        #[cfg(windows)]
         Action::Close => window.close(),
     }
     .map_err(|_| "WINDOW_ACTION_FAILED")?;

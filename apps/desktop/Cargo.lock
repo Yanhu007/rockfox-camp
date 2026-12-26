@@ -2836,6 +2836,7 @@ dependencies = [
  "flate2",
  "hex",
  "minisign-verify",
+ "objc2-app-kit",
  "open",
  "reqwest",
  "semver",

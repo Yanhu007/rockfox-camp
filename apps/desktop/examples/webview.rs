@@ -62,8 +62,58 @@ fn wait_visible(window: &WebviewWindow, visible: bool) -> Result<()> {
 }
 
 fn check_caption(window: &WebviewWindow) -> Result<()> {
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     return wait_for(window, "!document.querySelector('#campTitlebar')");
+    #[cfg(target_os = "macos")]
+    {
+        use objc2_app_kit::{NSView, NSWindow, NSWindowButton};
+        let (tx, rx) = mpsc::channel();
+        window.with_webview(move |webview| {
+            // Both frames are converted to AppKit window coordinates on its main thread.
+            let (window, view) = unsafe {
+                (
+                    &*webview.ns_window().cast::<NSWindow>(),
+                    &*webview.inner().cast::<NSView>(),
+                )
+            };
+            let web = view.convertRect_toView(view.bounds(), None);
+            let centers = [
+                NSWindowButton::CloseButton,
+                NSWindowButton::MiniaturizeButton,
+                NSWindowButton::ZoomButton,
+            ]
+            .map(|kind| {
+                let button = window.standardWindowButton(kind)?;
+                let frame = button.convertRect_toView(button.bounds(), None);
+                Some(web.origin.y + web.size.height - frame.origin.y - frame.size.height / 2.0)
+            });
+            let _ = tx.send(centers);
+        })?;
+        let centers = rx.recv_timeout(Duration::from_secs(3))?;
+        if !centers
+            .iter()
+            .all(|center| center.is_some_and(|y| (y - 24.0).abs() <= 1.0))
+        {
+            return Err(format!(
+                "Expected native traffic lights at the center of the 48 px caption, got {centers:?}"
+            )
+            .into());
+        }
+        assert!(window.is_decorated()?);
+        wait_for(
+            window,
+            r#"(() => {
+              const bar = document.querySelector('#campTitlebar[data-macos]');
+              if (bar?.offsetHeight !== 48 || document.querySelector('#campWindowControls')) return false;
+              const controls = [...bar.querySelectorAll('img, button, .console-host, .topbar-actions'),
+                ...document.querySelectorAll('#pageContent .page-header h1')];
+              return controls.every(el => {
+                const r = el.getBoundingClientRect();
+                return !r.width || (r.left >= 88 && Math.abs(r.top + r.height / 2 - 24) <= 1);
+              });
+            })()"#,
+        )
+    }
     #[cfg(windows)]
     {
         assert!(!window.is_decorated()?);
@@ -85,7 +135,7 @@ fn check_caption(window: &WebviewWindow) -> Result<()> {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn check_portal_caption(window: &WebviewWindow) -> Result<()> {
     check_caption(window)?;
     window.eval(
@@ -107,6 +157,33 @@ fn check_portal_caption(window: &WebviewWindow) -> Result<()> {
         && refresh.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
     })()"#;
     wait_for(window, layout)?;
+    #[cfg(windows)]
+    check_windows_maximize(window)?;
+    #[cfg(target_os = "macos")]
+    {
+        for maximized in [true, false] {
+            window.eval("document.querySelector('#campTitlebar').dispatchEvent(new MouseEvent('mousedown', { bubbles: true, detail: 2 }))")?;
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while window.is_maximized()? != maximized {
+                if Instant::now() >= deadline {
+                    return Err("Titlebar double-click did not toggle zoom".into());
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+        }
+    }
+    let size = window.inner_size()?;
+    window.set_size(tauri::LogicalSize::new(390.0, 640.0))?;
+    wait_for(window, "innerWidth <= 392")?;
+    check_caption(window)?;
+    wait_for(window, layout)?;
+    window.set_size(size)?;
+    wait_for(window, "innerWidth > 392")?;
+    Ok(())
+}
+
+#[cfg(windows)]
+fn check_windows_maximize(window: &WebviewWindow) -> Result<()> {
     let toggle = "document.querySelector('[data-caption=toggle-maximize]').click()";
     window.eval(toggle)?;
     wait_for(
@@ -124,13 +201,6 @@ fn check_portal_caption(window: &WebviewWindow) -> Result<()> {
     wait_for(window, "!!document.querySelector('[data-maximized=true]')")?;
     window.unmaximize()?;
     wait_for(window, "!!document.querySelector('[data-maximized=false]')")?;
-    let size = window.inner_size()?;
-    window.set_size(tauri::LogicalSize::new(390.0, 640.0))?;
-    wait_for(window, "innerWidth <= 392")?;
-    check_caption(window)?;
-    wait_for(window, layout)?;
-    window.set_size(size)?;
-    wait_for(window, "innerWidth > 392")?;
     Ok(())
 }
 
@@ -240,7 +310,7 @@ fn check(window: &WebviewWindow) -> Result<()> {
     checkpoint("ready")?;
     window.eval("document.querySelector('#start').click()")?;
     wait_for(window, "location.pathname === '/admin' && document.querySelector('h1')?.textContent.trim() === '总览'")?;
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     check_portal_caption(window)?;
     window.eval("document.querySelector('[data-view=\"settings\"]').click()")?;
     wait_for(
