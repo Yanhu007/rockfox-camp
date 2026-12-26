@@ -169,7 +169,7 @@ Windows 项目仅存 `CERTUM_EMAIL`、`CERTUM_CERT_SHA256`，后者对应 GitHub
 
 | 用途 | 签名与验收 |
 |---|---|
-| [macOS](https://v2.tauri.app/distribute/sign/macos/) | [签名脚本](../scripts/production/sign-macos.sh)将 Developer ID 证书导入临时钥匙串，先签内置 Node，再由 Tauri 签名、公证和装订 `.app`，封装并签名 DMG。单独公证、装订 DMG，核对 Team、Gatekeeper 及公证票据。挂载最终 DMG，从同一 `.app` 制作更新归档并复验。 |
+| [macOS](https://v2.tauri.app/distribute/sign/macos/) | [签名脚本](../scripts/production/sign-macos.sh)将 Developer ID 证书导入临时钥匙串，先签内置 Node，再由 Tauri 签名、公证和装订 `.app`。[DMG 封装](../scripts/macos-dmg.py)直接写入「Rockfox Camp → Applications」布局，不依赖 Finder 会话。封装后单独签名、公证和装订 DMG，核对 Team、Gatekeeper 及公证票据。挂载最终 DMG，从同一 `.app` 制作更新归档并复验。 |
 | [Windows](https://v2.tauri.app/distribute/sign/windows/#custom-sign-command) | 两架构共用一个受保护的 `sign-windows` 作业。`ssign-core` 只登录一次，先签两个主程序，再由 Tauri 依次封装当前用户 NSIS，逐个签卸载器及最终 EXE。保留第三方原始签名，使用 SHA-256 和 RFC 3161 时间戳。每个文件均以 `signtool` 核对信任链、预期发布者和时间戳。 |
 | 更新包 | [汇总脚本](../scripts/production/package.mjs)用 Camp 的 Tauri 更新密钥签最终 EXE、`.app.tar.gz` 和更新指针，绑定文件名和版本，并用 Minisign 复验。平台签名不能替代更新签名。本机预检、标签门禁和汇总签名均须匹配[内置公钥](../apps/desktop/tauri.conf.json)；轮换须单独设计用旧钥签发过渡版的流程，不能只替换云端配置。 |
 

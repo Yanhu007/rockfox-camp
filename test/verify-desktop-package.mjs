@@ -89,7 +89,10 @@ async function installCandidate(home, install) {
     const mount = join(home, 'mount');
     await mkdir(mount);
     run(home, '/usr/bin/hdiutil', ['attach', '-nobrowse', '-readonly', '-mountpoint', mount, file]);
-    try { run(home, '/usr/bin/ditto', [join(mount, 'Rockfox Camp.app'), install]); }
+    try {
+      run(home, resolve('node_modules/.cache/camp-dmg/bin/python3'), [resolve('scripts/macos-dmg.py'), 'verify', mount]);
+      run(home, '/usr/bin/ditto', [join(mount, 'Rockfox Camp.app'), install]);
+    }
     finally { run(home, '/usr/bin/hdiutil', ['detach', mount]); }
     if (signed) verifyMacSignature(home, install);
   }

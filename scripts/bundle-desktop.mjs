@@ -1,10 +1,11 @@
 import { execFileSync } from 'node:child_process';
-import { readdir, rename, stat } from 'node:fs/promises';
+import { mkdtemp, readdir, rename, rm, stat } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { githubEnvironment } from '../auth.mjs';
 import { verifyPayload } from '../packages/bootstrap/payload.mjs';
+import desktopConfig from '../apps/desktop/tauri.conf.json' with { type: 'json' };
 import { releaseRun, required } from './production/identity.mjs';
 import { artifactName, nativeTarget, verifyCliArchive, verifyNativeModules } from './release.mjs';
 import source from '../package.json' with { type: 'json' };
@@ -30,20 +31,37 @@ if (cli.payloadSha256 !== payload.payloadSha256 || await nativeTarget(join(runti
 }
 await verifyNativeModules(runtime, target);
 
-const kind = windows ? 'nsis' : 'dmg';
+const kind = windows ? 'nsis' : 'app';
 const started = Date.now();
 const tool = fileURLToPath(import.meta.resolve('@tauri-apps/cli/tauri.js'));
 const args = signed ? ['bundle', '--ci', '--bundles', kind] : ['build', '--ci', '--no-sign', '--bundles', kind, '--', '--locked'];
 execFileSync(process.execPath, [tool, ...args], {
   cwd: desktop, env: githubEnvironment(), stdio: 'inherit',
 });
-const folder = join(desktop, 'target', 'release', 'bundle', kind);
-const candidates = [];
-for (const entry of await readdir(folder, { withFileTypes: true })) {
-  if (!entry.isFile() || !entry.name.endsWith(windows ? '.exe' : '.dmg')) continue;
-  const path = join(folder, entry.name);
-  if ((await stat(path)).mtimeMs >= started - 1000) candidates.push(path);
+const bundles = join(desktop, 'target', 'release', 'bundle');
+if (windows) {
+  const folder = join(bundles, kind);
+  const candidates = [];
+  for (const entry of await readdir(folder, { withFileTypes: true })) {
+    if (!entry.isFile() || !entry.name.endsWith('.exe')) continue;
+    const path = join(folder, entry.name);
+    if ((await stat(path)).mtimeMs >= started - 1000) candidates.push(path);
+  }
+  if (candidates.length !== 1) throw new Error('Expected exactly one newly built desktop installer');
+  await rename(candidates[0], join(dist, file));
+} else {
+  const work = await mkdtemp(join(dist, 'dmg-'));
+  try {
+    const image = join(work, file);
+    execFileSync(join(base, 'node_modules', '.cache', 'camp-dmg', 'bin', 'python3'), [
+      join(base, 'scripts', 'macos-dmg.py'), 'build', join(bundles, 'macos', `${desktopConfig.productName}.app`), image,
+    ], { env: { PATH: '/usr/bin:/bin:/usr/sbin:/sbin', TMPDIR: process.env.TMPDIR }, stdio: 'inherit' });
+    if (signed) execFileSync('/usr/bin/codesign', [
+      '--timestamp', '--sign', required('APPLE_SIGNING_IDENTITY'), image,
+    ], { env: githubEnvironment(), stdio: 'inherit' });
+    await rename(image, join(dist, file));
+  } finally {
+    await rm(work, { recursive: true, force: true });
+  }
 }
-if (candidates.length !== 1) throw new Error('Expected exactly one newly built desktop installer');
-await rename(candidates[0], join(dist, file));
 console.log(`${signed ? 'Pending DMG notarization' : 'Unsigned test candidate'}: ${file}`);

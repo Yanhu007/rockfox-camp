@@ -161,6 +161,10 @@ jobs:
           path: dist/upgrade-from
       - run: npm ci --no-audit --no-fund
       - run: npm run verify:cli
+      - name: Install pinned macOS disk image tooling
+        run: |
+          python3 -m venv node_modules/.cache/camp-dmg
+          node_modules/.cache/camp-dmg/bin/python3 -m pip install --only-binary=:all: --require-hashes -r scripts/macos-dmg-requirements.txt
       - run: npm run stage:desktop:from-cli
       - *native-checks
       - *compile

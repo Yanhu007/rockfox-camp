@@ -142,7 +142,14 @@ Windows 的[原生任务计划程序验收](../test/startup.test.mjs)默认跳�
 
 App 标签工作流由 `prepare` 独立生成共用归档，四个原生目标用 `npm run stage:desktop:from-cli` 核对并解包，不复用手动验证的产物。两条工作流均在单独目录检出并核对固定的 `CAMP_UPGRADE_BASE`，该归档只作为升级测试输入。
 
-`npm run bundle:desktop` 使用锁定的开发依赖 Tauri CLI 从已装配的资源构建**未签名的测试候选**，输出到 `dist/`，不是可分发版本。开发机可在 `npm run build:desktop` 后执行该命令，再运行 `node test/verify-desktop-package.mjs --unpacked` 检查解包前的 Release 程序，不注册安装。`npm run verify:bundle` 仅用于一次性 GitHub 托管运行器：Windows 安装当前用户 NSIS 后卸载，macOS 挂载 DMG 并复制 `.app` 到临时目录。两者核对实际目标、内置 Node 和公共载荷，用模拟 Server 观察到已安装应用成功读取受会话保护的工作台状态。通过内置 Node 执行 `doctor`，Windows 要求 MSAL 原生 Broker 报告可用，macOS 不加载 Broker；不读取账户或登录。未签名安装包不上传；签名、公证、许可和完整升级验收单独跟踪。
+`npm run bundle:desktop` 使用锁定的开发依赖 Tauri CLI 从已装配的资源构建**未签名的测试候选**，输出到 `dist/`，不是可分发版本。开发机可在 `npm run build:desktop` 后执行该命令，再运行 `node test/verify-desktop-package.mjs --unpacked` 检查解包前的 Release 程序，不注册安装。macOS 封装 DMG 前，使用 Python 3.11 或更新版本创建封装环境：
+
+```sh
+python3 -m venv node_modules/.cache/camp-dmg
+node_modules/.cache/camp-dmg/bin/python3 -m pip install --only-binary=:all: --require-hashes -r scripts/macos-dmg-requirements.txt
+```
+
+`npm run verify:bundle` 仅用于一次性 GitHub 托管运行器：Windows 安装当前用户 NSIS 后卸载；macOS 挂载 DMG，核对左侧应用、右侧 `Applications` 链接及箭头背景，再复制 `.app` 到临时目录。两者核对实际目标、内置 Node 和公共载荷，用模拟 Server 观察到已安装应用成功读取受会话保护的工作台状态。通过内置 Node 执行 `doctor`，Windows 要求 MSAL 原生 Broker 报告可用，macOS 不加载 Broker；不读取账户或登录。未签名安装包不上传；签名、公证、许可和完整升级验收单独跟踪。
 
 | 时机 | 检查内容 | 通过条件 |
 |---|---|---|

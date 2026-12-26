@@ -30,7 +30,7 @@
 - [ ] **N4-macOS** 在 Mac 上实测用户 plist 的权限和 `plutil` 回读、LaunchAgent 登录加载、系统确认弹窗和 Finder、CLI 与桌面应用混装及回退。跨平台路径、登记识别和 WebKit 用例不替代原生验收。
 - [ ] **A3 · 桌面交互（M3.4）** 在 Apple Silicon 真机覆盖与 W3 相同的输入、窗口、辅助功能、通知和恢复场景；记录菜单到可交互、隐藏窗口还原 P95，分别对照 100 ms、500 ms。
 - [ ] **A4 · 客户端** 用与 W4.2 相同的[制品驱动](../test/verify-client-artifacts.mjs)补验 Codex CLI 并复核当前版本，按[六客户端实机验收](#六客户端实机验收)的 macOS ARM64 列逐项完成。历史下载和解包不代表已启动应用。
-- [ ] **A5 · App 生命周期与覆盖升级（M4.5、M4.5d）** 按[共同通过标准](#生命周期与更新共同通过标准)核验公证 DMG 安装、更新、混装和恢复，另查 Gatekeeper、可写安装位置、LaunchAgent 交接及重开后的签名。
+- [ ] **A5 · App 生命周期与覆盖升级（M4.5、M4.5d）** 按[共同通过标准](#生命周期与更新共同通过标准)核验公证 DMG 安装、更新、混装和恢复；在 Finder 确认仅显示左侧 Rockfox Camp、右侧 Applications 和中间的右箭头。另查 Gatekeeper、可写安装位置、LaunchAgent 交接及重开后的签名。
 
 ### 暂缓的真机组合
 
