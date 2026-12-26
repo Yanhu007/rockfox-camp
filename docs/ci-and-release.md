@@ -102,7 +102,9 @@ Cargo 增量复制资源不会清除旧文件。如果开发构建报 `Unexpecte
 
 调试版和[隔离安装驱动](../test/desktop-environment.mjs)不连接正式更新源。`npm run stage:desktop` 后执行 `cargo test --locked --manifest-path apps/desktop/Cargo.toml --lib updates::`。测试从[公开签名样本](../test/fixtures/updates)核验指针、清单和四架构选择，使用临时目录演练缓存、代次冲突、提醒和重开核对，不接触签名私钥。
 
-需要校验真实文件时，把样本 `updater.json` 对应的两份 EXE 和两份 `.app.tar.gz` 放入隔离目录，仅为该测试进程设置 `CAMP_TEST_UPDATE_ASSETS` 为其绝对路径。加 `-- --nocapture` 查看四份文件的 Tauri 验签和 Mac 归档解包结果。此步骤不运行安装器，不是签名覆盖安装。混装驱动另验证设置页从手动下载、推迟提醒到确认时被暂停的流程，不能以模拟结果代替系统信任和真机更新验收。
+需要校验真实文件时，把样本 `updater.json` 对应的两份 EXE 和两份 `.app.tar.gz` 放入隔离目录，仅为该测试进程设置 `CAMP_TEST_UPDATE_ASSETS` 为其绝对路径。加 `-- --nocapture` 查看四份文件的 Tauri 验签和 Mac 归档解包结果。此步骤不运行安装器，不是签名覆盖安装。
+
+已装配桌面资源且备好 Playwright Chromium 和 WebKit 后，执行 `npm run verify:desktop -- --settings`，在原生窗口验收前用两种引擎验证内置设置页。模拟更新、启动项和服务操作；核对键盘焦点、推迟提醒、暂停、断网及安装失败后的手动恢复入口。下载完成不能自动聚焦「重启并更新」，也不能抢走用户已移到别处的焦点。混装驱动默认只需 Chromium。
 
 ### 原生窗口响应取样
 
@@ -113,6 +115,8 @@ Cargo 增量复制资源不会清除旧文件。如果开发构建报 `Unexpecte
 ### 混装与跨入口任务
 
 构建桌面候选并安装 Playwright Chromium 后执行 `npm run verify:coexistence`。开发机只在两个不同的临时目录内分别按 CLI → App 和 App → CLI 的顺序部署：CLI 从 `.tgz` 安装到独立全局前缀，App 使用未注册到系统的 Release 程序及资源。CI 的 `verify:bundle` 则实际使用 NSIS 或 DMG。两种顺序都先启动正式桌面程序检查工作台会话，再用独立的原生驱动和已安装的运行资源核对交互，不向正式程序注入测试接口。
+
+已有日常安装时，仅隔离主目录不能避免单实例转发。Windows 本地演练可在装配资源后从 `apps\desktop` 使用 `node ..\..\node_modules\@tauri-apps\cli\tauri.js build --ci --no-bundle --no-sign --config '{"identifier":"com.rockfox.camp.testlocal"}' -- --locked`，用本轮独立的测试标识替换示例值，再回到仓库根目录运行 `npm run verify:coexistence`。这只验证未注册目录，不得将测试标识用于正式封装或升级验收。演练后不带该覆盖项重新构建。
 
 应用进程的测试 PATH 不包含外部 Node 或 npm。安装包演练为 CLI、App 和 Server 注入相同的临时用户，不设置 `ROCKFOX_CAMP_HOME`，核实三个入口解析到同一默认目录。单独的开发驱动显式指定隔离状态，以 `--menu-only` 启动，验证窗口初始隐藏、打开设置和返回恢复页。设置页两个开关用替代系统接口验证，不修改测试者的真实登录项。混装演练卸载 CLI 后重开桌面应用，或卸载 App 后用已安装 CLI 查询客户端目录，分别核对本机密钥未改变。
 
@@ -156,11 +160,11 @@ npm run test:browser
 
 POSIX 权限位断言不在 Windows 上执行；Windows 的文件权限必须另行检查实际 ACL。模拟 Broker 测试通过不代表真实 Windows 登录成功。
 
-### 可选：真实 macOS ARM64 客户端制品
+### 可选：真实客户端制品
 
-经授权后在源码根目录执行 `node test/verify-client-artifacts.mjs --confirm-download`，可在末尾指定单个客户端 ID。全量约 2 GB，不在普通测试和 CI 中运行。每个制品复用正式下载、摘要、签名和安装代码，目标为独立临时目录，检查发布结果后清理。不启动桌面程序、不写入真实应用目录、不需要账户。
+经授权后在源码根目录执行 `node test/verify-client-artifacts.mjs --confirm-download`，可在末尾指定单个客户端 ID。全量下载可能超过 1 GB，不在普通测试和 CI 中运行。复用正式下载、摘要和适用的签名校验，按客户端独立清理临时目录；不启动客户端、不写入真实应用目录。
 
-本轮通过：ChatGPT 26.1215.41732、Claude 19.39161.4、VS Code 1.151.1、Antigravity App 2.42.0、`agy` 1.6.1。版本或来源变化后重新验收；安装成功不证明原生调用、组织授权或其他平台通过。
+Windows x64 / ARM64 只验证桌面安装器，不执行它；手动渠道明确列为未验证。macOS ARM64 的应用包在临时目录解包、验签和复检。两端均将 Codex CLI 和 `agy` 放入各自的临时用户目录，再用各自的正式查找逻辑核对文件。制品证据与[六客户端实机验收](product-checklist.md#六客户端实机验收)分开记录，不能推断真实启动或原生调用。
 
 ## 制作与检查候选包
 

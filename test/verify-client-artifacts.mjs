@@ -3,26 +3,41 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm, stat } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { CLIENT_REGISTRY } from '../clientRegistry.mjs';
-import { installClient, resolveClientRelease } from '../clientInstaller.mjs';
+import { CLIENT_REGISTRY, findAgy, findCodexCli } from '../clientRegistry.mjs';
+import { installClient, resolveClientRelease, withVerifiedWindowsInstaller } from '../clientInstaller.mjs';
 
-assert.equal(process.platform, 'darwin');
-assert.equal(process.arch, 'arm64');
+const windows = process.platform === 'win32';
+assert(windows ? ['x64', 'arm64'].includes(process.arch) : process.platform === 'darwin' && process.arch === 'arm64');
 assert.equal(process.argv[2], '--confirm-download');
+const cli = { 'codex-cli': findCodexCli, 'antigravity-cli': findAgy };
 const entries = CLIENT_REGISTRY.filter(entry => !process.argv[3] || entry.id === process.argv[3]);
 assert(entries.length);
 for (const entry of entries) {
   const home = await mkdtemp(join(tmpdir(), 'rockfox-accept-'));
   try {
     const plan = await resolveClientRelease(entry);
-    await installClient({
+    const options = {
       entry, plan, home, env: {}, signal: AbortSignal.timeout(600000),
       phase: async phase => console.log(entry.id, plan.version, phase),
-    }, home);
-    const installed = await stat(entry.app ? join(home, basename(entry.app)) : join(home, '.local/bin/agy'));
-    assert(entry.app ? installed.isDirectory() : installed.isFile());
-    console.log(entry.id, 'verified');
+    };
+    const find = cli[entry.id];
+    if (windows && !find) {
+      // Desktop installers can change the current user's profile even with a temporary destination.
+      await withVerifiedWindowsInstaller(options, async path => assert((await stat(path)).isFile()));
+      console.log(entry.id, 'installer verified without execution');
+      continue;
+    }
+    await installClient(options, home);
+    const path = find ? await find(home, options.env) : join(home, basename(entry.app));
+    assert(path);
+    const installed = await stat(path);
+    assert(find ? installed.isFile() : installed.isDirectory());
+    console.log(entry.id, 'verified in an isolated directory');
   } catch (error) {
+    if (error.code === 'CLIENT_MANUAL_INSTALL_REQUIRED' && !process.argv[3]) {
+      console.log(entry.id, 'manual channel, not verified');
+      continue;
+    }
     console.error(entry.id, error.code || error.message);
     process.exitCode = 1;
   } finally {

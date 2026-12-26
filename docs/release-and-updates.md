@@ -224,7 +224,7 @@ apps/camp/production/
 1. **GitHub。** [发布作业](../scripts/production/github.mjs)核对标签、批次和全部附件：四个已签名安装器、`SHA256SUMS`、`release.json`、`dependencies.json`、`provenance.jsonl`。草稿齐套后自动公开为不可变正式版，确认是 Latest 且非预发布。草稿仅用于交接，不要求人手工点发布。
 2. **CDN。** 重新检查标签、提交、批次、不可变 Latest 和八个附件的名称、大小及摘要。[R2 作业](../scripts/production/cdn.mjs)上传四个安装器、两个 macOS 更新归档、四份更新签名和两份清单，逐件从对外 HTTPS 地址下载并复算摘要。全部一致才[条件写入](https://developers.cloudflare.com/r2/api/s3/conditional-operations/)已签名的 `latest.json`，首次要求不存在，后续匹配旧 ETag；回读成功才算完成。
 3. **中断续跑。** 保留原运行和标签。未授权或已超时的批次不能重复使用原验证码。在原 Actions 运行中仅重试失败作业，每次签名尝试重新建立授权项；不重跑已成功的签名作业。若部分上传或结果不明，先[核对草稿](ci-and-release.md#渠道中断后的离线核对)，不盲目覆盖。冻结的 `production` 制品保留 30 天。已存在的版本文件必须逐字节相同；原件丢失或摘要冲突时停止，用新版本修复。
-4. **撤回推荐。** 先以更高 `generation` 暂停自动更新并回读，再把 GitHub 推荐版恢复到上一已验版本，给问题版本加说明。若没有可回退版本，保持暂停并公告。保留原标签和资产；已安装设备不自动降级，修复走更高版本。不改变 CLI 的 npm 分发状态。
+4. **撤回推荐。** 先以更高 `generation` 暂停自动更新并回读，再把 GitHub 推荐版恢复到上一已验版本，给问题版本加说明。若没有可回退版本，保持暂停并公告。保留原标签和资产；已安装设备不自动降级，修复走更高版本。不改变 CLI 的 npm 分发状态。普通 CDN 作业发现已签名的暂停指针时，在写入任何版本文件、切换指针或清理历史前停止。重试原作业不能解除暂停；恢复推荐须另行授权，进度见[实施 Checklist](product-checklist.md#待办总表)。
 
 ## 用户如何更新
 

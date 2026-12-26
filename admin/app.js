@@ -2122,7 +2122,9 @@ function openClientDetails(client) {
       : client.catalogSync === 'managed' ? '由网关自动同步' : null],
     ['检测提示', issue && errorMessage({ code: issue })],
     ['上次启动失败', member?.launchError && errorMessage({ code: member.launchError })],
-    ['Copilot 扩展', installation?.extensionDetected == null ? null : installation.extensionDetected ? '已发现' : '未在默认目录发现'],
+    ['Copilot 扩展', client.id === 'vscode' && installation?.status === 'installed'
+      && (installation.extensionDetected == null ? '无法确认，请在 VS Code 中检查扩展'
+        : installation.extensionDetected ? '已发现，请在 VS Code 中确认是否启用' : '未在当前版本或默认扩展目录发现')],
     ['调用验证', member?.lastCall ? `${outcomeLabel(member.lastCall.outcome)} · ${formatTime(member.lastCall.timestamp, true)}`
       : '近 24 小时暂无可归属的调用记录'],
     ['调用归属', client.attributed === false ? '未识别专用密钥，重新配置后生效' : client.id === 'vscode'

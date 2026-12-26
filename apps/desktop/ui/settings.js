@@ -203,6 +203,7 @@ function showUpdate(view) {
 async function updateApp(action = 'status') {
   const read = action === 'status';
   if (!read && sending) return;
+  const origin = !read && element('appUpdates').contains(document.activeElement) ? document.activeElement.id : null;
   if (!read) {
     sending = true;
     lockUpdates();
@@ -227,6 +228,7 @@ async function updateApp(action = 'status') {
   } finally {
     if (!read) sending = false;
     lockUpdates();
+    if (origin) restoreFocus(element(origin).hidden ? 'checkApp' : origin);
     clearTimeout(updateTimer);
     if (!document.hidden && updateView?.phase !== 'disabled') {
       updateTimer = setTimeout(() => updateApp(), sending || working() ? 500 : 15000);

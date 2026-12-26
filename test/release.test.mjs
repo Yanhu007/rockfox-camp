@@ -2,7 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { dirname, join } from 'node:path';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -11,7 +12,9 @@ import { copyWindowsDependencies } from '../packages/bootstrap/dependencies.mjs'
 import { describePayload, verifyPayload } from '../packages/bootstrap/payload.mjs';
 import { cargoComponents, npmComponents } from '../scripts/inventory.mjs';
 import { reconcileRelease } from '../scripts/reconcile-release.mjs';
-import { appManifest } from '../scripts/production/package.mjs';
+import { publishCDN, r2, verifyDownload } from '../scripts/production/cdn.mjs';
+import { latestKey, versionKey } from '../scripts/production/identity.mjs';
+import { appManifest, describe, releaseFiles } from '../scripts/production/package.mjs';
 import { prepareBundle, signingRequest } from '../scripts/production/windows.mjs';
 import { artifactName, assembleRelease, extractCliArchive, recordApp, recordArtifact, releaseManifest } from '../scripts/release.mjs';
 
@@ -113,6 +116,51 @@ async function checkWindowsModules(root, runtime, target, record) {
   await rm(extra);
 }
 
+async function checkCdnResume(root, dir, app) {
+  const files = [];
+  for (const file of releaseFiles(version).cdnFiles) {
+    const name = basename(file);
+    const installer = app.artifacts.some(item => item.name === name);
+    const path = join(installer ? dir : root, name);
+    if (!installer) await writeFile(path, name === 'release.json' ? JSON.stringify(app) : `fixture ${name}`);
+    files.push({ path, ...await describe(path) });
+  }
+  const path = join(root, 'latest.json');
+  await writeFile(path, 'fixture pointer');
+  const next = { path, version, generation: 1, ...await describe(path) };
+  const objects = new Map();
+  const store = r2({ endpoint: 'https://example.invalid', env: {} }, (_, args) => {
+    const key = args[args.indexOf('--key') + 1];
+    if (args[1] === 'get-object') {
+      const output = args.at(-1);
+      assert.equal(basename(output), 'object');
+      writeFileSync(output, objects.get(key), { flag: 'wx' });
+    } else {
+      assert.equal(args[1], 'put-object');
+      assert.equal(args[args.indexOf('--if-none-match') + 1], '*');
+      if (objects.has(key)) throw Object.assign(new Error('exists'), { stderr: '(PreconditionFailed)' });
+      objects.set(key, readFileSync(args[args.indexOf('--body') + 1]));
+    }
+    return JSON.stringify({ ETag: '"fixture"' });
+  });
+  const verify = (url, file) => verifyDownload(url, file, async () => new Response(objects.get(new URL(url).pathname.slice(1))));
+  const batch = { store, files, next, previous: null, verify };
+  await assert.rejects(publishCDN({ ...batch, verify: (url, file) => file === files[2]
+    ? verifyDownload(url, file, async () => new Response(null, { status: 503 })) : verify(url, file) }), /HTTP 503/);
+  assert.equal(objects.size, 3);
+  assert(!objects.has(latestKey));
+  const key = versionKey(version, files[0].name);
+  const original = objects.get(key);
+  objects.set(key, Buffer.from('unrelated'));
+  await assert.rejects(publishCDN(batch), /Immutable R2 object conflict/);
+  assert.equal(objects.get(key).toString(), 'unrelated');
+  objects.set(key, original);
+  await publishCDN(batch);
+  assert.equal(objects.get(key), original);
+  assert.equal(objects.size, 13);
+  assert.equal([...objects.keys()].at(-1), latestKey);
+}
+
 test('five records bind the actual files, shared payload, native architectures and one revision', async t => {
   const root = await mkdtemp(join(tmpdir(), 'camp-manifest-'));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -164,7 +212,7 @@ test('five records bind the actual files, shared payload, native architectures a
   const release = await releaseManifest(dir, tag, revision);
   assert.deepEqual(release.artifacts.map(a => a.name), records.map(a => a.name));
   assert.equal(release.payloadSha256, camp.payloadSha256);
-  await t.test('the App manifest and recovery snapshot bind four installers without claiming an npm release', async () => {
+  await t.test('the App manifest and recovery snapshot bind four installers without claiming an npm release', async t => {
     const app = appManifest(release);
     assert.equal(app.payloadArchiveSha256, records[0].sha256);
     assert.deepEqual(app.artifacts.map(a => a.name), records.slice(1).map(a => a.name));
@@ -174,6 +222,10 @@ test('five records bind the actual files, shared payload, native architectures a
     const snapshot = { format: 2, channel: 'app', tag, revision, github };
     const check = changes => reconcileRelease(dir, tag, revision, { ...snapshot, github: { ...github, ...changes } });
     assert.deepEqual(await check({}), { tag, revision, github: 'published', missing: [], status: 'app-published' });
+    await t.test('an interrupted CDN promotion resumes from the same immutable GitHub release', async () => {
+      await checkCdnResume(root, dir, app);
+      assert.equal((await check({})).status, 'app-published');
+    });
     for (const change of [{ draft: true }, { prerelease: true }, { immutable: false }]) {
       assert.equal((await check(change)).status, 'hold');
     }

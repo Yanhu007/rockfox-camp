@@ -327,7 +327,8 @@ async function verifyWindowsInstaller(file, publisher) {
   }
 }
 
-async function installWindowsDesktop({ entry, plan: expectedPlan, signal, phase, progress }) {
+export async function withVerifiedWindowsInstaller({ entry, plan: expectedPlan, signal, phase, progress }, useInstaller) {
+  if (process.platform !== 'win32') throw new ProxyError('CLIENT_RELEASE_INVALID', 409);
   const release = windowsDesktopReleases[entry.id]?.[process.arch];
   if (!release) throw new ProxyError('CLIENT_RELEASE_INVALID', 409);
   const plan = resolveClientRelease(entry, 'win32', process.arch);
@@ -345,8 +346,7 @@ async function installWindowsDesktop({ entry, plan: expectedPlan, signal, phase,
     if (hash.digest('hex') !== plan.sha256) throw new ProxyError('CLIENT_CHECKSUM_FAILED', 502);
     await verifyWindowsInstaller(installer, release.publisher);
     signal.throwIfAborted();
-    await phase('installing');
-    await execute(installer, release.args, { signal, timeout: 300000, windowsHide: true });
+    await useInstaller(installer, release.args);
   } finally {
     await rm(stage, { recursive: true, force: true });
   }
@@ -447,7 +447,10 @@ export async function installClient(options, applicationDir = '/Applications') {
     return installCodexCli(options);
   }
   if (process.platform === 'win32' && windowsDesktopReleases[entry.id]?.[process.arch]) {
-    return installWindowsDesktop(options);
+    return withVerifiedWindowsInstaller(options, async (installer, args) => {
+      await phase('installing');
+      await execute(installer, args, { signal, timeout: 300000, windowsHide: true });
+    });
   }
   if (process.platform !== 'darwin' || process.arch !== 'arm64' || entry.installer !== 'mac-app') {
     throw new ProxyError('CLIENT_RELEASE_INVALID', 409);

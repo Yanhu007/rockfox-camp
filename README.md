@@ -248,13 +248,19 @@ Removing a row does not uninstall the application or change its permissions.
 
 On Apple Silicon Macs, supported desktop installers use pinned vendor packages
 and check SHA-256, publisher, bundle ID, version and Gatekeeper before moving
-the app into `/Applications`. The `agy` installer checks the official SHA-512
-and Google signature. Neither overwrites an existing installation. VS Code
-still requires native Copilot and Secret Storage setup; select **完成并检测**
-to verify its configuration. Linux x64 can install `agy` when the official
-manifest matches the pinned SHA-512 and the archive contains the expected ELF
-binary. Windows and Linux desktop apps use official installation guides.
+the app into `/Applications`. Windows x64 and ARM64 check the pinned SHA-256
+and Authenticode publisher for VS Code and Antigravity App. The desktop versions
+of Codex and Claude use official installation guides on Windows. On both
+platforms, Codex CLI uses a pinned SHA-256 and `agy` checks the official SHA-512
+and Google signature. Linux x64 can install `agy` when the official manifest
+matches the pinned SHA-512 and the archive contains the expected ELF binary.
 See the [platform matrix](docs/client-hub.md#当前交付范围) for launch limits.
+
+Camp checks both the active VS Code bundle and the default user extension
+directory for Copilot. Confirm it is enabled in VS Code, create the **Rockfox
+Camp** Custom Endpoint group and enter the key in VS Code's password field.
+Select **一键写入模型并接入** in Camp to back up and update the group without
+replacing its Secret Storage reference or other groups.
 
 **更多 → 查看详情** shows current model compatibility, pending restarts and
 attributable inference over the last 24 hours of available logs. The gateway
@@ -352,10 +358,9 @@ classification and audit behavior applies. The console previews Codex and
 Claude changes before confirmation and leaves restart unchecked by default.
 CLI configuration commands still attempt restart. Backup restore checks both
 file versions and restores managed Codex selections or Claude's active profile,
-not unrelated settings. Do not share previews. VS Code remains a manual native
-configuration flow because its credential belongs in the application's Secret
-Storage; the console does not write plaintext keys or fabricate secret
-references. The console can launch Broker login on supported hosts. A change
+not unrelated settings. Do not share previews. VS Code manages its credential
+in native Secret Storage; the console does not write plaintext keys or fabricate
+secret references. The console can launch Broker login on supported hosts. A change
 to service login startup from the console requires a separate native confirmation.
 
 Overview metrics deliberately separate client inference from Admin model and
@@ -706,9 +711,10 @@ node cli.mjs antigravity --client cli --provider github-personal --account ACCOU
 
 Replace `ACCOUNT` and `GEMINI_ID` with the login and the original model ID.
 Pass `agy` arguments after `--`. The launcher needs OpenSSL and either a
-recognized Antigravity App (2.15.0+) or `agy` (1.2.15+,
-macOS arm64 or Linux x64) on PATH or in `~/.local/bin`. Google sign-in and
-gateway mode are mutually exclusive. Fully quit the App before manual launch.
+recognized Antigravity App (2.15.0+) or `agy` (1.2.15+, Windows x64/ARM64,
+macOS ARM64 or Linux x64) on PATH or in the platform's installation directory.
+Google sign-in and gateway mode are mutually exclusive. Fully quit the App
+before manual launch.
 Do not override managed settings. Rockfox does not sign you out. CLI quick
 launch requires a graphical session, Terminal on macOS or `x-terminal-emulator`
 on Linux, and an `agy` version supporting `--no-server`.

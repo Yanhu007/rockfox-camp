@@ -6,8 +6,8 @@ import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createClientManager } from '../clientManager.mjs';
-import { installAgy, resolveAgyRelease } from '../clientInstaller.mjs';
-import { CLIENT_REGISTRY } from '../clientRegistry.mjs';
+import { installAgy, resolveAgyRelease, resolveClientRelease, withVerifiedWindowsInstaller } from '../clientInstaller.mjs';
+import { CLIENT_REGISTRY, detectCopilotExtension } from '../clientRegistry.mjs';
 import { checkGatewaySettings } from '../antigravity.mjs';
 import { desktopCandidates } from '../desktopPlatform.mjs';
 import { vscodeModelsPath } from '../clients.mjs';
@@ -47,6 +47,55 @@ test('platform catalog respects managed settings, XDG and platform installation 
   const value = await readFile(join(base.directory, 'vscode.key'), 'utf8');
   assert.equal(value, clientKey('local', 'vscode'));
   assert.notEqual(value, clientKey('local', 'codex'));
+});
+
+test('Copilot detection checks the active editor bundle as well as user extensions', async t => {
+  const options = await fixture(t);
+  const { home } = options;
+  const manifest = JSON.stringify({ publisher: 'GitHub', name: 'copilot-chat' });
+  async function bundle(resources) {
+    const folder = join(resources, 'app', 'extensions', 'copilot');
+    await mkdir(folder, { recursive: true });
+    await writeFile(join(folder, 'package.json'), manifest);
+  }
+  const mac = join(home, 'Visual Studio Code.app');
+  await bundle(join(mac, 'Contents', 'Resources'));
+  assert.equal(await detectCopilotExtension(mac, options), true);
+
+  const windows = { home, platform: 'win32' };
+  const exe = join(home, 'Code.exe');
+  await bundle(join(home, 'resources'));
+  assert.equal(await detectCopilotExtension(exe, windows), true);
+  await mkdir(join(home, 'bin'));
+  await writeFile(join(home, 'bin', 'code.cmd'), '"%~dp0..\\Code.exe" "%~dp0..\\123456abcd\\resources\\app\\out\\cli.js" %*\r\n');
+  await bundle(join(home, '0123456789', 'resources'));
+  assert.equal(await detectCopilotExtension(exe, windows), false, 'ignore previous builds');
+  const resources = join(home, '123456abcd', 'resources');
+  await bundle(resources);
+  assert.equal(await detectCopilotExtension(exe, windows), true);
+  const file = join(resources, 'app', 'extensions', 'copilot', 'package.json');
+  await writeFile(file, JSON.stringify({ publisher: 'other', name: 'copilot-chat' }));
+  assert.equal(await detectCopilotExtension(exe, windows), false);
+  await writeFile(file, '{');
+  assert.equal(await detectCopilotExtension(exe, windows), null);
+  await mkdir(join(home, '.vscode', 'extensions', 'github.copilot-chat-0.79.0'), { recursive: true });
+  assert.equal(await detectCopilotExtension(exe, windows), true);
+});
+
+test('Windows installer verification never hands off a changed plan or unverified bytes', {
+  skip: process.platform !== 'win32',
+}, async t => {
+  const entry = CLIENT_REGISTRY.find(item => item.id === 'vscode');
+  const plan = resolveClientRelease(entry);
+  const phases = [];
+  const download = t.mock.method(globalThis, 'fetch', async () => new Response('incomplete installer'));
+  const verify = plan => withVerifiedWindowsInstaller({
+    entry, plan, phase: async name => phases.push(name), signal: AbortSignal.timeout(5000),
+  }, () => assert.fail('unexpected installer handoff'));
+  await assert.rejects(verify({ ...plan, revision: 'expired' }), { code: 'CLIENT_RELEASE_CHANGED' });
+  assert.equal(download.mock.callCount(), 0);
+  await assert.rejects(verify(plan), { code: 'CLIENT_CHECKSUM_FAILED' });
+  assert.deepEqual(phases, ['downloading', 'verifying']);
 });
 
 test('Linux CLI releases require both the official Linux URL and the pinned archive digest', async () => {

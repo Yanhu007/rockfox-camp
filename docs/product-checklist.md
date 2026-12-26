@@ -2,7 +2,67 @@
 
 依据：[产品方案](product-plan.md) · [工程手册](engineering-handbook.md) · [客户端接入](client-hub.md) · [现有 CI 与发布规范](ci-and-release.md)
 
-一行一个可独立验收的交付项。勾选表示该行的实现与所列证据均已具备；不代表整个里程碑或其他平台已通过。用行首编号查找对应提交，例如 `git log --oneline --grep=M1.1`。同一提交更新实现、测试和本表，按项合入 `main`。没有真实授权、设备、证书或发布权限的检查保持未勾选，模拟验证不替代实机。
+**本文件是唯一待办清单。** 新任务登记在下方对应平台或共用区，完成时在同一提交补充证据，按项合入 `main`。方案与手册只描述要求和操作。M0–M4 保留历史证据，勾选只代表所列范围。用编号查找对应提交，例如 `git log --oneline --grep=M1.1`。
+
+**先共用，再适配。** Windows 和 macOS 共用业务逻辑、交互、错误语义、验收用例和通过标准。只有已核实的系统接口差异进入适配层。证据按系统、架构、版本和环境分别登记；模拟、托管机、真机三者不能相互替代。
+
+## 待办总表
+
+优先 **Windows x64**，其次 **macOS ARM64**。`待验` 表示要在对应设备执行；`待条件` 须先满足列出的前提；`Hold` 表示暂不执行，不代表不支持。暂停真机验收不改变四目标构建、签名及发布矩阵。本清单不授权发版、修改个人配置或访问真实推理服务。
+
+### Windows x64 · 本机
+
+- [x] **W1 · 正式安装身份** 2026-12-25，Windows x64（系统构建 26300），已安装 [v0.1.3](https://github.com/Yanhu007/rockfox-camp/releases/tag/v0.1.3) `7973081`。安装器、主程序、卸载器均通过 Authenticode、预期证书和时间戳检查。实际载荷 72 个文件、内置 Node v24.24.0 和 4 个原生库与签名来源清单一致；未重装用户应用。
+- [x] **W2 · 服务升级与恢复** 两次正式构建的内部 CLI 归档已核对来源及载荷摘要。在独立前缀和临时状态目录运行[单包和双包演练](../test/verify-cli-package.mjs)，`5ca10cf`（0.1.2）→ `7973081`（0.1.3），验证失败恢复、正常升级、显式回退、卸载保留数据。不是 App 覆盖升级。
+- [x] **W3.1 · 窗口与跨入口任务** 2026-12-25，用 `v0.1.3` 的已安装 CLI 和正式 App 运行资源副本，分别由 CLI、App 侧代码提供 Server。[独立 WebView2 驱动](../test/verify-desktop.mjs)核对 125% 缩放、还原、重连、同一任务进度、一次模拟启动和退出后继续查询。CLI 先行时各取 20 个热态样本：菜单到可交互 P95 **68.3 ms**、窗口还原 P95 **190.1 ms**，均在建议值内。使用测试壳，不是重新安装 NSIS。
+- [ ] **W3 · 桌面交互（M3.4）** 待人工：系统输入法选词与取消、托盘键盘操作、跨屏缩放与贴靠、读屏朗读、通知实际展示与返回。设置页和工作台的自动化证据见 M3.4a–g。
+- [x] **W4.1 · 目录与只读检测** 2026-12-25，正式探测器列出六项，检出五项，Claude Desktop 未检出。探测后临时个人列表仍为空，`client-hub.json` 的实际 DACL 仅授权当前用户与 SYSTEM。逐个来源和版本见下表。
+- [x] **W4.2 · 官方制品** 2026-12-26，Windows x64 [隔离核验](../test/verify-client-artifacts.mjs)：Codex CLI `0.179.0` 的 SHA-256 与固定值及 GitHub 发行资产一致；`agy 1.6.4` 通过官方 SHA-512、Google 签名和临时目录复检。VS Code `1.151.1`、Antigravity App `2.42.0` 的安装器均通过固定 SHA-256 与发布者验签。另核对 Claude Desktop `20.3155.1` 引导程序，`Anthropic, PBC` 签名及时间戳有效。未执行安装器或下载的 CLI，未改动 W4.1 的本机安装。
+- [ ] **W4 · 原生客户端** 按[六客户端实机验收](#六客户端实机验收)的 Windows x64 列在获准的独立测试账户中验证接入、交互就绪及失败恢复。单独记录需本人操作的登录、密钥和原生调用。
+- [x] **W5.1 · 本地隔离混装** Windows x64 使用独立应用标识、未签名的 Release 模式候选和同一份 CLI 归档。[双顺序演练](../test/verify-desktop-package.mjs)分别验证 CLI 先装和 App 先部署，工作台可用、跟踪同一任务、移除一方后另一方仍可用、原网关身份不变。未注册系统安装项，不是 NSIS 或正式 App 覆盖升级。
+- [ ] **W5 · App 生命周期与覆盖升级（M4.5、M4.5d）** 待条件：一次性 Windows x64 环境及高于 `v0.1.3` 的正式签名包。按[共同通过标准](#生命周期与更新共同通过标准)验证 NSIS、覆盖升级、重开、回退和卸载；不替换本机日常应用。
+- [ ] **M4.4c.9 · 全新 Windows 恢复** 待条件：干净的 Windows x64 主机或一次性系统环境。当前未找到 Windows Sandbox、`wsb` 或 `Get-VM` 入口。按[恢复入口](release-and-updates.md#新电脑恢复发布环境)在无旧机文件和登录缓存的环境恢复发版工具，核实不重建密钥、不触发发布。已有开发机的模拟安装不作通过依据。
+
+### macOS ARM64 · 待上机
+
+- [ ] **M0.5 · 基线** 验证 WKWebView、系统浏览器授权回调、独立 Node、菜单栏、签名依赖及 M365 平台提示；复核选型与工作量。
+- [ ] **N4-macOS** 在 Mac 上实测用户 plist 的权限和 `plutil` 回读、LaunchAgent 登录加载、系统确认弹窗和 Finder、CLI 与桌面应用混装及回退。跨平台路径、登记识别和 WebKit 用例不替代原生验收。
+- [ ] **A3 · 桌面交互（M3.4）** 在 Apple Silicon 真机覆盖与 W3 相同的输入、窗口、辅助功能、通知和恢复场景；记录菜单到可交互、隐藏窗口还原 P95，分别对照 100 ms、500 ms。
+- [ ] **A4 · 客户端** 用与 W4.2 相同的[制品驱动](../test/verify-client-artifacts.mjs)补验 Codex CLI 并复核当前版本，按[六客户端实机验收](#六客户端实机验收)的 macOS ARM64 列逐项完成。历史下载和解包不代表已启动应用。
+- [ ] **A5 · App 生命周期与覆盖升级（M4.5、M4.5d）** 以已公证的 `v0.1.3` 为基线，按[共同通过标准](#生命周期与更新共同通过标准)核验 DMG 安装、更新、混装和恢复，另查 Gatekeeper、可写安装位置及重开后的签名。
+
+### 暂缓的真机组合
+
+| 系统与架构 | 状态 | 恢复条件与范围 |
+|---|---|---|
+| Windows ARM64 | Hold · 无对应设备 | 有真机后复用 Windows 的安装、桌面、六客户端、升级与恢复场景，单独核对 ARM64 依赖。 |
+| macOS x64（Intel） | Hold · 无对应设备 | 有真机后复用 macOS 的基线、桌面、六客户端与升级场景，复测历史菜单时延。 |
+
+### 六客户端实机验收
+
+每格分别记录发现、探测、接入、运行和失败恢复。安装身份、受管配置、进程或会话就绪、可归属的原生推理终态分开判定。只读核查不改配置、不重启；真实登录、替换已有配置、重启及推理需另外授权。共用隔离场景见 M3.5a，不在此表标记为实机通过。
+
+| 客户端 | Windows x64 · 本机 | macOS ARM64 | Windows ARM64 | macOS x64 |
+|---|---|---|---|---|
+| ChatGPT / Codex | Store `26.1218.6710.0`，签名、注册和运行中状态已确认；本版接入、聚焦、正常重启与恢复待验 | 待验 | Hold | Hold |
+| Codex CLI | 已验签的 `0.131.0` 副本通过版本探测；独立新会话与恢复待验 | 待验 | Hold | Hold |
+| Claude Desktop | 标准安装位置和 Appx 未检出；[官网](https://claude.com/download)提供安装器和 Store，[MSIX](https://support.claude.com/en/articles/12622703-deploy-claude-desktop-for-windows) 也是官方渠道。x64 EXE 和 MSIX 均重定向至 `downloads.claude.ai` 的 `20.3155.1`，响应 200。安装、接入和恢复待验 | 待验 | Hold | Hold |
+| VS Code Copilot | 微软签名用户版 `1.151.0`、系统版 `1.143.1` 分别检出内置 `GitHub.copilot-chat` `0.79.0`、`0.71.0`，未将共存的 `1.151.1` 目录当作活动版本。扩展启用、原生建组、密钥、接入与恢复待验 | 待验 | Hold | Hold |
+| Google Antigravity App | Google 签名 `2.43.1`，检测时未运行；接入、启动与恢复待验 | 待验 | Hold | Hold |
+| Google Antigravity CLI | Google 签名的 `agy 1.6.1` 副本通过探测，`--version` 和 `--help` 核实版本与 `--no-server`；新会话与恢复待验 | 待验 | Hold | Hold |
+
+历史制品证据：macOS ARM64 曾在临时目录核对 ChatGPT `26.1215.41732`、Claude `19.39161.4`、VS Code `1.151.1`、Antigravity App `2.42.0`、`agy 1.6.1`。不含 Codex CLI，不代替 A4。
+
+### 生命周期与更新共同通过标准
+
+**M4.5**：在各自的测试环境完成全新安装、CLI 与 App 两种安装顺序、共享实例、显式切换与兼容回退、依次卸载和数据保留。**M4.5d**：从首个含更新器的签名 App `v0.1.3` 升到后续正式版，验证自动发现、手动检查、通知、推迟、下载、确认安装和重开核对。覆盖非正式版、错误签名、断网、损坏缓存、暂停或撤回、安装失败。桌面更新本身不中断共享服务；切换服务另行确认。结果只记在 W5、A5 和对应的 Hold 项，不能用 CLI 归档升级代替。
+
+### 共用工程与发布
+
+- [ ] **M4.3 · 再分发审查** 核实 Node 和厂商原生库的分发条款及随附声明，特别是 `@azure/msal-node-runtime`。复核 M4.3b 的 5 个 MPL-2.0 组件的源码提供方式和 3 个组合许可，补齐所需声明并留存批准证据。清单对账不等于放行。
+- [ ] **M4.4c.14 · 云签名恢复** 单次授权、超时续跑、签后实装见 M4.4c.14a–e。待获准的签名批次中验证发起机关机后换机授权和持证人真实拒绝；不在日常回归中发起授权。
+- [ ] **M4.4 · 发布放行与撤回推荐** 中断续跑及暂停保护见 M4.4e。还须完成 M4.3，验收更高代次的签名暂停指针、回读、撤回 GitHub Latest 推荐与授权恢复。保留原件；不得用生产撤回来测试。
+- [ ] **M4.4d · CLI 独立发行与更新** 按决定暂缓。恢复后核实 npm 所有权、首发授权、OIDC、`latest` 和 CLI 独立更新；不阻塞 App，不因本清单自动发版。
 
 ## 品牌命名切换
 
@@ -11,7 +71,6 @@
 - [x] **N3** [后台服务面板](../admin/app.js)区分当前运行和登录启动，固定目录操作与技术详情分开。[管理契约](../test/admin.test.mjs)验证网页不能声明本机确认、传入路径或重复提交；[双引擎](../test/browser.mjs)在 Windows x64 的 Chromium 和 WebKit 验证 1280 / 390 宽度、开关确认与取消、重新检测、展开和键盘焦点。浏览器用系统替身，不写正式登录项。
 - [x] **N4-Windows** [默认目录与旧数据隔离](../test/camp-cli.test.mjs)、[独立服务版本切换、回退和修复](../test/verify-cli-package.mjs)、[CLI 与解包 Release 应用双顺序混装](../test/verify-desktop-package.mjs)在 Windows x64 验证。原生 WebView2 验证恢复、系统菜单、同一实例和跨入口任务。使用临时用户、模拟供应商；不代表签名安装、真实重新登录或上游验收。
 - [x] **N4-升级** Windows x64 用 `7dc41f1` 和 `fffaa2b` 两个独立构建的 CLI 归档完成升级、故障回滚和修复。`verify:coexistence -- --upgrade-from` 验证 App 切换服务、CLI 回退和卸载两个来源后保留独立服务。候选 CLI 安装目录通过 Chromium / WebKit；生成了未签名 NSIS 测试包，未覆盖本机安装。
-- [ ] **N4-macOS** 在 Mac 上实测用户 plist 的权限和 `plutil` 回读、LaunchAgent 登录加载、系统确认弹窗和 Finder、CLI 与桌面应用混装及回退。跨平台路径、登记识别和 WebKit 用例不替代原生验收。
 
 ## M0 · 明确边界和基线
 
@@ -22,7 +81,6 @@
 - [x] **M0.4b** Windows x64 [候选 `0e574c5`](https://github.com/Yanhu007/rockfox-camp/commit/0e574c5f58cc1563751373eae995e31a18ce39aa) 真实账户验收。通过 App 内置 Node 和 CLI 发起 [MSAL Broker 登录](../auth.mjs)，新绑定与原账户一致；重建 Server 实例后静默授权成功，在关闭目录缓存的情况下读到完整的 M365 目录。Release App 的 WebView2 成功加载工作台；解包 CLI 和 Edge 工作台分别复用 `gh` 当前个人账户，实时目录的模型 ID 与协议逐项一致，页面显示「已连接」「推理未验证」。使用临时主目录、状态目录和独立端口，未发起推理。
 - [x] **M0.4c** Windows 后台认证不弹出终端。[账户管理](../test/providerAccounts.test.mjs)和[认证回归](../test/auth-state-clients.test.mjs)覆盖 `gh` 状态检查、凭据读取、登录、退出及 Broker Worker。Windows x64 实机从脱离终端的父进程启动模拟认证命令，观测到 8 个认证子进程，未出现可见终端窗口。未改变系统授权界面或用户主动新建的 CLI 会话。
 - [x] **M0.4** Windows x64 实机验证 WebView2、独立 Node、MSAL Broker 打包与登录（M0.4a/b）及[系统浏览器设备授权](../githubAccounts.mjs)。在同一候选的 Edge 工作台点击 GitHub 个人账户「更新认证」，系统浏览器只启动一次授权流程。CLI 跟踪同一流程至 `complete`，`updatedAccount` 和 `gh` 活动身份均与目标一致，凭据仍由系统凭据库保存。工作台自动刷新成功，CLI 独立读取的模型 ID 和协议与之逐项一致。未发起推理，不代表 Windows ARM64 或企业账户已验收。
-- [ ] **M0.5** macOS 实机验证 WKWebView、系统浏览器授权回调、独立 Node、菜单栏、签名依赖；M365 按现有平台策略提示不可用。复核工作量与正式选型。
 
 ### 七页对照基线
 
@@ -85,21 +143,9 @@
 - [x] **M3.4d** [原生窗口](../apps/desktop/src/lib.rs)已在前台时不重复显示和抢焦。Windows x64 实测隐藏、最小化、125% 缩放和恢复原页，派发与页面反馈分别计时。[较早的 macOS Intel 样本](https://github.com/Yanhu007/rockfox-camp/actions/runs/50865790688/job/156999600398)菜单 P95 为 137.8 ms，高于建议的 100 ms；[ARM64 样本](https://github.com/Yanhu007/rockfox-camp/actions/runs/50865790688/job/156999600470)为 59.8 ms。两者都不是本次优化后的结论。
 - [x] **M3.4e** [Windows 沉浸式标题栏](deployment.md#桌面设置)将品牌、页名、操作与窗控合并为 48 px 顶栏。Windows x64 [WebView2 驱动](../apps/desktop/examples/webview.rs)验证恢复页、设置、工作台、390 px 窄窗、最大化状态同步、最小化、关闭隐藏、重连与本地命令隔离。另用 Chromium 模拟桌面壳，检查七页在 312–1160 px 的 11 档宽度。未将拖动区域样式检查视为跨显示器拖动或 Windows 11 悬停贴靠验收。
 - [x] **M3.4f** 接入更新菜单后，本地 Windows x64 [原生驱动](../test/verify-desktop.mjs)完成 20 次热态取样：菜单到页面交互 P95 为 71.3 ms，窗口还原 P95 为 216.0 ms。调试驱动使用临时用户和模拟服务，不替代其他架构及真实系统通知验收。
-- [ ] **M3.4** Windows 与 macOS 分别实测窗口、输入法、键盘、缩放、无障碍、通知和恢复；记录热态菜单反馈与窗口恢复 P95。
+- [x] **M3.4g** Windows x64 的 [Chromium 与 WebKit 设置页](../test/verify-desktop.mjs)实测检查更新和下载后键盘焦点可恢复。下载按钮消失时回到「检查更新」，不会直接选中「重启并更新」；主动移走焦点则不抢回。覆盖进度、推迟、暂停、安装失败、手动恢复和断网提示，使用模拟系统接口。另在 312–1280 px 七档宽度检查更新就绪和恢复入口并存，未横向溢出，按钮最低文字对比度 11.76:1。
 - [x] **M3.5** [两种顺序与跨端演练](ci-and-release.md#混装与跨入口任务)在 Windows x64 用隔离 npm 全局安装和 Release 程序目录部署通过。CLI 发起 Codex CLI 接入，App 观察同一任务，独立浏览器确认结果，退出 App 后 CLI 仍可查询相同实例和任务。模拟客户端仅下载和新建会话各一次；系统安装包见 M4.2、M4.3。
-
-### 六客户端实机验收
-
-每格记录发现、探测、接入、运行、失败恢复及证据。配置成功、窗口出现、交互就绪和推理成功分别判定。平台不适用的操作记录依据，不把未测写成不支持。
-
-| 客户端 | Windows | macOS |
-|---|---|---|
-| ChatGPT / Codex | 待验（含 Store） | 待验 |
-| Codex CLI | 待验 | 待验 |
-| Claude Desktop | 待验 | 待验 |
-| VS Code Copilot | 待验 | 待验 |
-| Google Antigravity App | 待验 | 待验 |
-| Google Antigravity CLI | 待验 | 待验 |
+- [x] **M3.5a** [同一组控制通道用例](../test/camp-server.test.mjs)在 Windows x64 上分别注入 Windows x64、macOS ARM64 平台参数，逐一验证六项的目录、探测、安装或官方指引、统一路由、一次确认、启动失败、免重装重试和移除后禁止运行。VS Code 用合成组保留原生密钥引用；[扩展检测](../test/clientHub.test.mjs)区分用户目录、内置扩展、旧构建和损坏清单。使用真实临时文件、模拟供应商和安装启动器，未发起推理。
 
 ## M4 · 制品与发布演练
 
@@ -107,7 +153,7 @@
 - [x] **M4.2a** [原生构建链](../.github/workflows/release.yml)集中打包 CLI，四个原生目标装配同一公共归档；[安装验收](../test/verify-desktop-package.mjs)只在一次性托管运行器执行。Windows x64 与 ARM64 均已验证未签名 NSIS 安装、工作台和卸载。macOS 验收从临时目录的真实路径启动，不关闭 Tauri 的符号链接保护。
 - [x] **M4.2** [同一提交 `adc059d` 的只读 CI](https://github.com/Yanhu007/rockfox-camp/actions/runs/50835480215) 九项全部通过：CLI 共用一次构建，Windows x64/ARM64 NSIS 与 macOS x64/ARM64 DMG 均在托管机实装未签名候选。逐个目标验证了两种安装顺序、同一任务及退出后查询；模拟供应商、客户端安装与会话，无发布凭据。此记录不替代后续版本 CI、真实授权或 M4.3 签名验收。
 - [x] **M4.3a** [原生组件范围](../test/release.test.mjs)限制为目标系统和架构，拒绝缺失、额外或 PE 架构错误。Windows x64 实际 Release 运行目录的 npm 原生文件从 20 个减至 4 个（46,895,032 → 4,563,776 字节），已核对保留的许可文本、Broker 装载、双顺序混装与服务修复。未改变系统安装或宣称已获得再分发批准。
-- [ ] **M4.3** [v0.1.0](https://github.com/Yanhu007/rockfox-camp/actions/runs/51351066192) 已完成 Windows x64/ARM64 NSIS 实装、签名及时间戳，以及 macOS x64/ARM64 DMG 实装、签名、公证及装订。再分发许可审查凭据另行记录。
+- [x] **M4.3b** [v0.1.0](https://github.com/Yanhu007/rockfox-camp/actions/runs/51351066192) 已完成两个 Windows 目标的签名、时间戳及 NSIS 实装，两个 macOS 目标的签名、公证、装订及 DMG 实装。2026-12-25 在 Windows x64 复算 [v0.1.3](https://github.com/Yanhu007/rockfox-camp/releases/tag/v0.1.3) `dependencies.json` 摘要并按四个目标三元组对照[普通依赖图](../scripts/inventory.mjs)：Windows 各 266 项、macOS 各 279 项，均一致。四目标同含 `cssparser`、`cssparser-macros`、`dtoa-short`、`option-ext`、`selectors`（MPL-2.0）及 `brotli`、`dpi`、`unicode-ident`（组合许可）。本机安装的 40 个 npm 组件名称与版本全部匹配；`@azure/msal-node-runtime@0.20.7` 声明 MIT，包内未找到独立许可或通知文件。
 - [x] **M4.4a** [候选依赖清单](ci-and-release.md#候选依赖清单)绑定归档、版本、源码和平台，筛除作者、机器路径和下载地址。Windows x64 临时安装实测 CLI 解析到 40 个 npm 组件，解包 App 核对 40 个 npm 组件、229 个 Cargo 普通依赖和 4 个本机库。CI 分目标保存，不代表许可或发布审批通过。
 - [x] **M4.4b** [发布中断的只读核对](ci-and-release.md#渠道中断后的离线核对)验证五份本地制品、npm 完整性和 GitHub 标签及安装资产。[合成演练](../test/release.test.mjs)覆盖单侧缺失、部分公开、待审批、重复资产、摘要冲突和退出码，不实际发布或修改标签。
 - [x] **M4.4c.1** [Production 工作流](../.github/workflows/release.yml)与[本机签名助手](../scripts/production/local.mjs)接线。[离线测试](../test/production.test.mjs)覆盖批次错配、npm 冲突、CDN 字节校验、条件切换及旧任务拒绝。Windows 上用临时测试密钥验证四个更新目标的 Tauri 签名与 Minisign 复验，不是持证人签名或正式分发。
@@ -119,7 +165,6 @@
 - [x] **M4.4c.6** [Apple 签名和 CDN 分别使用 Infisical OIDC](release-and-updates.md#infisical-与-r2)。[离线回归](../test/production.test.mjs)覆盖独立身份、路径、按名读取、较大证书和错误格式拒绝。不代表已完成云端授权或实际公证。
 - [x] **M4.4c.7** [Rockfox 共享项目按用途隔离](release-and-updates.md#infisical-与-r2)。Camp 的 macOS 和 CDN 身份分别只读对应项目；[发布工作流](../.github/workflows/release.yml)按作业传入项目与身份 ID。[回归](../test/production.test.mjs)拒绝同一项目、同一身份或退回原通用变量。正式标签下的实际取值、签名和投递仍按 M4.4c 验收。
 - [x] **M4.4c.8** [Windows 换机入口](../scripts/production/restore-windows.ps1)和 [Camp 更新签名身份](release-and-updates.md#infisical-与-r2)。[隔离回归](../test/production.test.mjs)覆盖无工具、首次登录、重复执行、脏检出拒绝、公开信息不一致和恢复不等于发布。已核对 Windows 云端两项、Camp 三项及 GitHub 公开映射；使用一次性测试密钥、模拟 OIDC 和真实签名工具验过四个平台的更新签名及指针。
-- [ ] **M4.4c.9** [全新 Windows 实机恢复](release-and-updates.md#新电脑恢复发布环境)：不用旧机文件或离线副本，只恢复标签发布工具，独立验证手机或另一台电脑能完成授权。模拟安装器不作为实机证据。
 - [x] **M4.4c.10** [App 标签发布](../.github/workflows/release.yml)与 [CLI 手动发布](../.github/workflows/release-npm.yml)分离。[预检回归](../test/production.test.mjs)覆盖无 npm 凭据、禁用 CLI、错误事件与版本；[清单回归](../test/release.test.mjs)覆盖四安装包、草稿、缺件和摘要冲突。内部共用归档不作为对外下载项。
 - [x] **M4.4c.11** [网关验证](../.github/workflows/ci.yml)移除 macOS ARM64 的 Node 22.12.0 单独作业，保留三个系统的 Node 24 验证；最低运行版本不变。
 - [x] **M4.4c.12** 仅 [App 正式标签](../.github/workflows/release.yml)自动触发，Gateway 和 npm 各自手动触发，普通推送和 PR 不启动工作流。[发布回归](../test/production.test.mjs)拒绝旧提交、其他分支或未保护的 `main`。四个原生目标的检查并入标签工作流，真实签名交付另验。
@@ -129,10 +174,8 @@
 - [x] **M4.4c.14c** 2026-12-24 [v0.1.2](https://github.com/Yanhu007/rockfox-camp/releases/tag/v0.1.2)（`5ca10cf`）首次完成[全云端签名发布](https://github.com/Yanhu007/rockfox-camp/actions/runs/51558346419)。[Windows 批签](https://github.com/Yanhu007/rockfox-camp/actions/runs/51558346419/job/159376048841)核实两份来源证明，一次授权签署并验签六个文件及时间戳，无本机签名步骤。[x64](https://github.com/Yanhu007/rockfox-camp/actions/runs/51558346419/job/159396754627) 和 [ARM64](https://github.com/Yanhu007/rockfox-camp/actions/runs/51558346419/job/159396754443) 签后实装、两种混装顺序及服务升级回退均通过；[macOS Intel](https://github.com/Yanhu007/rockfox-camp/actions/runs/51558346419/job/159347310974) 和 [Apple Silicon](https://github.com/Yanhu007/rockfox-camp/actions/runs/51558346419/job/159364974736) 完成签名、公证、装订和实装。
 - [x] **M4.4c.14d** [GitHub 正式版](https://github.com/Yanhu007/rockfox-camp/actions/runs/51558346419/job/159400477485)为不可变 Latest，下载核对全部 8 个附件，来源证明覆盖 `SHA256SUMS` 的 13 项摘要。[CDN](https://github.com/Yanhu007/rockfox-camp/actions/runs/51558346419/job/159400928115) 回读 12 个版本文件后切换 `latest.json`。公网复核版本 `0.1.2`、提交、代次 `51558346419`、两份清单及下载摘要一致，未发布 npm 包。
 - [x] **M4.4c.14e** `v0.1.3` [授权超时](https://github.com/Yanhu007/rockfox-camp/actions/runs/51728090591/job/159931898783)后未发布，原运行仅重开[签名作业](https://github.com/Yanhu007/rockfox-camp/actions/runs/51728090591/job/160037107509)，重新核实输入并取得新授权，未重建四个目标。[最终运行](https://github.com/Yanhu007/rockfox-camp/actions/runs/51728090591) 11 项作业成功，签名来源证明覆盖 13 项摘要。未触发 npm 或 Gateway 工作流。
-- [ ] **M4.4c.14** [Windows 云签名](release-and-updates.md#windows-云签名一次授权零本机签名环境)：发起机离线，受保护的签名作业核实来源、通知持证人，单次授权完成六个文件的签名及时间戳。验证拒绝、超时、错批次、换机授权、签后双架构实装；以正式标签、GitHub Release 和 CDN 回读为交付证据。仍需发起机关机后换机授权及真实拒绝演练。
 - [x] **M4.4c** 2026-12-24 [App v0.1.0](https://github.com/Yanhu007/rockfox-camp/releases/tag/v0.1.0) 正式发布。受保护标签指向 `e81224e`；交接超时后在[原运行](https://github.com/Yanhu007/rockfox-camp/actions/runs/51351066192)复用四个构建，重验来源和输入摘要，完成 Windows 签名交接。不可变 GitHub Release 含四个安装包、四份校验附件。[CDN 作业](https://github.com/Yanhu007/rockfox-camp/actions/runs/51351066192/job/159176970910)核对 12 个版本文件并切换 `latest.json`；公网回读确认版本、提交、代次、清单和各下载摘要一致。未触发 npm。
-- [ ] **M4.4d** [CLI 独立发布](release-and-updates.md#cli-独立发布)暂缓：另行核实 npm 所有权、首发授权、OIDC 与 `latest` 完整性，不阻塞 App。
-- [ ] **M4.4** 核实 App 受保护环境、GitHub 不可变发布、来源证明、依赖许可及部分失败恢复。
+- [x] **M4.4e** [渠道中断演练](../test/release.test.mjs)从四个安装器已公开且不可变的合成快照出发，第 3 件回读返回 503 时不切换指针；已存在内容冲突时不覆盖，同摘要续跑核对全部 12 件，最后才写指针，GitHub 快照仍匹配。[暂停保护](../test/production.test.mjs)验证普通发布和迟到的重试均在首次写入前停止。使用模拟 R2 和 HTTP 响应，未修改任何线上渠道。
 - [x] **M4.5a** Windows x64 [双归档演练](ci-and-release.md#跨版本升级演练)：已实装 `8b6340a` → `7b154cd`、`7b154cd` → `e2cc626`，验证共享实例、失败恢复、兼容回退、损坏副本修复、依次卸载两个 CLI 后用户数据及私有备份字节不变。三个提交均为 `0.1.0`，以不同的源码提交和载荷摘要区分；使用模拟上游和启动登记。Windows/macOS Node 24 CI 增设固定基线，不代表签名 App 已完成升级。
 - [x] **M4.5a.1** [归档读取回归](../test/release.test.mjs)覆盖清单读取和 App 实际解包。Windows 系统 tar 与 Git Bash 的 GNU tar 均从本地文件句柄读取，避免将盘符解析为主机。
 - [x] **M4.5b** [跨产品版本切换](../test/verify-desktop-package.mjs)在 Windows x64 隔离目录通过：`7b154cd` CLI 启动，`b4ffe4e` 未注册的 Release App 复用并切换共享服务，WebView2 前后均进入工作台，旧 CLI 回退。移除两份来源后新 CLI 仍能访问同一回退实例。四个安装目标接入 CI，签名安装器覆盖升级另验。
@@ -144,8 +187,6 @@
 - [x] **M4.5d.2** [原生验签](../apps/desktop/src/updates/manifest.rs)与发布端公钥一致性门禁。使用 [v0.1.2 快照](../test/fixtures/updates)及四份实际更新包[离线验签](ci-and-release.md#桌面应用更新验收)，核对四目标、版本和文件摘要，解包两份 Mac 更新归档。此项不代表在 macOS 上实际执行过系统信任检查。
 - [x] **M4.5d.3** [安装交接与重开核对](../apps/desktop/src/updates/mod.rs)绑定原批次，安装前重查指针和缓存。[隔离测试](../apps/desktop/src/updates/tests.rs)覆盖过期及冲突代次、暂停、版本不符、失效确认和重开时实际文件变化。未自动执行真实安装器。
 - [x] **M4.5d.4** [服务切换保护](../packages/bootstrap/transition.mjs)在预览和持锁执行时检查版本。[独立安装测试](../test/verify-cli-package.mjs)验证旧入口拒绝降级且运行实例不变，显式回退仍可用。
-- [ ] **M4.5d** [四目标自动更新演练](release-and-updates.md#首发放行条件)：在隔离环境从首个含更新器的签名版 `v0.1.3` 更新到后续正式版并重开核对，覆盖非正式版本拒绝、撤回和安装失败；验证 CLI 独立更新、共享服务不中断、另行确认切换和兼容回退。
-- [ ] **M4.5** 全新安装、双端混装、升级、兼容回退、卸载和用户数据保留演练。由维护者明确发起正式发布，本清单不授权直接发布。
 
 ### 四目标实装演练
 

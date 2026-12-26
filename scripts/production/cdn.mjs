@@ -81,6 +81,7 @@ export async function verifyDownload(url, expected, request = fetch) {
 }
 
 export async function publishCDN({ store, files, next, previous, github, verify = verifyDownload }) {
+  if (previous?.paused || next.paused) throw new Error('Paused production pointer; refusing publication');
   const resumed = previous?.sha256 === next.sha256;
   if (!resumed && previous && (compareVersion(next.version, previous.version) <= 0 || next.generation <= previous.generation)) {
     throw new Error('Refusing to replace a newer or conflicting CDN pointer');

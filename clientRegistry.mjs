@@ -1,7 +1,7 @@
 import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { access, constants, lstat, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { access, constants, lstat, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, win32 } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -179,6 +179,39 @@ async function inspectMacApp(entry, home) {
   return result;
 }
 
+function missingFile(error) {
+  if (error.code === 'ENOENT') return null;
+  throw error;
+}
+
+async function vscodeResources(path, platform) {
+  if (platform === 'darwin') return join(path, 'Contents', 'Resources');
+  const root = dirname(path);
+  if (platform === 'win32') {
+    // Multiple builds can coexist. Read the active launcher's directory token, never execute it.
+    const launcher = await readFile(join(root, 'bin', 'code.cmd'), 'utf8').catch(missingFile);
+    const build = /^"%~dp0\.\.\\Code\.exe"\s+"%~dp0\.\.\\([a-f0-9]{10})\\resources\\app\\out\\cli\.js"/im.exec(launcher ?? '')?.[1];
+    if (build) return join(root, build, 'resources');
+  }
+  return join(root, 'resources');
+}
+
+export async function detectCopilotExtension(path, { home, platform }) {
+  try {
+    const extensions = await readdir(join(home, '.vscode', 'extensions'), { withFileTypes: true }).catch(missingFile);
+    if (extensions?.some(item => item.isDirectory() && /^github\.copilot(?:-chat)?-\d/i.test(item.name))) return true;
+    const resources = await vscodeResources(path, platform);
+    const manifest = await readFile(join(resources, 'app', 'extensions', 'copilot', 'package.json'), 'utf8').catch(missingFile);
+    if (manifest === null) return false;
+    const extension = JSON.parse(manifest);
+    if (typeof extension?.publisher !== 'string' || typeof extension.name !== 'string') return null;
+    return /^github$/i.test(extension.publisher) && /^copilot(?:-chat)?$/i.test(extension.name);
+  } catch (error) {
+    if (error instanceof SyntaxError || ['EACCES', 'EPERM'].includes(error.code)) return null;
+    throw error;
+  }
+}
+
 async function inspectDesktop(entry, context) {
   const { home, platform } = context;
   const result = platform === 'darwin' ? await inspectMacApp(entry, home) : await inspectPortable(entry.id, context);
@@ -186,13 +219,7 @@ async function inspectDesktop(entry, context) {
   if (entry.minimum && !compatibleVersion(result.version, entry.minimum)) {
     return { ...result, status: 'incompatible', code: 'ANTIGRAVITY_APP_UPDATE_REQUIRED' };
   }
-  if (entry.id === 'vscode') {
-    const extensions = await readdir(join(home, '.vscode', 'extensions')).catch(error => {
-      if (error.code === 'ENOENT') return [];
-      throw error;
-    });
-    result.extensionDetected = extensions.some(name => /^github\.copilot(?:-chat)?-\d/i.test(name));
-  }
+  if (entry.id === 'vscode') result.extensionDetected = await detectCopilotExtension(result.path, context);
   return result;
 }
 

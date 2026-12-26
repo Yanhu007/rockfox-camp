@@ -5,11 +5,11 @@ Read these authoritative documents before changing architecture, UX, client onbo
 1. `docs/engineering-handbook.md` — engineering standards, UX principles, testing & isolation rules, and RCA guardrails.
 2. `docs/client-hub.md` — Client Hub product specification, one-click onboarding flow, and cross-platform capability matrix.
 3. `docs/deployment.md` — deployment, service lifecycle, and rollback rules.
-4. `docs/product-plan.md` and `docs/product-checklist.md` — CLI/App target architecture, release naming and per-item acceptance evidence. Update the checklist alongside each completed item.
+4. `docs/product-plan.md` and `docs/product-checklist.md` — CLI/App target architecture, release naming and per-item acceptance evidence. Keep all outstanding work in `docs/product-checklist.md`, not in parallel task lists. Record device acceptance by OS and CPU separately; missing hardware means Hold, not passed or unsupported. Hosted builds and simulated checks are separate evidence.
 
 ## Non-Negotiable Product & Engineering Guardrails
 
-1. **Cross-platform parity (macOS + Windows)**: Rockfox Camp is a cross-platform product. Every feature, client onboarding flow, and installer capability must aim for macOS and Windows parity unless an objective, verified platform constraint prevents it.
+1. **Cross-platform parity (macOS + Windows)**: Share the implementation, UX, and acceptance criteria by default, even when developing on only one OS. Isolate only verified OS-specific operations in adapters. This applies to every feature, client onboarding flow, installer, and verification tool.
 2. **Design-first reconciliation**: Before modifying UX or onboarding flows, reconcile code against `docs/client-hub.md` and `docs/engineering-handbook.md`. Never edit documentation to excuse incomplete implementation.
 3. **No unverified limitation claims**: Never claim a platform or client lacks an official installer, manifest, or automation path without running a direct verification (fetching the official manifest/download page or probing the real client) and recording the evidence.
 4. **No dual-track legacy flows**: First-time onboarding, editing an existing client, and repair must converge onto the same single-confirmation flow. Do not keep legacy multi-step forms behind `if (!added)` branches.

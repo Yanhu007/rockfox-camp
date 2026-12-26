@@ -96,13 +96,17 @@ node "$CLI" smoke --provider github-personal --account ACCOUNT --model MODEL_ID 
 
 在「客户端接入 → 添加客户端」搜索名称、发布方或命令（如 `agy`）。选择后核对摘要，点「一键接入」即可按需安装、自动备份、配置并启动。默认使用统一 Gateway；在「高级配置」可指定供应商及账户或取消启动。切换现有网关、重启运行中的应用须额外确认。未能确认安装位置、无写入权限或平台不支持时，按官方指引安装并重新检测。
 
-VS Code 需要手动完成接入。选择供应商后，按指引在 VS Code 添加 `Custom Endpoint`，在密码框填写 `vscode.key` 的文件内容。复制整组模型配置，只替换该组的 `models` 数组，保留 VS Code 生成的密钥引用和其他分组。保存后回到 Rockfox 点「完成并检测」。检测只确认所选路由存在兼容配置，不验证密钥或发起推理。
+**VS Code Copilot**：先在 VS Code 确认扩展已启用。Camp 会查找内置扩展和默认用户扩展，但无法据此确认启用状态。首次接入时在 VS Code 运行 `Chat: Manage Language Models` → `Add Models` → `Custom Endpoint`，建 `Rockfox Camp` 组，按指引选择 API 类型并在原生密码框填写 `vscode.key` 的内容。回到 Camp 点「一键写入模型并接入」；Camp 备份 `chatLanguageModels.json`，更新目标组，保留密钥引用和其他组。已有目标组不必重建。仅在非标准配置目录等情况下使用手动复制和「仅检测已有配置」。检测不验证密钥或发起推理。
 
 首次打开控制台时，将明确指向当前网关的配置和已保存的 Antigravity 选择导入 `client-hub.json`。此后配置成功或检测到手动配置后才会加入「我的客户端」。从列表直接启动、打开已有应用或新建 CLI 会话；「更多」提供详情、诊断、备份恢复及移除。移除只移除列表项，**不会卸载、停用同步、撤销授权或删除备份**。不要删除此文件来清空列表，否则下次将重新执行迁移。
 
 **自动安装（macOS ARM64）**：`agy` 从 Google 官方存储下载，校验发布清单的 SHA-512 和 Google 签名后写入 `~/.local/bin/agy`，不修改 shell 启动文件。桌面应用使用[固定发行版本](../clientInstaller.mjs)，从厂商域名下载并核对 SHA-256、应用标识、发布者、版本及 Gatekeeper，安装到 `/Applications`。桌面摘要参考 Homebrew Cask 元数据，不要求安装 Homebrew。安装失败时不跳过校验、不提权、不覆盖已有安装。可以关闭抽屉，在列表上方查看进度；服务中断后不重复执行未完成的写入和启动步骤。
 
-**其他平台**：Linux x64 的 `agy` 自动安装要求官方 `linux_amd64.json`、受信地址、固定版本与 SHA-512 全部匹配，并校验 ELF 架构；清单变化时先走官方指引。Windows 和 Linux 桌面程序由用户从官方渠道安装。无法确认发布者、位置、版本或权限时不代为启动。详见[平台矩阵](client-hub.md#当前交付范围)。
+**自动安装（Windows x64 / ARM64）**：VS Code、Antigravity App 使用校验过摘要和发布者的用户级安装包。`agy` 校验官方清单和 Google 签名后放入 `%LOCALAPPDATA%\agy\bin`。ChatGPT / Codex 桌面版和 Claude Desktop 当前保留官方安装指引；安装后回到 Camp 重新检测。
+
+**Codex CLI** 独立于桌面版。Windows、macOS 和 Linux 的 x64 / ARM64 均有固定版本和 SHA-256 的安装计划，目标为 Windows 的 `%LOCALAPPDATA%\codex\bin` 或其他系统的 `~/.local/bin`。与桌面版共用 Codex 配置，但每次新建终端会话。
+
+**其他平台**：Linux x64 的 `agy` 自动安装要求官方 `linux_amd64.json`、受信地址、固定版本与 SHA-512 全部匹配，并校验 ELF 架构；清单变化时先走官方指引。Linux 桌面程序由用户从官方渠道安装。无法确认发布者、位置、版本或权限时不代为启动。详见[平台矩阵](client-hub.md#当前交付范围)。
 
 **Windows Store 版 ChatGPT / Codex**：一键接入默认通过系统注册入口启动已确认未运行的应用。已运行时，「打开」只聚焦已核验窗口；配置变更需要重启时，先确认，再正常退出并重新启动，不强制结束。如果无法确认运行状态或窗口，仍可保存配置。后台会显示具体原因和「重新检测运行状态」；可从 Windows 开始菜单打开应用，或保存工作后在应用中正常退出，再重新启动。详见[桌面端共同验收标准](client-hub.md#macos-与-windows-桌面端共同验收标准)。
 
@@ -115,10 +119,11 @@ VS Code 需要手动完成接入。选择供应商后，按指引在 VS Code 添
 | 客户端 | 接入方式 |
 |---|---|
 | ChatGPT / Codex | 选择供应商，系统保留兼容的默认模型或在预览中给出替代模型；自动配置 HTTP Responses |
+| Codex CLI | 与桌面版共用 HTTP Responses 配置，主操作为「新建会话」 |
 | Claude Desktop | 选择供应商，系统自动准备独立第三方配置，模型在 Claude Desktop 内选择 |
 | VS Code Copilot | 原生 Custom Endpoint，按协议填完整 URL，如 `BASE/v1/responses` 或 `BASE/claude/v1/messages`；只用原生 Secret Storage 保存本机密钥 |
 | Google Antigravity App | 官方 App 2.15.0+。选择路由和 Gemini 后「保存并启动」；若 App 正在运行，请保存工作并确认「保存并重启 App」。Linux 先手动退出。退出失败时不会强制结束进程 |
-| Google Antigravity CLI | macOS ARM64 或 Linux x86_64 的 `agy` 1.2.15+。快捷启动需要支持 `--no-server` 的版本和图形终端（Terminal 或 `x-terminal-emulator`）。每次打开独立会话，不关闭已有终端 |
+| Google Antigravity CLI | Windows x64 / ARM64、macOS ARM64 或 Linux x64 的 `agy` 1.2.15+。快捷启动需要支持 `--no-server` 的版本和图形终端。每次打开独立会话，不关闭已有终端 |
 
 Antigravity 使用 `openai` Enterprise Gateway，仅提供支持 Chat 的 Gemini。新配置默认使用「统一 Gateway」，按 `供应商/账户/原始模型ID` 区分同名模型，不展示默认别名。也可明确指定账户并使用原始 ID。若统一目录不完整，先刷新或手动指定健康账户，不自动回退。两种模式均需要 OpenSSL。不要把 `BASE` 或 `proxy.key` 填入 Google 个人密钥设置。网关模式与 Google 登录互斥，遇到托管冲突请联系管理员。后台不会代为退出 Google 登录。
 

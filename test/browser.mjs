@@ -74,6 +74,7 @@ const gateway = await startGateway({ port: 0, key: 'fixture', home: join(root, '
     arch: 'arm64',
     detect: async entry => ({ status: (entry.id === 'antigravity-cli' && !cliInstalled)
       || (entry.id === 'codex' && !codexInstalled) ? 'missing' : 'installed',
+      extensionDetected: entry.id === 'vscode' ? true : undefined,
       running: entry.id === 'vscode' || (entry.id === 'codex' && Boolean(codexStartedAt)),
       pid: entry.id === 'codex' && codexStartedAt ? 123 : undefined,
       startedAt: entry.id === 'codex' ? codexStartedAt : undefined }),
@@ -476,6 +477,7 @@ async function check(browser, viewport) {
       await checkActions();
       await editor.locator('.connection-more summary').click();
       await editor.locator('[data-action="client-details"]').click();
+      await page.locator('#drawerBody').getByText('已发现，请在 VS Code 中确认是否启用').waitFor();
       await page.locator('#drawerBody').getByText(/vscode\.key/).waitFor();
       await page.locator('#drawerBody').getByText(/0 次 · 成功 0 次/).waitFor();
       await page.keyboard.press('Escape');

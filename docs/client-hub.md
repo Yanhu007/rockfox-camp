@@ -1,6 +1,6 @@
 # 客户端接入中心：产品设计与实施计划
 
-> 状态：默认一次确认接入。macOS Apple Silicon 已实现桌面应用与 `agy` 的安装流程，尚未在用户环境执行真实安装。系统授权、企业策略和 VS Code 原生密钥等步骤不能代办。能力边界见[部署手册](deployment.md)。
+> 默认一次确认接入。系统授权、企业策略和 VS Code 原生密钥等步骤不能代办。操作见[部署手册](deployment.md)，各系统和架构的进度与证据见[六客户端实机验收](product-checklist.md#六客户端实机验收)。
 
 **客户端页回答「我在用什么」，添加入口回答「Rockfox 支持什么」。** 即使支持 500 款客户端，用户只添加了两款，主页也只展示两行。Rockfox 帮用户完成接入，不接管软件的生命周期。
 
@@ -200,13 +200,15 @@ flowchart TD
 
 | 平台 | 自动安装 | 现场检测与启动 | 验收边界 |
 |---|---|---|---|
-| macOS ARM64 | 四个桌面应用、`agy` | 标准应用目录、Apple 应用标识、版本、进程；CLI 独立终端 | 五个官方制品已完成临时目录安装验收，不等同于原生登录、对话验收 |
-| macOS Intel | 官方指引 | 四个桌面应用；不提供 `agy` 快捷启动 | 未实机验收 |
-| Windows 常规桌面安装 | VS Code（x64 / ARM64 用户级官方安装包，SHA-256 + Authenticode 校验、免提权静默安装）、Google Antigravity App（x64 / ARM64 官方 NSIS 安装器，SHA-256 + Authenticode 校验、`/S` 免提权静默安装）、Google Antigravity CLI（`agy` x64 / ARM64 官方单文件 EXE，SHA-512 + Authenticode 校验、落盘 `%LOCALAPPDATA%\agy\bin\agy.exe`）；Claude Desktop 因个人 EXE 需 UAC 提权保留官方指引 | 受信路径校验 Authenticode 与发布者；支持聚焦、启动，确认后请求正常关闭；`agy` 独立终端会话 | 需按应用分别验收；非标准位置须先核实身份 |
+| macOS ARM64 | 四个桌面应用、Codex CLI、`agy` | 标准应用目录、Apple 应用标识、版本、进程；CLI 独立终端 | 临时目录安装不等同于原生登录、对话验收 |
+| macOS Intel | Codex CLI；桌面应用保留官方指引 | 四个桌面应用；当前注册表不提供 `agy` 快捷启动 | 真机状态见 Checklist |
+| Windows x64 / ARM64 常规安装 | VS Code 和 Antigravity App 核对 SHA-256 和 Authenticode；Codex CLI 使用固定 SHA-256；`agy` 核对官方清单的 SHA-512 和 Google 签名。Claude Desktop 当前走[官方指引](https://claude.com/download) | 受信路径校验桌面程序签名与发布者，按能力支持聚焦、启动和确认后正常关闭；两个 CLI 各自新建终端 | [Claude 官方说明](https://support.claude.com/en/articles/12622703-deploy-claude-desktop-for-windows)区分含 Cowork 的管理员安装、无管理员权限安装和按用户部署的 MSIX。保留指引是 Camp 当前实现边界，不是所有安装都要求提权 |
 | Windows Store 版 ChatGPT / Codex | 官方仅通过 Microsoft Store（`9PLM9XGG6VKS`）发行，保留官方指引 | 支持运行检测、系统激活、已有窗口聚焦和确认后正常重启；按进程标识与受管配置判断待重启 | Store 版 `26.1215.2850.0` 真机验证了聚焦、取消不退出、应用菜单正常退出并经 Windows 注册入口启动新进程、旧确认失效，以及退出入口不可用时保留原进程。运行与原生推理独立验收 |
-| Linux | 仅 x64 `agy` 的已固定制品 | VS Code、Antigravity App 的受信系统路径；X11 聚焦需要 `wmctrl`；运行中的 App 需手动退出。CLI 需要图形终端 | 核对了官方清单和制品头，未在 Linux 完整安装或启动 |
+| Linux | x64 / ARM64 的 Codex CLI，x64 的 `agy` 固定制品 | VS Code、Antigravity App 的受信系统路径；X11 聚焦需要 `wmctrl`；运行中的 App 需手动退出。CLI 需要图形终端 | 核对了官方清单和制品头，未在 Linux 完整安装或启动 |
 
-**可用模型**按当前完整目录过滤。Codex 展示兼容 Responses 的数量并单独校验所选模型；Claude 只计 Messages；VS Code 仅统计当前网关上已配置且端点兼容的模型；Antigravity 受 Gemini 和已选模型限制。失效的固定目标不回退，目录不完整不报零。当前目录不是已运行 App 或终端的启动菜单。扩展目录不能证明 Copilot 已启用。
+**可用模型**按当前完整目录过滤。Codex 展示兼容 Responses 的数量并单独校验所选模型；Claude 只计 Messages；VS Code 仅统计当前网关上已配置且端点兼容的模型；Antigravity 受 Gemini 和已选模型限制。失效的固定目标不回退，目录不完整不报零。当前目录不是已运行 App 或终端的启动菜单。
+
+**VS Code 扩展**：核对默认用户扩展目录和当前编辑器内置的 GitHub Copilot 扩展清单。Windows 按启动器引用定位版本目录，不扫描旧版本，也不执行启动脚本。无法读取或解析清单时提示用户在 VS Code 中确认，不把编辑器判为未安装。发现扩展不等于已启用、已登录或密钥有效。
 
 **运行与恢复**：按客户端进程比较受管配置内容，不按文件修改时间判断。首次观察到进程时记录基线；后台配置、恢复和自动同步写入前也会采集。Codex 比较当前路由、模型、协议与认证状态及受管模型目录，Claude 比较活动配置，Antigravity App 比较保存的启动目标。重复写回相同内容或修改无关偏好不提示重启。内容恢复原值或检测到新进程后解除提示，网关自身重启不清除差异。
 
@@ -220,7 +222,7 @@ flowchart TD
 
 | 阶段 | 交付范围 | 通过条件 |
 |---|---|---|
-| P1 注册表与检测 | 将现有五个条目纳入统一定义；先做 macOS 只读检测 | 能区分未安装、残留配置、检测失败和不兼容；探测不修改用户环境 |
+| P1 注册表与检测 | 六个条目使用统一定义，系统探测按平台适配 | 能区分未安装、残留配置、检测失败和不兼容；探测不修改用户环境 |
 | P2 我的客户端 | 个人列表、一次性迁移、添加抽屉、搜索、移除与重新添加；未接入安装器时先用官方指引 | 用 500 个模拟条目、2 个已添加项验收：主页仅两行，不发起全量探测；搜索 `agy` 直达 CLI，重复添加不增行，移除后刷新不回填 |
 | P3 安装闭环 | 以 macOS ARM64 的 Antigravity CLI 为首个候选，接入安装任务和配置续接 | 覆盖校验失败、取消、重复提交、刷新和服务中断；成功后不必重新选择，真实终端可验证调用 |
 | P4 桌面接入 | 按应用逐一确认官方发行方式、平台权限与签名，按证据开放 L1、L2 或 L3 | 已安装不重装，已有工作不被强制关闭；首次安装可选择自动启动，VS Code 仍由用户管理密钥 |

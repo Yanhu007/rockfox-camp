@@ -1,10 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { startCampServer } from '../packages/server/runtime.mjs';
-import { configureCodex } from '../clients.mjs';
+import { configureCodex, vscodeModelsPath } from '../clients.mjs';
 import { ProxyError, readGatewayKey } from '../state.mjs';
 import { clientKey } from '../clientIdentity.mjs';
 import { callCamp, CONTROL_FILE } from '../packages/control-client/index.mjs';
@@ -288,6 +288,122 @@ test('connection plans are short lived, single-use and cannot be redirected', ()
   now = plan.expiresAt;
   assert.throws(() => store.consume(input), { code: 'CLIENT_PLAN_EXPIRED' });
 });
+
+for (const [platform, arch] of [['win32', 'x64'], ['darwin', 'arm64']]) {
+  test(`${platform}-${arch} client contract: connect once, recover a failed launch without reinstalling`, async t => {
+    const f = await fixture(t);
+    const clients = ['codex', 'codex-cli', 'claude', 'vscode', 'antigravity-app', 'antigravity-cli'];
+    const installed = new Set();
+    const installs = [];
+    const launches = [];
+    const accounts = async () => ({ defaultAccount: 'fixture', accounts: [{ login: 'fixture', state: 'success' }] });
+    Object.assign(f.providers, {
+      providerIds: () => ['github-personal'],
+      providerDefinitions: () => [{ id: 'github-personal', kind: 'github', host: 'github.com', name: 'Fixture' }],
+      isSupported: id => id === 'github-personal',
+      githubAccountList: accounts, providerAccountList: accounts,
+      models: async () => [
+        { id: 'gpt-test', supported_endpoints: ['/responses'] },
+        { id: 'claude-test', supported_endpoints: ['/v1/messages'] },
+        { id: 'gemini-test', supported_endpoints: ['/chat/completions'] },
+      ],
+    });
+    function launch(id) {
+      const first = !launches.includes(id);
+      launches.push(id);
+      if (first) throw new ProxyError('CLIENT_OPEN_FAILED', 409);
+      return id.endsWith('-cli') ? 'terminal' : 'started';
+    }
+    const server = await startCampServer({ ...f, platform, clientHubOptions: {
+      arch,
+      detect: async ({ id }) => ({ status: installed.has(id) ? 'installed' : 'missing', running: false }),
+      resolve: async ({ id }) => ({ version: '1.2.3', revision: `release-${id}` }),
+      install: async ({ entry, phase }) => {
+        await phase('verifying');
+        await phase('installing');
+        installs.push(entry.id);
+        installed.add(entry.id);
+      },
+      restart: async (id, { allowQuit }) => {
+        assert.equal(allowQuit, false);
+        launches.push(id);
+        return { restarted: false, reason: 'CLIENT_OPEN_FAILED' };
+      },
+      open: async entry => launch(entry.id),
+      openSession: async () => launch('codex-cli'),
+    }, antigravityLauncher: {
+      inspect: async () => ({ running: false }),
+      launch: async ({ client, restart }) => {
+        assert.equal(restart, false);
+        return launch(`antigravity-${client}`);
+      },
+    } });
+    t.after(server.close);
+    const call = (op, args) => callCamp(op, args, { directory: f.directory });
+    const submit = async plan => {
+      const input = { client: plan.client, planId: plan.planId, confirm: true };
+      const result = await call('clients.connect', input);
+      await assert.rejects(call('clients.connect', input), { code: 'CLIENT_PLAN_EXPIRED' });
+      if (!result.job) return result;
+      for (const end = Date.now() + 15_000; Date.now() < end;) {
+        const job = await call('jobs.show', { jobId: result.job.id });
+        if (job.phase === 'completed') return job;
+        assert(!['failed', 'cancelled'].includes(job.phase), `${plan.client}: ${job.code}`);
+        await delay(30);
+      }
+      assert.fail(`Timed out waiting for ${plan.client}`);
+    };
+    const { entries } = await call('clients.catalog', {});
+    assert.deepEqual(entries.filter(entry => entry.supported).map(entry => entry.id), clients);
+    const vscode = vscodeModelsPath(f.home, platform, f.env);
+    for (const client of clients) {
+      const inspect = () => call('clients.inspect', { client });
+      const missing = await inspect();
+      assert.equal(missing.installation.status, 'missing');
+      const manual = platform === 'win32' && ['codex', 'claude'].includes(client);
+      assert.equal(missing.automatic, !manual, client);
+      if (manual) {
+        await assert.rejects(call('clients.preview', { client }), { code: 'CLIENT_MANUAL_INSTALL_REQUIRED' });
+        assert.equal((await inspect()).added, false);
+        installed.add(client);
+      }
+      if (client === 'vscode') {
+        const install = await call('clients.preview', { client });
+        assert.equal(install.action, 'install');
+        await submit(install);
+        assert.equal((await inspect()).added, false);
+        await mkdir(dirname(vscode), { recursive: true });
+        await writeFile(vscode, JSON.stringify([{ name: 'Rockfox Camp', vendor: 'customendpoint',
+          apiKey: 'secret://fixture', models: [] }]));
+      }
+      const plan = await call('clients.preview', { client });
+      assert.equal(plan.provider, 'unified', client);
+      const result = await submit(plan);
+      const session = client.endsWith('-cli');
+      const input = { client, action: session ? 'session' : 'start', confirm: true };
+      if (client.startsWith('antigravity-')) input.target = { provider: plan.provider, account: plan.account, model: plan.model };
+      if (client === 'vscode') {
+        assert.equal(result.outcome, 'success');
+        const [group] = JSON.parse(await readFile(vscode, 'utf8'));
+        assert.equal(group.apiKey, 'secret://fixture');
+        assert.deepEqual(group.models.map(model => model.apiType).sort(), ['chat-completions', 'messages', 'responses']);
+        assert(group.models.every(model => model.id.startsWith('github-personal/fixture/') && !('apiKey' in model)));
+        await assert.rejects(call('clients.run', input), { code: 'CLIENT_OPEN_FAILED' });
+      } else {
+        assert.equal(result.outcome, 'launch_failed', client);
+        assert.equal((await inspect()).launchError, 'CLIENT_OPEN_FAILED', client);
+      }
+      assert.equal((await inspect()).added, true);
+      assert.equal((await call('clients.run', input)).outcome, session ? 'terminal' : 'started', client);
+      assert.equal((await inspect()).launchError, null);
+      assert.equal(launches.filter(id => id === client).length, 2);
+      assert.equal(installs.filter(id => id === client).length, manual ? 0 : 1);
+      await call('clients.remove', { client, confirm: true });
+      assert.equal((await inspect()).added, false);
+      await assert.rejects(call('clients.run', input), { code: 'INVALID_CLIENT' });
+    }
+  });
+}
 
 test('Portal follows a control job; another Codex entry cannot write its shared file or replay the plan', async t => {
   const f = await fixture(t);

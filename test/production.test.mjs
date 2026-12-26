@@ -197,6 +197,19 @@ test('a corrupt download, stale run or concurrent pointer change stops CDN publi
   assert(!conflict.events.some(([, key]) => key === 'latest.json'));
 });
 
+test('a withdrawn recommendation blocks ordinary CDN jobs before any writes, even on retry', async () => {
+  for (const paused of ['previous', 'next']) {
+    const state = fixture();
+    state[paused].paused = true;
+    await assert.rejects(publishCDN(state), /Paused/);
+    assert.deepEqual(state.events, []);
+  }
+  const retry = fixture();
+  retry.previous = { ...retry.next, paused: true, generation: retry.next.generation + 1, sha256: 'withdrawn' };
+  await assert.rejects(publishCDN(retry), /Paused/);
+  assert.deepEqual(retry.events, []);
+});
+
 function retentionFixture() {
   const state = fixture();
   const { next, store, github, events } = state;

@@ -13,8 +13,9 @@ import { desktopEnvironment, desktopHome } from './desktop-environment.mjs';
 
 const windows = process.platform === 'win32';
 const build = resolve('apps', 'desktop', 'target', 'debug');
-const { values: { timings: measure, ...values } } = parseArgs({ options: {
+const { values: { timings: measure, settings, ...values } } = parseArgs({ options: {
   'cli-prefix': { type: 'string' }, 'app-runtime': { type: 'string' }, first: { type: 'string' }, timings: { type: 'boolean' },
+  settings: { type: 'boolean' },
 } });
 const mixed = Boolean(values.first);
 if (Object.keys(values).length && (!['cli', 'app'].includes(values.first) || !values['cli-prefix'] || !values['app-runtime'])) {
@@ -68,7 +69,7 @@ async function checkPreferences(browser) {
         if (name === 'desktop_update') {
           if (action !== 'status') window.updates.push([action, proof]);
           if (action === 'auto-off') update.automatic = false;
-          if (action === 'check') Object.assign(update, { phase: 'available', version: '0.2.0', proof: 'offer' });
+          if (action === 'check') Object.assign(update, { phase: 'available', version: '0.2.0', proof: 'offer', deferred: false });
           if (action === 'download') {
             update.phase = 'downloading';
             update.percent = 50;
@@ -77,6 +78,9 @@ async function checkPreferences(browser) {
           }
           if (action === 'later') update.deferred = true;
           if (action === 'install') Object.assign(update, { phase: 'paused', proof: null });
+          if (window.updateFailure && ['check', 'install'].includes(action)) {
+            Object.assign(update, { phase: 'failed', problem: window.updateFailure, proof: null });
+          }
           return { ...update };
         }
         if (name !== 'settings_action') throw new Error(name);
@@ -98,22 +102,52 @@ async function checkPreferences(browser) {
     await page.getByText('暂无可用更新。').waitFor();
     assert.match(await page.locator('#state').textContent(), /0\.1\.0/);
     await page.getByRole('checkbox', { name: '自动下载更新' }).uncheck();
-    await page.getByRole('button', { name: '检查更新' }).click();
-    await page.getByRole('button', { name: '下载更新' }).click();
+    await page.getByRole('button', { name: '检查更新' }).focus();
+    await page.keyboard.press('Enter');
+    await page.locator('#checkApp:focus:enabled').waitFor();
+    await page.keyboard.press('Tab');
+    await page.locator('#downloadApp:focus').waitFor();
+    await page.keyboard.press('Enter');
     await page.getByText('正在下载 0.2.0 · 50%').waitFor();
     assert.equal(await page.locator('#downloadProgress').evaluate(progress => progress.value), 50);
     assert(await page.locator('#checkApp').isDisabled());
     assert(await page.locator('#installApp').isHidden());
     await page.evaluate(() => window.finishDownload());
+    await page.locator('#checkApp:focus:enabled').waitFor();
+    const install = page.getByRole('button', { name: '重启并更新' });
+    assert(await install.isVisible());
+    assert(await install.evaluate(button => button.ariaDescribedByElements?.includes(document.querySelector('#updateMessage'))));
     await page.getByRole('button', { name: '稍后提醒' }).click();
     await page.getByText(/已推迟提醒/).waitFor();
     assert.deepEqual(await page.evaluate(() => window.updates), [
       ['auto-off', null], ['check', null], ['download', 'offer'], ['later', 'offer'],
     ]);
-    await page.getByRole('button', { name: '重启并更新' }).click();
+    await install.click();
     await page.getByText(/发布方已暂停更新/).waitFor();
     assert(await page.locator('#installApp').isHidden());
     assert.deepEqual(await page.evaluate(() => window.updates.at(-1)), ['install', 'offer']);
+    await page.locator('#checkApp').click();
+    await page.locator('#downloadApp').focus();
+    await page.keyboard.press('Enter');
+    await page.getByRole('progressbar', { name: '下载应用更新' }).waitFor();
+    await page.locator('#menu').focus();
+    await page.evaluate(() => window.finishDownload());
+    await install.waitFor();
+    assert(await page.locator('#menu:focus').isVisible(), 'a late download must not steal focus');
+    await page.evaluate(() => { window.updateFailure = 'install'; });
+    await install.click();
+    const recover = page.getByRole('button', { name: '重新下载当前版本' });
+    await recover.waitFor();
+    assert(await install.isHidden());
+    assert.equal(await page.evaluate(() => window.updates.at(-1)[0]), 'install');
+    await recover.click();
+    assert.deepEqual(await page.evaluate(() => window.updates.at(-1)), ['recover', null]);
+    await page.evaluate(() => { window.updateFailure = 'offline'; });
+    await page.locator('#checkApp').focus();
+    await page.keyboard.press('Enter');
+    await page.getByRole('status').filter({ hasText: '暂时无法连接更新服务' }).waitFor();
+    assert(await page.locator('#checkApp:focus:enabled').isVisible());
+    assert(await install.isHidden() && await recover.isHidden());
     assert.deepEqual(await page.evaluate(() => window.writes), []);
     await page.locator('#menu').check();
     await page.locator('#service:enabled').waitFor();
@@ -138,6 +172,7 @@ async function checkPreferences(browser) {
     await page.getByText('服务实例已变化，请重新检测。').waitFor();
     await page.locator('#stop:focus').waitFor();
     assert.deepEqual(await page.evaluate(() => window.writes.at(-1)), ['stop', 'original']);
+    console.log(`${browser.browserType().name()}: desktop updates, keyboard focus, deferred installation and service confirmation passed.`);
   } finally { await page.close(); }
 }
 
@@ -146,6 +181,13 @@ let server;
 let browser;
 try {
   await verifyNativeModules(runtime, `${windows ? 'windows' : 'macos'}-${process.arch}`);
+  if (settings) {
+    const { chromium, webkit } = await import('playwright');
+    for (const engine of [chromium, webkit]) {
+      const instance = await engine.launch();
+      try { await checkPreferences(instance); } finally { await instance.close(); }
+    }
+  }
   const { startCampServer } = await import(pathToFileURL(join(owner, 'packages', 'server', 'runtime.mjs')));
   const { serviceStatus } = await import(pathToFileURL(join(runtime, 'packages', 'bootstrap', 'service.mjs')));
   const { callCamp } = await import(pathToFileURL(join(runtime, 'packages', 'control-client', 'index.mjs')));
@@ -156,7 +198,7 @@ try {
     await cp(runtime, windows ? join(driver, 'runtime') : join(home, 'Resources', 'runtime'), { recursive: true });
     const { chromium } = await import('playwright');
     browser = await chromium.launch();
-    await checkPreferences(browser);
+    if (!settings) await checkPreferences(browser);
   }
   const page = await browser?.newPage();
   await copyFile(join(build, 'examples', `webview${suffix}`), exe);
