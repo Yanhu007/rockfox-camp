@@ -1,6 +1,6 @@
 {
   "name": "rockfox-camp",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "Standalone loopback GitHub Copilot and Microsoft 365 Copilot inference gateway",
   "type": "module",
   "license": "MIT",
