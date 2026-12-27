@@ -1,4 +1,4 @@
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::{
     path::Path,
     process::Command,
@@ -144,12 +144,43 @@ fn cli(runtime: &Path, args: &[&str]) -> Result<Value, String> {
     Ok(reply)
 }
 
+const CURRENT: &str = env!("CARGO_PKG_VERSION");
+
+fn valid_plan_id(id: &str) -> bool {
+    id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn needs_service_update(reply: &Value, current: &str) -> bool {
+    reply["data"]["version"]
+        .as_str()
+        .is_some_and(|version| !version.is_empty() && version != current)
+}
+
+fn service_update_offer(plan_reply: &Value) -> Option<Value> {
+    let data = &plan_reply["data"];
+    if data["unchanged"] == true {
+        return None;
+    }
+    let plan_id = data["planId"].as_str().filter(|id| valid_plan_id(id))?;
+    let from = data["from"]["version"].as_str().filter(|v| !v.is_empty())?;
+    let to = data["to"]["version"].as_str().filter(|v| !v.is_empty())?;
+    let port = data["port"].as_u64().filter(|p| *p > 0 && *p <= 65535)?;
+    Some(json!({
+        "kind": "update",
+        "planId": plan_id,
+        "from": from,
+        "to": to,
+        "port": port,
+    }))
+}
+
 // Only the embedded recovery page can request a start.
 #[tauri::command]
 async fn connect(
     window: WebviewWindow,
     start: bool,
     proof: Option<String>,
+    action: Option<String>,
 ) -> Result<Option<Value>, String> {
     if window.label() != "main" || !window.url().is_ok_and(|url| recovery(&url)) {
         return Err("NOT_RECOVERY_PAGE".into());
@@ -171,7 +202,14 @@ async fn connect(
             if !start {
                 return Err("RUNTIME_PLAN_CHANGED".to_owned());
             }
-            updates::service::legacy(&runtime_dir, Some(&id))?;
+            if action.as_deref() == Some("update") {
+                if !valid_plan_id(&id) {
+                    return Err("RUNTIME_PLAN_CHANGED".to_owned());
+                }
+                cli(&runtime_dir, &["service", "update", "--apply", &id])?;
+            } else {
+                updates::service::legacy(&runtime_dir, Some(&id))?;
+            }
         }
         cli(&runtime_dir, &[if preview { "start" } else { "status" }])
     })
@@ -184,12 +222,30 @@ async fn connect(
         .await
         .map_err(|_| "RUNTIME_UNAVAILABLE")?;
     }
-    let endpoint = match reply.and_then(|value| portal_url(&value)) {
+    let value = match reply {
         Err(code) if dev && code == "SERVER_NOT_RUNNING" => {
             return Err("DEV_SERVER_REQUIRED".into())
         }
         result => result?,
     };
+    let endpoint = match portal_url(&value) {
+        Err(code) if dev && code == "SERVER_NOT_RUNNING" => {
+            return Err("DEV_SERVER_REQUIRED".into())
+        }
+        result => result?,
+    };
+    if !dev && needs_service_update(&value, CURRENT) {
+        let offer = tauri::async_runtime::spawn_blocking(move || {
+            cli(&runtime, &["service", "update", "--plan"])
+                .ok()
+                .and_then(|plan| service_update_offer(&plan))
+        })
+        .await
+        .map_err(|_| "RUNTIME_UNAVAILABLE")?;
+        if let Some(offer) = offer {
+            return Ok(Some(offer));
+        }
+    }
     let mut url = endpoint.url.clone();
     if dev {
         if std::env::var("CAMP_DEV_INSTANCE").as_deref() != Ok(endpoint.instance.as_str()) {
@@ -429,6 +485,44 @@ mod tests {
         assert_eq!(
             portal_url(&reply).err().as_deref(),
             Some("CONTROL_VERSION_MISMATCH")
+        );
+    }
+
+    #[test]
+    fn service_update_detection_and_offer_validation() {
+        let older = json!({"data": {"status": "running", "version": "0.1.5"}});
+        let same = json!({"data": {"status": "running", "version": "0.1.8"}});
+        assert!(needs_service_update(&older, "0.1.8"));
+        assert!(!needs_service_update(&same, "0.1.8"));
+        assert!(!needs_service_update(&json!({"data": {}}), "0.1.8"));
+
+        let plan_id = "a".repeat(64);
+        let plan = json!({
+            "data": {
+                "unchanged": false,
+                "planId": plan_id,
+                "port": 18189,
+                "from": {"version": "0.1.5"},
+                "to": {"version": "0.1.8"}
+            }
+        });
+        assert_eq!(
+            service_update_offer(&plan),
+            Some(json!({
+                "kind": "update",
+                "planId": plan_id,
+                "from": "0.1.5",
+                "to": "0.1.8",
+                "port": 18189
+            }))
+        );
+        assert_eq!(
+            service_update_offer(&json!({"data": {"unchanged": true, "planId": plan_id, "port": 18189, "from": {"version": "0.1.8"}, "to": {"version": "0.1.8"}}})),
+            None
+        );
+        assert_eq!(
+            service_update_offer(&json!({"data": {"unchanged": false, "planId": "short", "port": 18189, "from": {"version": "0.1.5"}, "to": {"version": "0.1.8"}}})),
+            None
         );
     }
 }

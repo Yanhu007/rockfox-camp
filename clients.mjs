@@ -1078,7 +1078,11 @@ export function managedCodexCatalogPath(home, provider, path) {
   return resolve(path) === resolve(standard) ? standard : null;
 }
 
-async function syncCodexCatalog({ url, home, changedKeys, getCatalog, beforeCodexSync, dryRun }) {
+function targetSupported(target, isProviderSupported) {
+  return target.provider === 'unified' || !isProviderSupported || isProviderSupported(target.provider) !== false;
+}
+
+async function syncCodexCatalog({ url, home, changedKeys, getCatalog, beforeCodexSync, dryRun, isProviderSupported }) {
   const codexDir = join(home, '.codex');
   const configPath = join(codexDir, 'config.toml');
   let text;
@@ -1106,6 +1110,9 @@ async function syncCodexCatalog({ url, home, changedKeys, getCatalog, beforeCode
   const baseUrl = /^base_url\s*=\s*"([^"]+)"/m.exec(section)?.[1];
   const target = baseUrl ? parseGatewayTarget(baseUrl, url) : null;
   if (!target) return { client: 'codex', updated: false, reason: 'different_gateway' };
+  if (!targetSupported(target, isProviderSupported)) {
+    return { client: 'codex', updated: false, reason: 'provider_unsupported' };
+  }
   if (!targetAffected(target, changedKeys)) {
     return { client: 'codex', updated: false, reason: 'unaffected' };
   }
@@ -1139,7 +1146,7 @@ async function syncCodexCatalog({ url, home, changedKeys, getCatalog, beforeCode
   };
 }
 
-async function syncVSCodeCatalog({ url, home, platform, env, changedKeys, getCatalog, dryRun }) {
+async function syncVSCodeCatalog({ url, home, platform, env, changedKeys, getCatalog, dryRun, isProviderSupported }) {
   const vscodePath = vscodeModelsPath(home, platform, env);
   let raw;
   try { raw = await readFile(vscodePath, 'utf8'); }
@@ -1158,7 +1165,7 @@ async function syncVSCodeCatalog({ url, home, platform, env, changedKeys, getCat
     const urls = [...new Set(group.models.map(item => item?.url).filter(Boolean))];
     if (urls.length !== 1) return null;
     const target = parseGatewayTarget(urls[0], url);
-    if (!target || !targetAffected(target, changedKeys)) return null;
+    if (!target || !targetSupported(target, isProviderSupported) || !targetAffected(target, changedKeys)) return null;
     const targetLabel = target.account ? `${target.provider}/${target.account}` : target.provider;
     return { target, url: urls[0], targetLabel, cacheKey: `${target.provider}:${target.account || ''}` };
   });
@@ -1220,12 +1227,13 @@ export async function syncClientModelCatalogs({
   dryRun = false,
   changedKeys = null,
   getCatalog,
+  isProviderSupported,
   beforeCodexSync,
   withSyncLock = (_client, operation) => operation(),
 }) {
   const settled = await Promise.allSettled([
-    withSyncLock('codex', () => syncCodexCatalog({ url, home, changedKeys, getCatalog, beforeCodexSync, dryRun })),
-    withSyncLock('vscode', () => syncVSCodeCatalog({ url, home, platform, env, changedKeys, getCatalog, dryRun })),
+    withSyncLock('codex', () => syncCodexCatalog({ url, home, changedKeys, getCatalog, beforeCodexSync, dryRun, isProviderSupported })),
+    withSyncLock('vscode', () => syncVSCodeCatalog({ url, home, platform, env, changedKeys, getCatalog, dryRun, isProviderSupported })),
     inspectClaudeSync({ url, home, platform, env }),
   ]);
   const results = settled.map((result, index) => result.status === 'fulfilled' ? result.value : {

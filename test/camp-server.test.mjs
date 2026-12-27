@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { startCampServer } from '../packages/server/runtime.mjs';
-import { configureCodex, vscodeModelsPath } from '../clients.mjs';
+import { configureCodex, syncClientModelCatalogs, vscodeModelsPath } from '../clients.mjs';
 import { ProxyError, readGatewayKey } from '../state.mjs';
 import { clientKey } from '../clientIdentity.mjs';
 import { callCamp, CONTROL_FILE } from '../packages/control-client/index.mjs';
@@ -305,6 +305,61 @@ test('candidate checks preview synchronization without writing and require insta
   assert.equal(f.providers.starts, 2);
   assert.equal(await readFile(config.catalogPath, 'utf8'), before);
   assert.deepEqual((await invoke('overview')).clientHub.members.map(item => item.id), ['codex']);
+});
+
+test('candidate validation and catalog sync ignore platform-disabled m365 entries on darwin', async t => {
+  const f = await fixture(t);
+  const first = await startCampServer({ ...f, platform: 'darwin' });
+  t.after(first.close);
+  const port = Number(new URL(first.url).port);
+  const vscodeFile = vscodeModelsPath(f.home, 'darwin', f.env);
+  await mkdir(dirname(vscodeFile), { recursive: true });
+  const initialGroups = [
+    {
+      name: 'M365 Claude Local',
+      vendor: 'customendpoint',
+      models: [{ id: 'claude-sonnet', name: 'Claude Sonnet', url: `${first.url}/m365/v1/chat/completions` }],
+    },
+  ];
+  const rawBefore = `${JSON.stringify(initialGroups, null, 2)}\n`;
+  await writeFile(vscodeFile, rawBefore);
+  const requestedProviders = [];
+  const syncResult = await syncClientModelCatalogs({
+    url: first.url,
+    home: f.home,
+    platform: 'darwin',
+    env: f.env,
+    dryRun: true,
+    isProviderSupported: provider => provider !== 'm365',
+    getCatalog: async provider => {
+      requestedProviders.push(provider);
+      throw new ProxyError('M365_PROVIDER_DISABLED', 503);
+    },
+  });
+  assert.deepEqual(requestedProviders, []);
+  const vscodeRow = syncResult.results.find(row => row.client === 'vscode');
+  assert.equal(vscodeRow.skipped, undefined);
+  assert.equal(vscodeRow.failed, undefined);
+  assert.equal(await readFile(vscodeFile, 'utf8'), rawBefore);
+
+  await first.close();
+  const candidate = await startCampServer({
+    ...f,
+    platform: 'darwin',
+    port,
+    validate: true,
+    providers: {
+      ...f.providers,
+      isSupported: provider => provider !== 'm365',
+      models: async (provider, ...rest) => {
+        if (provider === 'm365') throw new ProxyError('M365_PROVIDER_DISABLED', 503);
+        return f.providers.models(provider, ...rest);
+      },
+    },
+  });
+  t.after(candidate.close);
+  assert.equal((await serviceStatus({ directory: f.directory })).status, 'validating');
+  assert.equal(await readFile(vscodeFile, 'utf8'), rawBefore);
 });
 
 test('candidate probes read every catalog page privately and reject stale data without recovering a saved job', async t => {

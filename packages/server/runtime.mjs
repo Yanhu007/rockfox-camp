@@ -10,13 +10,14 @@ import { acquireControl } from './control.mjs';
 import { systemActions } from './system.mjs';
 import { SERVICE_NAME } from '../bootstrap/startup.mjs';
 
-function catalogSync({ gateway, key, home, platform, env, audit, notify }) {
+function catalogSync({ gateway, key, home, platform, env, audit, notify, providers }) {
   const getCatalog = (provider, account) => fetchCompleteCatalog({
     url: gateway.url, key, provider, account: account || null, source: 'admin', timeoutMs: 30_000,
   });
+  const isProviderSupported = provider => providers?.isSupported?.(provider) !== false;
   return createCatalogSyncCoordinator({
     runSync: changedKeys => syncClientModelCatalogs({
-      url: gateway.url, home, platform, env, changedKeys, getCatalog, beforeCodexSync: gateway.beforeCodexSync,
+      url: gateway.url, home, platform, env, changedKeys, getCatalog, isProviderSupported, beforeCodexSync: gateway.beforeCodexSync,
       withSyncLock: gateway.withSyncLock,
     }),
     onUpdated: async result => {
@@ -75,7 +76,8 @@ async function validateCandidate({ gateway, key, home, platform, env, providers 
     const catalog = await getCatalog('unified');
     if (!catalog.complete || !catalog.models.length) throw new ProxyError('RUNTIME_CATALOG_FAILED', 409);
   }
-  const preview = await syncClientModelCatalogs({ url, home, platform, env, getCatalog, dryRun: true });
+  const isProviderSupported = provider => providers.isSupported?.(provider) !== false;
+  const preview = await syncClientModelCatalogs({ url, home, platform, env, getCatalog, isProviderSupported, dryRun: true });
   if (preview.results.some(row => row.failed || row.skipped
     || ['invalid_json', 'invalid_catalog_path', 'provider_missing'].includes(row.reason))) {
     throw new ProxyError('RUNTIME_SYNC_CHECK_FAILED', 409);
@@ -119,7 +121,7 @@ export async function startCampServer({
       validating: validate, development,
     });
     if (validate) await validateCandidate({ gateway, key: state.key, home, platform, env, providers });
-    coordinator = catalogSync({ gateway, key: state.key, home, platform, env, audit, notify });
+    coordinator = catalogSync({ gateway, key: state.key, home, platform, env, audit, notify, providers });
     const startRefresh = () => {
       if (!development) providers.setCatalogChangeListener(({ changedKeys }) => coordinator.enqueue(changedKeys));
       providers.startCatalogRefresh();

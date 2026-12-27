@@ -28,16 +28,29 @@ const notices = {
 };
 
 async function connect(requestStart) {
-  const proof = requestStart ? previousPlan : null;
+  const pending = requestStart ? previousPlan : null;
+  const proof = pending?.id ?? null;
+  const action = pending?.kind ?? null;
   previousPlan = null;
   start.hidden = retry.hidden = true;
   start.textContent = '启动本机服务';
-  heading.textContent = proof ? '正在切换本机服务…' : requestStart ? '正在启动本机服务…' : '正在连接本机服务…';
-  detail.textContent = '正在检查这台电脑上运行的 Camp。';
+  heading.textContent = action === 'update' ? '正在升级本机服务…'
+    : proof ? '正在切换本机服务…'
+      : requestStart ? '正在启动本机服务…' : '正在连接本机服务…';
+  detail.textContent = action === 'update'
+    ? '正在备份状态、核验新版服务并切换端口。'
+    : '正在检查这台电脑上运行的 Camp。';
   try {
-    const offer = await window.__TAURI__.core.invoke('connect', { start: requestStart, proof });
-    if (offer?.planId) {
-      previousPlan = offer.planId;
+    const offer = await window.__TAURI__.core.invoke('connect', { start: requestStart, proof, action });
+    if (offer?.planId && offer.kind === 'update') {
+      previousPlan = { id: offer.planId, kind: 'update' };
+      heading.textContent = `本机服务仍为旧版 ${offer.from}`;
+      detail.textContent = `当前桌面应用为 ${offer.to}。确认后会在原端口 ${offer.port} 将本机服务升级至 ${offer.to}，保留账户与配置；过程会短暂中断模型接入。`;
+      start.textContent = `升级至 ${offer.to} 并打开`;
+      start.hidden = retry.hidden = false;
+      start.focus();
+    } else if (offer?.planId) {
+      previousPlan = { id: offer.planId, kind: 'legacy' };
       heading.textContent = `旧版 Camp ${offer.version} 仍在运行`;
       detail.textContent = '切换会正常停止旧服务，在原端口启动新版。'
         + (offer.transferStartup ? '登录自启将转到新版。' : '')
