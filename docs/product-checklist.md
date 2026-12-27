@@ -24,13 +24,24 @@
 - [ ] **W5 · App 生命周期与覆盖升级（M4.5、M4.5d）** 待一次性 Windows x64 环境。按[共同通过标准](#生命周期与更新共同通过标准)验证签名 NSIS、覆盖升级、重开、回退和卸载；另实测双击全新安装、同版重装以及托盘仍在运行时覆盖，确认不需点击且只重开一次。不替换本机日常应用。W5.2 和 M4.5d.5 的隔离验证不替代签名升级。
 - [ ] **M4.4c.9 · 全新 Windows 恢复** 待条件：干净的 Windows x64 主机或一次性系统环境。当前未找到 Windows Sandbox、`wsb` 或 `Get-VM` 入口。按[恢复入口](release-and-updates.md#新电脑恢复发布环境)在无旧机文件和登录缓存的环境恢复发版工具，核实不重建密钥、不触发发布。已有开发机的模拟安装不作通过依据。
 
-### macOS ARM64 · 待上机
+### macOS ARM64 · 本机
 
-- [ ] **M0.5 · 基线** 验证 WKWebView、系统浏览器授权回调、独立 Node、菜单栏、签名依赖及 M365 平台提示；复核选型与工作量。
-- [ ] **N4-macOS** 在 Mac 上实测用户 plist 的权限和 `plutil` 回读、LaunchAgent 登录加载、系统确认弹窗和 Finder、CLI 与桌面应用混装及回退。跨平台路径、登记识别和 WebKit 用例不替代原生验收。
-- [ ] **A3 · 桌面交互（M3.4）** 在 Apple Silicon 真机覆盖与 W3 相同的输入、窗口、辅助功能、通知和恢复场景；记录菜单到可交互、隐藏窗口还原 P95，分别对照 100 ms、500 ms。
-- [ ] **A4 · 客户端** 用与 W4.2 相同的[制品驱动](../test/verify-client-artifacts.mjs)补验 Codex CLI 并复核当前版本，按[六客户端实机验收](#六客户端实机验收)的 macOS ARM64 列逐项完成。历史下载和解包不代表已启动应用。
-- [ ] **A5 · App 生命周期与覆盖升级（M4.5、M4.5d）** 按[共同通过标准](#生命周期与更新共同通过标准)核验公证 DMG 安装、更新、混装和恢复；在 Finder 确认仅显示左侧 Rockfox Camp、右侧 Applications 和中间的右箭头。另查 Gatekeeper、可写安装位置、LaunchAgent 交接及重开后的签名。
+2026-12-26，macOS 27.3（26C62），Apple Silicon。正式版为 [v0.1.5](https://github.com/Yanhu007/rockfox-camp/releases/tag/v0.1.5) `faa1f64`。开发版 `77ca633` 的沉浸式标题栏和 DMG 布局未随该版交付。测试使用临时用户目录、模拟供应商和独立端口；真实授权由用户本人完成，未发起真实推理。
+
+- [x] **M0.5 · 基线** 已装 App 与原端口上的服务均为 `faa1f64`。App 和内置独立 Node `v24.24.0` 均为 ARM64，签名团队一致；Node 摘要及 72 个公共文件的合并摘要与发布记录一致。无外部 Node 时 `doctor` 可运行，未加载 M365 Broker。[WKWebView 驱动](../apps/desktop/examples/webview.rs)验证菜单栏、单实例、设置与工作台，另核对 M365 仅限 Windows 的提示和禁用入口。用户确认正式版 GitHub 授权只打开一次系统验证页，完成后自动刷新且目标账户正确。保留 Tauri、WKWebView 与内置 Node 选型，无需另建桌面前端或 macOS Broker；余下工作按以下场景验收。
+- [x] **N4-macOS.1 · 登录启动链** [原生登录启动验收](../test/startup.test.mjs)核对临时用户 plist 的 `0600` 权限、`plutil` 回读、旧定义与过期操作拒绝。经授权，以随机标签在当前图形会话加载临时副本，`RunAtLoad` 只运行一次，固定启动器收到正确状态目录且无额外参数，正常退出后卸载并确认无残留。未注销用户。
+- [x] **N4-macOS.2 · 混装与回退** `0.1.3`、`0.1.4`、`0.1.5` 标签重建的 CLI 归档和公共载荷摘要均匹配各自正式清单。`0.1.5` 及开发版各用独立标识、未签名 Release App 和隔离 CLI [双顺序混装](../test/verify-desktop-package.mjs)：共享实例、跟踪同一任务、退出后查询、`0.1.4` 服务升级与回退、移除来源后保留身份及实例。未替换日常安装。
+- [x] **N4-macOS.3 · 本机服务与登录项切换** 2026-12-27，确认旧 `rockfox-ms-llm-gateway` 的 `cli.mjs serve` 在上次仅卸载当前会话任务后再次占用 `18189`。它不是受管旧版，未走自动交接。经用户授权，核实旧服务空闲并正常停止，通过已安装的 `0.1.5` 登记并加载 `com.rockfox.camp.server`。`plutil` 回读、权限 `0600`、受管开关和进程身份一致，`faa1f64` 在原端口仅有一个监听实例。系统回读旧登录项 `com.kosmos.copilot-llm-proxy` 为 `disabled`，保留原文件和数据，未改变菜单栏自启。
+- [ ] **N4-macOS** 待下一次正常登录确认新版自动加载、旧版不再抢占端口；另验工作台触发的系统确认弹窗、取消不写入及 Finder 打开正确目录。本次 CLI 确认与当前会话加载不替代这些操作。
+- [x] **A3.1 · 窗口与响应** [原生取样](ci-and-release.md#原生窗口响应取样)分别取 20 个热态样本，菜单到页面可交互 / 隐藏窗口还原 P95：`0.1.5` 同源调试驱动 **35.0 / 71.7 ms**，开发版 **36.8 / 73.5 ms**，均在 100 / 500 ms 建议值内。核对最小化、125% 缩放、关闭隐藏、重连与单次模拟会话。设置页在 Chromium 和 WebKit 通过焦点与恢复检查，WebKit 按实际键盘偏好使用 Option+Tab。
+- [ ] **A3 · 桌面交互（M3.4）** 待实测系统输入法选词与取消、菜单栏键盘操作、跨屏缩放与贴靠、VoiceOver、通知实际展示与返回。开发版标题栏另见 M3.4g-macOS。
+- [x] **A4.1 · 目录与只读检测** [正式探测器](../clientRegistry.mjs)在临时主目录列出六项，四个系统级应用已核对标识、签名团队和版本。未扫描日常用户的安装或扩展目录；检测后个人列表仍为空，`client-hub.json` 权限 `0600`。逐项结果见下表。
+- [x] **A4.2 · 官方制品** 经授权用 `0.1.5` [制品驱动](../test/verify-client-artifacts.mjs)完成六项临时下载、校验和复检。四个桌面包核对固定 SHA-256、签名、Gatekeeper 和版本；Codex CLI `0.179.0` 核对官方归档 SHA-256，`agy 1.6.4` 核对官方 SHA-512 和 Google 签名。未启动下载的客户端。
+- [ ] **A4 · 客户端** 在独立测试账户按[六客户端实机验收](#六客户端实机验收)完成接入、交互就绪、可归属的原生终态与失败恢复。制品核验与正在运行的进程均不能证明已接入。
+- [x] **A5.1 · 安装身份与布局** 正式 DMG 摘要、签名、公证票据及 Gatekeeper 通过；从只读挂载卷复制的 App 与日常安装的主程序、Node 字节一致，应用及父目录可写。`0.1.5` 有 Applications 链接，缺少箭头背景及 `.DS_Store`。开发版独立测试包已通过[布局检查](../scripts/macos-dmg.py)，未冒充正式包。
+- [x] **A5.2 · 签名副本覆盖** [离线演练](ci-and-release.md#桌面应用更新验收)使用代次 `51933326292` 的签名指针和正式更新包，实际 Tauri 更新器分别覆盖 `0.1.3`、`0.1.4` 的临时签名副本至 `0.1.5`。损坏包被拒绝且旧载荷不变；覆盖后通过深度验签、Gatekeeper、应用与服务版本、源码和逐文件摘要检查。两份输入和日常安装的主程序摘要均未改变。使用模拟应用上下文，不含自动重开。
+- [x] **A5.3 · 服务交接** [独立进程](../test/verify-legacy-update.mjs)验证 `0.1.3` → `0.1.5` 旧进程退出、激活失败恢复、原端口交接和状态隔离；[同目录演练](../test/verify-cli-package.mjs)验证 `0.1.4` → `0.1.5` 升级、回退、修复与卸载后的数据保留。登录登记为替身。
+- [ ] **A5 · App 生命周期与覆盖升级（M4.5、M4.5d）** 按[共同通过标准](#生命周期与更新共同通过标准)在一次性环境串联签名安装、双顺序混装、应用内更新、重开验签、LaunchAgent 交接、异常恢复和卸载；核对 Finder 仅显示左侧 Rockfox Camp、右侧 Applications 和中间的右箭头。从 `0.1.5` 发起的正式升级待更高签名版本。
 
 ### 暂缓的真机组合
 
@@ -45,12 +56,12 @@
 
 | 客户端 | Windows x64 · 本机 | macOS ARM64 | Windows ARM64 | macOS x64 |
 |---|---|---|---|---|
-| ChatGPT / Codex | Store `26.1218.6710.0`，签名、注册和运行中状态已确认；本版接入、聚焦、正常重启与恢复待验 | 待验 | Hold | Hold |
-| Codex CLI | 已验签的 `0.131.0` 副本通过版本探测；独立新会话与恢复待验 | 待验 | Hold | Hold |
-| Claude Desktop | 标准安装位置和 Appx 未检出；[官网](https://claude.com/download)提供安装器和 Store，[MSIX](https://support.claude.com/en/articles/12622703-deploy-claude-desktop-for-windows) 也是官方渠道。x64 EXE 和 MSIX 均重定向至 `downloads.claude.ai` 的 `20.3155.1`，响应 200。安装、接入和恢复待验 | 待验 | Hold | Hold |
-| VS Code Copilot | 微软签名用户版 `1.151.0`、系统版 `1.143.1` 分别检出内置 `GitHub.copilot-chat` `0.79.0`、`0.71.0`，未将共存的 `1.151.1` 目录当作活动版本。扩展启用、原生建组、密钥、接入与恢复待验 | 待验 | Hold | Hold |
-| Google Antigravity App | Google 签名 `2.43.1`，检测时未运行；接入、启动与恢复待验 | 待验 | Hold | Hold |
-| Google Antigravity CLI | Google 签名的 `agy 1.6.1` 副本通过探测，`--version` 和 `--help` 核实版本与 `--no-server`；新会话与恢复待验 | 待验 | Hold | Hold |
+| ChatGPT / Codex | Store `26.1218.6710.0`，签名、注册和运行中状态已确认；本版接入、聚焦、正常重启与恢复待验 | 系统版 `26.1218.51550` 运行中；隔离制品 `26.1215.41732`。接入、聚焦、确认重启和恢复待验 | Hold | Hold |
+| Codex CLI | 已验签的 `0.131.0` 副本通过版本探测；独立新会话与恢复待验 | 隔离制品 `0.179.0` 已复检；临时用户未预装。接入、新会话和恢复待验 | Hold | Hold |
+| Claude Desktop | 标准安装位置和 Appx 未检出；[官网](https://claude.com/download)提供安装器和 Store，[MSIX](https://support.claude.com/en/articles/12622703-deploy-claude-desktop-for-windows) 也是官方渠道。x64 EXE 和 MSIX 均重定向至 `downloads.claude.ai` 的 `20.3155.1`，响应 200。安装、接入和恢复待验 | 系统版 `20.3155.1` 运行中；隔离制品 `19.39161.4`。接入、聚焦、确认重启和恢复待验 | Hold | Hold |
+| VS Code Copilot | 微软签名用户版 `1.151.0`、系统版 `1.143.1` 分别检出内置 `GitHub.copilot-chat` `0.79.0`、`0.71.0`，未将共存的 `1.151.1` 目录当作活动版本。扩展启用、原生建组、密钥、接入与恢复待验 | 系统版 `1.151.1` 运行中，检出内置 `GitHub.copilot-chat 0.79.0`；同版制品通过。扩展启用、原生建组、密钥、接入和恢复待验 | Hold | Hold |
+| Google Antigravity App | Google 签名 `2.43.1`，检测时未运行；接入、启动与恢复待验 | 系统版 `2.42.0` 检测时未运行，同版制品通过。接入、启动和恢复待验 | Hold | Hold |
+| Google Antigravity CLI | Google 签名的 `agy 1.6.1` 副本通过探测，`--version` 和 `--help` 核实版本与 `--no-server`；新会话与恢复待验 | `agy 1.6.4` 隔离制品已复检；临时用户未预装。接入、新会话和恢复待验 | Hold | Hold |
 
 历史制品证据：macOS ARM64 曾在临时目录核对 ChatGPT `26.1215.41732`、Claude `19.39161.4`、VS Code `1.151.1`、Antigravity App `2.42.0`、`agy 1.6.1`。不含 Codex CLI，不代替 A4。
 
@@ -146,7 +157,7 @@
 - [x] **M3.4d** [原生窗口](../apps/desktop/src/lib.rs)已在前台时不重复显示和抢焦。Windows x64 实测隐藏、最小化、125% 缩放和恢复原页，派发与页面反馈分别计时。[较早的 macOS Intel 样本](https://github.com/Yanhu007/rockfox-camp/actions/runs/50865790688/job/156999600398)菜单 P95 为 137.8 ms，高于建议的 100 ms；[ARM64 样本](https://github.com/Yanhu007/rockfox-camp/actions/runs/50865790688/job/156999600470)为 59.8 ms。两者都不是本次优化后的结论。
 - [x] **M3.4e** [Windows 沉浸式标题栏](deployment.md#桌面设置)将品牌、页名、操作与窗控合并为 48 px 顶栏。Windows x64 [WebView2 驱动](../apps/desktop/examples/webview.rs)验证恢复页、设置、工作台、390 px 窄窗、最大化状态同步、最小化、关闭隐藏、重连与本地命令隔离。另用 Chromium 模拟桌面壳，检查七页在 312–1160 px 的 11 档宽度。未将拖动区域样式检查视为跨显示器拖动或 Windows 11 悬停贴靠验收。
 - [x] **M3.4f** 接入更新菜单后，本地 Windows x64 [原生驱动](../test/verify-desktop.mjs)完成 20 次热态取样：菜单到页面交互 P95 为 71.3 ms，窗口还原 P95 为 216.0 ms。调试驱动使用临时用户和模拟服务，不替代其他架构及真实系统通知验收。
-- [ ] **M3.4g · macOS 沉浸式标题栏** 2026-12-26，Apple Silicon [WKWebView 隔离驱动](../apps/desktop/examples/webview.rs)验证恢复页、设置页和工作台共用 48 px 顶栏、左侧窗控留白、390 px 窄窗、125% 缩放、模拟双击切换原生最大化与还原、最小化、关闭隐藏及重连。通过 AppKit 和 WKWebView 各自读取边界，核对 100% 缩放时原生红绿灯与网页顶栏内容的中心线均距顶部 24（误差不超过 1 点）。用户提供的 Apple Silicon 原生开发版恢复页截图确认红绿灯、Logo 和品牌名目视对齐，无独立标题条。Playwright 另验证工作台七页各五档宽度（312–1160 px），截图仅含 Web 内容。工作台和设置页原生截图、实际鼠标拖动、全屏切换与红绿灯操作待验；Intel 真机 Hold。
+- [ ] **M3.4g-macOS · macOS 沉浸式标题栏** 2026-12-26，Apple Silicon [WKWebView 隔离驱动](../apps/desktop/examples/webview.rs)验证恢复页、设置页和工作台共用 48 px 顶栏、左侧窗控留白、390 px 窄窗、125% 缩放、模拟双击切换原生最大化与还原、最小化、关闭隐藏及重连。通过 AppKit 和 WKWebView 各自读取边界，核对 100% 缩放时原生红绿灯与网页顶栏内容的中心线均距顶部 24（误差不超过 1 点）。用户提供的 Apple Silicon 原生开发版恢复页截图确认红绿灯、Logo 和品牌名目视对齐，无独立标题条。Playwright 另验证工作台七页各五档宽度（312–1160 px），截图仅含 Web 内容。工作台和设置页原生截图、实际鼠标拖动、全屏切换与红绿灯操作待验；Intel 真机 Hold。
 - [x] **M3.4g** Windows x64 的 [Chromium 与 WebKit 设置页](../test/verify-desktop.mjs)实测检查更新和下载后键盘焦点可恢复。下载按钮消失时回到「检查更新」，不会直接选中「重启并更新」；主动移走焦点则不抢回。覆盖进度、推迟、暂停、安装失败、手动恢复和断网提示，使用模拟系统接口。另在 312–1280 px 七档宽度检查更新就绪和恢复入口并存，未横向溢出，按钮最低文字对比度 11.76:1。
 - [x] **M3.5** [两种顺序与跨端演练](ci-and-release.md#混装与跨入口任务)在 Windows x64 用隔离 npm 全局安装和 Release 程序目录部署通过。CLI 发起 Codex CLI 接入，App 观察同一任务，独立浏览器确认结果，退出 App 后 CLI 仍可查询相同实例和任务。模拟客户端仅下载和新建会话各一次；系统安装包见 M4.2、M4.3。
 - [x] **M3.5a** [同一组控制通道用例](../test/camp-server.test.mjs)在 Windows x64 上分别注入 Windows x64、macOS ARM64 平台参数，逐一验证六项的目录、探测、安装或官方指引、统一路由、一次确认、启动失败、免重装重试和移除后禁止运行。VS Code 用合成组保留原生密钥引用；[扩展检测](../test/clientHub.test.mjs)区分用户目录、内置扩展、旧构建和损坏清单。使用真实临时文件、模拟供应商和安装启动器，未发起推理。

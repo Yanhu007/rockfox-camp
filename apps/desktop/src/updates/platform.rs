@@ -53,7 +53,11 @@ pub async fn verify(directory: &Path, bytes: &[u8]) -> Result<()> {
 
 #[cfg(target_os = "macos")]
 pub async fn verify(directory: &Path, bytes: &[u8]) -> Result<()> {
-    let exe = std::env::current_exe()?;
+    verify_mac_at(&std::env::current_exe()?, directory, bytes).await
+}
+
+#[cfg(target_os = "macos")]
+pub(super) async fn verify_mac_at(exe: &Path, directory: &Path, bytes: &[u8]) -> Result<()> {
     let bundle = exe.ancestors().nth(3).ok_or(Problem::Platform)?;
     let parent = bundle.parent().ok_or(Problem::Platform)?;
     if !exe.ends_with("Rockfox Camp.app/Contents/MacOS/rockfox-camp")

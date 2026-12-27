@@ -297,6 +297,11 @@ fn check(window: &WebviewWindow) -> Result<()> {
         &wait_menu(window, "camp.updates", "Camp")?,
     );
     wait_for(window, "document.querySelector('#runtime')?.textContent.includes('Node.js') && document.querySelector('#service')?.disabled")?;
+    #[cfg(target_os = "macos")]
+    wait_for(
+        window,
+        "document.querySelector('#broker')?.textContent.includes('Microsoft 365 Copilot 仅在 Windows')",
+    )?;
     wait_for(window, "document.querySelector('#appVersion')?.textContent.startsWith('当前桌面应用 ') && document.querySelector('#checkApp').disabled && document.querySelector('#installApp').hidden")?;
     check_caption(window)?;
     window.eval("document.querySelector('#back').click()")?;
@@ -312,6 +317,14 @@ fn check(window: &WebviewWindow) -> Result<()> {
     wait_for(window, "location.pathname === '/admin' && document.querySelector('h1')?.textContent.trim() === '总览'")?;
     #[cfg(any(windows, target_os = "macos"))]
     check_portal_caption(window)?;
+    #[cfg(target_os = "macos")]
+    {
+        window.eval("document.querySelector('[data-view=\"connections\"]').click()")?;
+        wait_for(
+            window,
+            r#"document.querySelector('#addAccountProvider option[value="m365"]:disabled')?.textContent.includes('当前平台不支持')"#,
+        )?;
+    }
     window.eval("document.querySelector('[data-view=\"settings\"]').click()")?;
     wait_for(
         window,

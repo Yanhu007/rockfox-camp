@@ -29,7 +29,8 @@
     "release:production": "node scripts/production/local.mjs",
     "start": "node cli.mjs serve",
     "test": "node --test test/*.test.mjs",
-    "test:browser": "node test/browser.mjs"
+    "test:browser": "node test/browser.mjs",
+    "test:browser:quick": "node test/browser.mjs --scope quick"
   },
   "dependencies": {
     "@azure/msal-node-extensions": "5.3.1"

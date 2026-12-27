@@ -60,6 +60,14 @@ const fixture = {
 async function checkPreferences(browser) {
   const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
   try {
+    let nextControl = 'Tab';
+    if (process.platform === 'darwin' && browser.browserType().name() === 'webkit') {
+      // Probe the system keyboard preference independently of the controls under test.
+      await page.setContent('<input><button>Next</button><input>');
+      await page.locator('input').first().focus();
+      await page.keyboard.press('Tab');
+      if (await page.locator('input:last-child:focus').count()) nextControl = 'Alt+Tab';
+    }
     await page.addInitScript(() => {
       const state = { menu: false, service: true };
       window.writes = [];
@@ -107,7 +115,7 @@ async function checkPreferences(browser) {
     await page.getByRole('button', { name: '检查更新' }).focus();
     await page.keyboard.press('Enter');
     await page.locator('#checkApp:focus:enabled').waitFor();
-    await page.keyboard.press('Tab');
+    await page.keyboard.press(nextControl);
     await page.locator('#downloadApp:focus').waitFor();
     await page.keyboard.press('Enter');
     await page.getByText('正在下载 0.2.0 · 50%').waitFor();
@@ -167,7 +175,7 @@ async function checkPreferences(browser) {
     await page.locator('#cancel:focus').waitFor();
     assert(await page.locator('#service').isDisabled());
     assert(await page.locator('#refresh').isDisabled());
-    await page.keyboard.press('Tab');
+    await page.keyboard.press(nextControl);
     assert(await page.locator('#apply').evaluate(button => button === document.activeElement
       && button.ariaDescribedByElements?.some(el => el.textContent.includes('外部客户端'))));
     await page.keyboard.press('Escape');

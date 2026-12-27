@@ -4,9 +4,25 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { parseArgs } from 'node:util';
 import { chromium, webkit } from 'playwright';
 
-const entry = process.argv[2] ? pathToFileURL(join(process.argv[2], 'server.mjs')) : new URL('../server.mjs', import.meta.url);
+const views = {
+  overview: '总览', clients: '客户端接入', usage: '用量与配额', diagnostics: '请求诊断',
+  settings: '系统信息', models: '模型目录', connections: '供应商连接',
+};
+const { values: { scope, engine }, positionals } = parseArgs({
+  allowPositionals: true,
+  options: { scope: { type: 'string', default: 'full' }, engine: { type: 'string' } },
+});
+const scopes = ['full', 'quick', ...Object.keys(views), 'windows'];
+const engines = [chromium, webkit].filter(item => engine === undefined || item.name() === engine);
+if (positionals.length > 1 || !scopes.includes(scope) || !engines.length) {
+  throw new Error(`Usage: node test/browser.mjs [PACKAGE_DIR] [--scope ${scopes.join('|')}] [--engine chromium|webkit]`);
+}
+const includes = name => scope === 'full' || scope === name;
+const [pkg] = positionals;
+const entry = pkg ? pathToFileURL(join(pkg, 'server.mjs')) : new URL('../server.mjs', import.meta.url);
 const { startGateway } = await import(entry);
 const { ProxyError } = await import(new URL('./state.mjs', entry));
 const root = await mkdtemp(join(tmpdir(), 'rockfox-browser-'));
@@ -28,7 +44,8 @@ let cliInstalled = false;
 let codexInstalled = false;
 let codexStartedAt;
 let largeCatalog = false;
-let hasClaude = false;
+// The full run enables Messages during first-time onboarding, before the model checks.
+let hasClaude = !includes('clients');
 const opened = [];
 function systemFixture() {
   return {
@@ -232,13 +249,13 @@ async function check(browser, viewport) {
   page.on('response', r => {
     if (r.status() >= 400 && ['script', 'stylesheet'].includes(r.request().resourceType())) errors.push(r.url());
   });
-  for (const [view, heading] of Object.entries({
-    overview: '总览', clients: '客户端接入', usage: '用量与配额', diagnostics: '请求诊断',
-    settings: '系统信息', models: '模型目录', connections: '供应商连接',
-  })) {
+  for (const [view, heading] of Object.entries(views)) {
+    if (scope !== 'quick' && !includes(view)) continue;
     await page.goto(`${gateway.url}/admin#${view}`);
     await page.getByRole('heading', { level: 1, name: heading, exact: true }).waitFor();
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), view);
+    if (scope === 'quick') continue;
+    if (view === 'connections') await checkAccountMenu(page);
     if (view === 'settings') await checkServiceSettings(page, macSystem);
     if (view === 'overview') {
       const readMark = async selector => {
@@ -722,6 +739,12 @@ base_url = "${gateway.url}/providers/github-personal/accounts/bob/v1"
       }
     }
   }
+  assert.deepEqual(errors, []);
+  console.log(browser.browserType().name(), viewport.width, scope, 'portal checks passed');
+  await page.close();
+}
+
+async function checkAccountMenu(page) {
   const contrast = await page.locator('.github-accounts-actions button').evaluateAll(buttonContrasts);
   assert.equal(contrast.length, 2);
   assert(contrast.every(ratio => ratio >= 4.5), JSON.stringify(contrast));
@@ -731,9 +754,7 @@ base_url = "${gateway.url}/providers/github-personal/accounts/bob/v1"
   await page.getByRole('button', { name: '确认删除账户' }).waitFor();
   await page.keyboard.press('Escape');
   assert(await menu.locator('summary').evaluate(el => el === document.activeElement));
-  assert.deepEqual(errors, []);
-  console.log(browser.browserType().name(), viewport.width, 'contrast', contrast.map(n => n.toFixed(2)));
-  await page.close();
+  console.log('Account button contrast', contrast.map(n => n.toFixed(2)));
 }
 
 async function checkGitHubRepair(browser) {
@@ -898,15 +919,19 @@ base_url = "${windows.url}/github/v1"
 }
 
 try {
-  for (const engine of [chromium, webkit]) {
-    const browser = await engine.launch();
+  for (const type of engines) {
+    const started = Date.now();
+    const browser = await type.launch();
     try {
-      for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 }]) {
-        await check(browser, viewport);
+      if (scope !== 'windows') {
+        for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 }]) {
+          await check(browser, viewport);
+        }
       }
-      await checkWindows(browser);
-      await checkGitHubRepair(browser);
+      if (includes('windows')) await checkWindows(browser);
+      if (includes('connections')) await checkGitHubRepair(browser);
     } finally { await browser.close(); }
+    console.log(`${type.name()} scope=${scope} completed in ${((Date.now() - started) / 1000).toFixed(1)}s`);
   }
 } finally {
   await gateway.close();

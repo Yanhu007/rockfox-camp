@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join, win32 } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { runPowerShell } from '../windows.mjs';
-import { classifyAgent, classifyTask, launchAgentContent, startupAdapter } from '../packages/bootstrap/startup.mjs';
+import { classifyAgent, classifyTask, launchAgentContent, SERVICE_LABEL, startupAdapter } from '../packages/bootstrap/startup.mjs';
 import { servicePath } from '../packages/bootstrap/dependencies.mjs';
 import { nativeConfirmation } from '../packages/server/system.mjs';
 
@@ -175,26 +175,64 @@ test('Windows task adapter registers, toggles and detects changes without access
     }
   });
 
-async function windowsFixture(t) {
+async function loginFixture(t) {
   const root = await mkdtemp(join(tmpdir(), 'camp login-'));
   t.after(() => rm(root, { recursive: true, force: true, maxRetries: 5 }));
   const slot = join(root, 'versions', 'fixture');
   const folder = join(slot, 'packages', 'bootstrap');
   await mkdir(folder, { recursive: true });
-  await copyFile(process.execPath, join(slot, 'node.exe'));
-  await copyFile('start-camp-server.vbs', join(slot, 'start-camp-server.vbs'));
-  await writeFile(join(slot, 'camp-runtime.json'), '{}');
+  const windows = process.platform === 'win32';
+  await copyFile(process.execPath, join(slot, windows ? 'node.exe' : 'node'));
+  if (windows) {
+    await copyFile('start-camp-server.vbs', join(slot, 'start-camp-server.vbs'));
+    await writeFile(join(slot, 'camp-runtime.json'), '{}');
+  }
   await writeFile(join(folder, 'launcher.mjs'), `
     import { writeFile } from 'node:fs/promises';
+    if (process.platform === 'darwin' && process.env.ROCKFOX_CAMP_HOME !== ${JSON.stringify(root)}) {
+      throw new Error('Unexpected state directory');
+    }
     await writeFile(new URL('started.json', import.meta.url), JSON.stringify(process.argv.slice(2)));
   `);
-  await symlink(slot, join(root, 'current'), 'junction');
+  await symlink(slot, join(root, 'current'), windows ? 'junction' : 'dir');
   return { root, receipt: join(folder, 'started.json') };
 }
 
+test('opt-in macOS launchd loads and removes an isolated RunAtLoad agent', {
+  skip: process.platform !== 'darwin' || process.env.CAMP_TEST_LOGIN_TASK !== '1',
+}, async t => {
+  const { root, receipt } = await loginFixture(t);
+  const label = `${SERVICE_LABEL}.test.${randomUUID()}`;
+  const domain = `gui/${process.getuid()}`;
+  const target = `${domain}/${label}`;
+  const file = join(root, `${label}.plist`);
+  const run = (command, ...args) => execFileSync(command, args,
+    { encoding: 'utf8', timeout: 15_000, stdio: ['ignore', 'pipe', 'pipe'] });
+  const launchctl = (...args) => run('/bin/launchctl', ...args);
+  // Only the temporary copy gets a test label. Never load or unload the product label.
+  await writeFile(file, launchAgentContent(root, root), { mode: 0o600 });
+  run('/usr/bin/plutil', '-replace', 'Label', '-string', label, file);
+  assert.equal(run('/usr/bin/plutil', '-extract', 'Label', 'raw', '-o', '-', file).trim(), label);
+  assert.throws(() => launchctl('print', target), { status: 113 });
+  launchctl('bootstrap', domain, file);
+  try {
+    for (let i = 0; i < 60; i++) {
+      if (/^\s*last exit code = 0$/m.test(launchctl('print', target))) break;
+      await delay(250);
+    }
+    const status = launchctl('print', target);
+    assert(/^\s*last exit code = 0$/m.test(status), 'The login launcher did not exit successfully');
+    assert(/^\s*runs = 1$/m.test(status), 'The login launcher did not run exactly once');
+    assert.deepEqual(JSON.parse(await readFile(receipt, 'utf8')), []);
+  } finally {
+    launchctl('bootout', target);
+    assert.throws(() => launchctl('print', target), { status: 113 });
+  }
+});
+
 test('Windows login shim invokes only the adjacent managed launcher with no external arguments',
   { skip: process.platform !== 'win32' }, async t => {
-    const { root, receipt } = await windowsFixture(t);
+    const { root, receipt } = await loginFixture(t);
     const run = (...args) => execFileSync(join(process.env.SystemRoot, 'System32', 'cscript.exe'),
       ['//NoLogo', join(root, 'current', 'start-camp-server.vbs'), ...args],
       { cwd: root, windowsHide: true, timeout: 15_000, env: { SystemRoot: process.env.SystemRoot, TEMP: root, TMP: root } });
@@ -207,7 +245,7 @@ test('Windows login shim invokes only the adjacent managed launcher with no exte
 test('opt-in Windows scheduler smoke test runs and removes one isolated login task', {
   skip: process.platform !== 'win32' || process.env.CAMP_TEST_LOGIN_TASK !== '1',
 }, async t => {
-  const { root, receipt } = await windowsFixture(t);
+  const { root, receipt } = await loginFixture(t);
   const name = `Rockfox Camp Server - test ${randomUUID()}`;
   const taskRunner = (script, { vars }) => runPowerShell(script, { vars: { ...vars, CAMP_TASK: name } });
   const adapter = startupAdapter(root, { directory: root, taskRunner });

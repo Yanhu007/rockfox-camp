@@ -104,7 +104,17 @@ Cargo 增量复制资源不会清除旧文件。如果开发构建报 `Unexpecte
 
 需要校验真实文件时，把样本 `updater.json` 对应的两份 EXE 和两份 `.app.tar.gz` 放入隔离目录，仅为该测试进程设置 `CAMP_TEST_UPDATE_ASSETS` 为其绝对路径。加 `-- --nocapture` 查看四份文件的 Tauri 验签和 Mac 归档解包结果。此步骤不运行安装器，不是签名覆盖安装。
 
+**macOS 离线覆盖演练**：在独立目录放入从已核验的旧版同架构 DMG 复制的 `Rockfox Camp.app`、同一新批次的签名 `latest.json`、`release.json`、`updater.json` 和 `Rockfox-Camp-<新版本>-macos-<架构>.app.tar.gz`。不要执行旧版或改动清单。装配当前源码的桌面资源后执行：
+
+```sh
+CAMP_TEST_MAC_UPDATE='/absolute/path/to/snapshot' cargo test --locked --manifest-path apps/desktop/Cargo.toml --lib updates::tests::install_signed_mac_update_on_disposable_copy -- --ignored --exact --nocapture
+```
+
+[验收程序](../apps/desktop/src/updates/tests.rs)只读输入，目标固定为新建临时目录内的副本。它使用模拟的应用上下文和真实的更新器，核对签名指针、清单、更新归档、可写位置、Apple 身份及 Gatekeeper，验证损坏包不替换旧版，再覆盖副本并复核签名、版本和服务载荷。不会启动第二个正式 App，也不代替从菜单确认、自动重开、进程交接和重新登录。
+
 已装配桌面资源且备好 Playwright Chromium 和 WebKit 后，执行 `npm run verify:desktop -- --settings`，在原生窗口验收前用两种引擎验证设置页和恢复页。模拟更新、启动项和服务操作；核对键盘焦点、推迟提醒、暂停、断网、服务繁忙、旧版交接确认和未知占用。下载完成不能自动聚焦「重启并更新」，也不能抢走用户已移到别处的焦点。混装驱动默认只需 Chromium。
+
+macOS 的 WebKit 可能按系统键盘偏好跳过按钮。驱动先在独立页面探测 Tab，跳过按钮时改用 Option+Tab；两种方式都要求实际按键能从「检查更新」到「下载更新」、从「取消」到「确认执行」。不修改系统偏好。原生 WKWebView 另核对桌面设置中的 Microsoft 365 平台提示和工作台中禁用的添加入口。
 
 `npm run verify:cli` 的单包演练还覆盖同目录联合更新、前台和忙时拒绝、安装失败恢复、停服升级与回退。跨目录另用 `node test/verify-legacy-update.mjs OLD_ARCHIVE`，只接受可信的 `0.1.4` 之前的内部 CLI 归档及其 `.camp.json`，搭配已装配的新版桌面资源。在临时用户目录用独立进程和动态端口验证旧版载荷、实际进程退出、失败恢复、原端口启动及新旧状态隔离。供应商和登录项使用替身，不运行系统安装器。
 
@@ -126,7 +136,7 @@ Cargo 增量复制资源不会清除旧文件。如果开发构建报 `Unexpecte
 
 应用进程的测试 PATH 不包含外部 Node 或 npm。安装包演练为 CLI、App 和 Server 注入相同的临时用户，不设置 `ROCKFOX_CAMP_HOME`，核实三个入口解析到同一默认目录。单独的开发驱动显式指定隔离状态，以 `--menu-only` 启动，验证窗口初始隐藏、打开设置和返回恢复页。设置页两个开关用替代系统接口验证，不修改测试者的真实登录项。混装演练卸载 CLI 后重开桌面应用，或卸载 App 后用已安装 CLI 查询客户端目录，分别核对本机密钥未改变。
 
-Windows 的[原生任务计划程序验收](../test/startup.test.mjs)默认跳过。只在用户明确授权、具备交互式登录上下文时，为单次 `node --test test/startup.test.mjs` 设置 `CAMP_TEST_LOGIN_TASK=1`。测试注册一个带随机后缀的临时任务，调用无网络测试程序，最后注销并核对任务已移除。不会停止本机服务、操作正式任务或注销系统会话。手动运行验证启动链，不替代一次真实登录。
+[原生登录启动验收](../test/startup.test.mjs)默认跳过。只在用户明确授权、具备交互式登录上下文时，为单次 `node --test test/startup.test.mjs` 设置 `CAMP_TEST_LOGIN_TASK=1`。Windows 注册带随机后缀的任务，核对禁用、启用和手动运行。macOS 只在临时目录生成 plist，换成随机测试标签后通过 `launchctl bootstrap` 加载到当前用户的图形会话，核对 `RunAtLoad`、固定启动器、状态目录和正常退出。两端均使用离线测试程序，结束后移除并核对，不改正式登录项、不停止本机服务、不注销会话。加载测试不替代一次真实登录。
 
 首个入口提供 Server 代码，测试注入临时数据目录、模拟供应商、安装器和终端。已安装的 CLI 预览并执行 Codex CLI 接入，原生菜单和工作台按任务 ID 查看 50% 进度，独立 Chromium 从 CLI 给出的地址进入同一任务。浏览器显示完成，退出桌面应用后再从 CLI 执行 `jobs watch`；核对服务实例、任务 ID、下载和会话次数。真实上游、客户端安装和签名验证不在此演练内。
 
@@ -168,6 +178,16 @@ npm pack --dry-run
 npx --no-install playwright install --only-shell chromium webkit
 npm run test:browser
 ```
+
+`npm run test:browser` 默认依次跑 Chromium 和 WebKit 的桌面、窄屏、模拟 Windows 和 GitHub CLI 修复场景。开发时可缩小范围，不改变 CI 或默认命令：
+
+```sh
+npm run test:browser:quick
+npm run test:browser -- --scope settings
+npm run test:browser -- "$PKG" --scope windows --engine webkit
+```
+
+`quick` 只检查两种宽度的七页加载、标题、横向溢出和脚本错误，不走长交互。`--scope` 也可选 `overview`、`clients`、`usage`、`diagnostics`、`settings`、`models`、`connections`（含 GitHub CLI 修复）或独立的 `windows` 场景。`--engine` 只选 `chromium` 或 `webkit`，省略时跑两者。可选的安装目录和原命令一致，输出标明范围与各引擎耗时。
 
 `npm ci` 按锁文件安装，不能用 `--ignore-scripts` 的结果宣称原生 Broker 可用。`prepack` 会调用构建，但不会运行测试。[构建脚本](../build.mjs)检查根目录 `.mjs`、`admin/app.js`、列出的 `admin/modules/*.js` 的语法及必需资源，不生成 `dist/`，不验证浏览器能否加载模块。需要机器读取归档清单时用 `npm pack --dry-run --json --foreground-scripts=false`，避免构建输出混入 JSON。
 

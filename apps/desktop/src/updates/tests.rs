@@ -34,22 +34,26 @@ fn resolve(pointer: &Pointer, target: &str, local: &Runtime) -> Result<Plan> {
     )
 }
 
-#[test]
-fn signed_feed_selects_the_correct_native_package_without_another_request() {
+fn updater_app(version: &str) -> tauri::App<tauri::test::MockRuntime> {
     use tauri::test::{mock_builder, mock_context, noop_assets};
-    let local = local();
-    let (pointer, _) = pointer();
     let mut context = mock_context(noop_assets());
     context
         .config_mut()
         .plugins
         .0
         .insert("updater".into(), config());
-    context.package_info_mut().version = local.version.parse().unwrap();
-    let app = mock_builder()
+    context.package_info_mut().version = version.parse().unwrap();
+    mock_builder()
         .plugin(tauri_plugin_updater::Builder::new().build())
         .build(context)
-        .unwrap();
+        .unwrap()
+}
+
+#[test]
+fn signed_feed_selects_the_correct_native_package_without_another_request() {
+    let local = local();
+    let (pointer, _) = pointer();
+    let app = updater_app(&local.version);
     for native in ["windows-x64", "windows-arm64", "macos-x64", "macos-arm64"] {
         let plan = resolve(&pointer, native, &local).unwrap();
         let builder = app
@@ -79,6 +83,86 @@ fn signed_feed_selects_the_correct_native_package_without_another_request() {
             println!("Verified offline update: {name}");
         }
     }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires a signed macOS baseline and offline Camp update snapshot"]
+fn install_signed_mac_update_on_disposable_copy() {
+    use std::process::Command;
+    let source = PathBuf::from(std::env::var_os("CAMP_TEST_MAC_UPDATE").unwrap());
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let bundle = root.join("Rockfox Camp.app");
+    let exe = bundle.join("Contents/MacOS/rockfox-camp");
+    let runtime = bundle.join("Contents/Resources/runtime");
+    // The fixture supplies only inputs, never the installation destination.
+    assert!(Command::new("/usr/bin/ditto")
+        .arg(source.join("Rockfox Camp.app"))
+        .arg(&bundle)
+        .status()
+        .unwrap()
+        .success());
+    assert_eq!(exe.canonicalize().unwrap(), exe);
+    let installed = || {
+        let package: Runtime =
+            serde_json::from_slice(&fs::read(runtime.join("package.json")).unwrap()).unwrap();
+        let version = Command::new("/usr/bin/plutil")
+            .args(["-extract", "CFBundleShortVersionString", "raw", "-o", "-"])
+            .arg(bundle.join("Contents/Info.plist"))
+            .output()
+            .unwrap();
+        assert!(version.status.success());
+        assert_eq!(
+            String::from_utf8_lossy(&version.stdout).trim(),
+            package.version
+        );
+        package
+    };
+    let local = installed();
+    let read = |name: &str| fs::read(source.join(name)).unwrap();
+    let (pointer, _) =
+        Pointer::verify(&read("latest.json"), config()["pubkey"].as_str().unwrap()).unwrap();
+    let native = target().unwrap();
+    let plan = pointer
+        .resolve(&read("release.json"), &read("updater.json"), native, &local)
+        .unwrap();
+    let app = updater_app(&local.version);
+    let builder = app
+        .updater_builder()
+        .executable_path(&exe)
+        .configure_client(|_| panic!("unexpected network request"));
+    let update = plugin_update(builder, &pointer, &plan, &local.version).unwrap();
+    let name = installer(&pointer.version, native).replace(".dmg", ".app.tar.gz");
+    let bytes = read(&name);
+    plan.check_bytes(&bytes).unwrap();
+    update.verify(&bytes).unwrap();
+    tauri::async_runtime::block_on(platform::verify_mac_at(&exe, &root, &bytes)).unwrap();
+    assert!(storage::verify_installed(&runtime, &local).unwrap());
+    assert!(update.install(b"corrupted file").is_err());
+    assert!(storage::verify_installed(&runtime, &local).unwrap());
+    update.install(&bytes).unwrap();
+    assert!(Command::new("/usr/bin/codesign")
+        .args(["--verify", "--deep", "--strict"])
+        .arg(&bundle)
+        .status()
+        .unwrap()
+        .success());
+    assert!(Command::new("/usr/sbin/spctl")
+        .args(["--assess", "--type", "execute"])
+        .arg(&bundle)
+        .status()
+        .unwrap()
+        .success());
+    let next = installed();
+    assert_eq!(next.version, plan.identity.version);
+    assert_eq!(next.camp.revision, Some(plan.identity.revision));
+    assert_eq!(next.camp.payload_sha256, plan.identity.payload_sha256);
+    assert!(storage::verify_installed(&runtime, &next).unwrap());
+    println!(
+        "Verified {native} bundle: {} -> {}",
+        local.version, next.version
+    );
 }
 
 #[test]
