@@ -161,6 +161,9 @@ fn check_portal_caption(window: &WebviewWindow) -> Result<()> {
     check_windows_maximize(window)?;
     #[cfg(target_os = "macos")]
     {
+        let initial_size = window.inner_size()?;
+        window.set_size(tauri::LogicalSize::new(640.0, 480.0))?;
+        wait_for(window, "innerWidth <= 660")?;
         for maximized in [true, false] {
             window.eval("document.querySelector('#campTitlebar').dispatchEvent(new MouseEvent('mousedown', { bubbles: true, detail: 2 }))")?;
             let deadline = Instant::now() + Duration::from_secs(5);
@@ -171,6 +174,8 @@ fn check_portal_caption(window: &WebviewWindow) -> Result<()> {
                 thread::sleep(Duration::from_millis(50));
             }
         }
+        window.set_size(initial_size)?;
+        wait_for(window, "innerWidth > 660")?;
     }
     let size = window.inner_size()?;
     window.set_size(tauri::LogicalSize::new(390.0, 640.0))?;

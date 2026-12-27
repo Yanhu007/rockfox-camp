@@ -27,7 +27,6 @@ def build(app, image):
             "format": "UDZO",
             "files": [str(app)],
             "symlinks": {APPLICATIONS: "/Applications"},
-            "hide_extensions": [APP],
             "window_rect": WINDOW_BOUNDS,
             "icon_size": 96,
             "icon_locations": LOCATIONS,
