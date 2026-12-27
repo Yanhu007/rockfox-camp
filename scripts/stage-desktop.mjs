@@ -45,8 +45,8 @@ try {
   await cp(join(desktop, 'ui'), join(gen, 'ui'), { recursive: true });
   await copyFile(join(stage, 'admin', 'camp.svg'), join(gen, 'ui', 'camp.svg'));
   const links = ['https://cli.github.com/', ...CLIENT_REGISTRY.map(client => client.url), ...PROVIDER_DEFINITIONS
-    .filter(provider => provider.kind === 'github')
-    .flatMap(provider => [provider.loginUrl, `https://${provider.host}/login/device`])];
+    .flatMap(provider => provider.kind === 'github' ? [provider.loginUrl, `https://${provider.host}/login/device`]
+      : provider.loginUrl ? [provider.loginUrl] : [])];
   await writeFile(join(gen, 'links.json'), JSON.stringify([...new Set(links)]));
   await mkdir(join(stage, 'apps', 'desktop'), { recursive: true });
   await copyFile(join(desktop, 'monitor.mjs'), join(stage, 'apps', 'desktop', 'monitor.mjs'));

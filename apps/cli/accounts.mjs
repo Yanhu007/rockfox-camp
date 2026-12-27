@@ -7,11 +7,11 @@ function formatAccounts(value) {
     const rows = provider.accounts.map(account => {
       const id = account.login || account.id;
       return `  ${id}${account.label && account.label !== id ? ` · ${account.label}` : ''}`
-        + `${provider.defaultAccount === id ? ' · 默认' : ''} · ${statusLabel(account.state)}`;
+        + `${provider.defaultAccount === id ? ' · 默认' : ''} · ${provider.kind === 'api-key' ? '密钥已保存' : statusLabel(account.state)}`;
     });
     return [`${provider.name || provider.providerId} (${provider.providerId})`,
       ...rows, ...(provider.unassignedAccounts ?? []).map(a => `  ${a.login} · 待分类`),
-      provider.error || (!rows.length && '  未连接')].filter(Boolean).join('\n');
+      provider.error || provider.hostError || (!rows.length && '  未连接')].filter(Boolean).join('\n');
   }).join('\n');
 }
 
@@ -36,6 +36,16 @@ function publicFlow(flow) {
 async function login(context) {
   const { call, interactive, confirm, progress } = context;
   const selected = await target(context, context.name === 'accounts reauth');
+  if (selected.provider === 'zhipu') {
+    const apiKey = process.env.ZHIPU_API_KEY;
+    if (!apiKey?.trim()) {
+      throw Object.assign(new ProxyError('ZHIPU_LOGIN_REQUIRED', 401), {
+        next: '在工作台输入密钥，或为本次命令设置 ZHIPU_API_KEY 后重试。',
+      });
+    }
+    await confirm(`将智谱 API Key 保存到本机私有文件${selected.account ? `并替换 ${selected.account}` : ''}？保存不发送推理请求。`);
+    return publicFlow(await call('accounts.login', { ...selected, apiKey, confirm: true }));
+  }
   await confirm(`开始 ${selected.provider} ${selected.account ? `账户 ${selected.account} 的重新授权` : '登录'}？将打开系统授权界面。`);
   let flow = await call('accounts.login', { ...selected, confirm: true });
   const initialId = flow.id;
@@ -59,7 +69,8 @@ function mutation(verb, question) {
     help: question, flags: 'provider account confirm', ops: ['accounts.list', `accounts.${verb}`],
     async run(context) {
       const selected = await target(context, true);
-      const warning = verb === 'remove' && selected.provider !== 'm365' ? '这会让本机 gh 退出该账户，其他工具也会受影响。' : '';
+      const warning = verb === 'remove' && !['m365', 'zhipu'].includes(selected.provider)
+        ? '这会让本机 gh 退出该账户，其他工具也会受影响。' : '';
       await context.confirm(`${selected.provider} / ${selected.account}：${question}？${warning}`);
       return context.call(`accounts.${verb}`, { ...selected, confirm: true });
     },
@@ -68,7 +79,9 @@ function mutation(verb, question) {
 }
 
 const loginOps = ['accounts.list', 'accounts.login', 'accounts.status'];
-const formatFlow = flow => `${flow.providerId} · ${flow.status}${flow.error ? ` · ${flow.error}` : ''}`;
+const formatFlow = flow => flow.mode === 'api-key' && flow.status === 'complete'
+  ? `${flow.providerId} / ${flow.updatedAccount || flow.addedAccounts[0]} · 密钥已保存，推理未验证`
+  : `${flow.providerId} · ${flow.status}${flow.error ? ` · ${flow.error}` : ''}`;
 export const accountCommands = {
   'providers list': {
     help: '列出供应商及本机支持状态', ops: ['overview'],
@@ -83,7 +96,10 @@ export const accountCommands = {
     run: ({ call, values }) => call('accounts.list', { provider: values.provider, refresh: values.refresh }),
     format: formatAccounts,
   },
-  'accounts login': { help: '添加账户', flags: 'provider confirm', ops: loginOps, run: login, format: formatFlow },
+  'accounts login': {
+    help: '添加账户。智谱从 ZHIPU_API_KEY 读取密钥',
+    flags: 'provider confirm', ops: loginOps, run: login, format: formatFlow,
+  },
   'accounts reauth': { help: '更新指定账户的认证', flags: 'provider account confirm', ops: loginOps, run: login, format: formatFlow },
   'accounts status': {
     help: '查看登录进度', flags: 'provider', ops: ['accounts.list', 'accounts.status'],

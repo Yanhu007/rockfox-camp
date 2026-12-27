@@ -1,19 +1,22 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { EventEmitter } from 'node:events';
 import { loginMicrosoft, microsoftTokenProvider } from '../auth.mjs';
 import { createProviderAccountManager } from '../githubAccounts.mjs';
 import { createProviders } from '../providers.mjs';
+import { clientKey } from '../clientIdentity.mjs';
 import {
   PROVIDER_DEFINITIONS,
   PROVIDER_IDS,
   publicProviderDefinition,
 } from '../providerRegistry.mjs';
 import { startGateway } from '../server.mjs';
-import { createAudit, readM365Accounts, setM365DefaultAccount, writeModelCatalogCache } from '../state.mjs';
+import {
+  createAudit, readGatewayKey, readM365Accounts, setM365DefaultAccount, writeModelCatalogCache, writeProviderAccountState,
+} from '../state.mjs';
 import { startCampServer } from '../packages/server/runtime.mjs';
 import { callCamp } from '../packages/control-client/index.mjs';
 
@@ -39,6 +42,10 @@ function githubStatus(hosts) {
   };
 }
 
+async function missingGithubCli() {
+  throw Object.assign(new Error('GitHub CLI not installed'), { code: 'ENOENT' });
+}
+
 test('provider registry and account manager isolate all GitHub hosts and github.com account classes', async t => {
   const path = await directory(t);
   assert.deepEqual(PROVIDER_IDS, [
@@ -47,6 +54,7 @@ test('provider registry and account manager isolate all GitHub hosts and github.
     'github-emu',
     'github-personal',
     'm365',
+    'zhipu',
   ]);
   assert.deepEqual(
     PROVIDER_DEFINITIONS.filter(provider => provider.kind === 'github').map(provider => provider.host),
@@ -72,6 +80,7 @@ test('provider registry and account manager isolate all GitHub hosts and github.
       return `secret-${hostname}-${account}`;
     },
   });
+
   const state = await manager.all();
   assert.equal(state.providers.length, 4);
   assert.deepEqual(
@@ -107,6 +116,188 @@ test('provider registry and account manager isolate all GitHub hosts and github.
   assert.equal(JSON.parse(persisted).defaults['msft-ghe'], 'shared');
   assert.equal(JSON.parse(persisted).legacyGithub.providerId, 'github-personal');
   manager.close();
+});
+
+test('Zhipu keys use stable local accounts, isolated defaults and explicit replacement', async t => {
+  const state = await directory(t);
+  const signal = new AbortController().signal;
+  const calls = [];
+  const open = () => createProviders(state, {
+    platform: 'win32', run: () => assert.fail('Unexpected gh call'),
+    fetch: async (_url, init) => { calls.push(init.headers.Authorization); return Response.json({}); },
+  });
+  const first = open();
+  const save = (apiKey, account) => first.startProviderLogin('zhipu', signal, { apiKey, account });
+  await assert.rejects(save('bad\nkey'), { code: 'INVALID_ZHIPU_API_KEY' });
+  const [a, b] = await Promise.all([save('fixture-a'), save('fixture-b')]);
+  const [alice] = a.addedAccounts;
+  const [bob] = b.addedAccounts;
+  assert.notEqual(alice, bob);
+  await assert.rejects(save('fixture-b', alice), { code: 'ZHIPU_ACCOUNT_EXISTS' });
+  await assert.rejects(save('fixture-other', 'missing'), { code: 'PROVIDER_ACCOUNT_NOT_FOUND' });
+  assert.equal((await save('fixture-renewed', alice)).updatedAccount, alice);
+  await first.setProviderDefaultAccount('zhipu', bob, signal);
+  first.close();
+
+  const restored = open();
+  t.after(() => restored.close());
+  const list = await restored.providerAccountList('zhipu', signal);
+  assert.equal(list.defaultAccount, bob);
+  assert(!JSON.stringify([a, b, list]).includes('fixture-'));
+  const send = account => restored.send('zhipu', '/responses', { model: 'glm-5.4' }, signal,
+    { 'x-rockfox-provider-account': account });
+  await send();
+  await send(alice);
+  await restored.removeProviderAccount('zhipu', bob, signal);
+  await assert.rejects(send(), { code: 'ZHIPU_DEFAULT_REQUIRED' });
+  await assert.rejects(send(bob), { code: 'PROVIDER_ACCOUNT_NOT_FOUND' });
+  assert.deepEqual(calls, ['Bearer fixture-b', 'Bearer fixture-renewed']);
+  const next = await restored.startProviderLogin('zhipu', signal, { apiKey: 'fixture-c' });
+  assert(!next.addedAccounts.includes(bob));
+  const file = join(state, 'zhipu-accounts.json');
+  assert(!(await readFile(file, 'utf8')).includes('fixture-b'));
+  await writeFile(file, '{broken');
+  await assert.rejects(restored.startProviderLogin('zhipu', signal, { apiKey: 'fixture-next' }),
+    { code: 'ZHIPU_KEY_READ_FAILED' });
+  assert.equal(await readFile(file, 'utf8'), '{broken');
+});
+
+test('missing gh still blocks unified writes for stored or previously discovered GitHub accounts', async t => {
+  const state = await directory(t);
+  const home = await directory(t);
+  await writeProviderAccountState(state, {
+    version: 1, defaults: { 'msft-ghe': 'saved' }, assignments: { 'github.com': { demo: 'github-personal' } },
+  });
+  await writeModelCatalogCache(state, { entries: { 'microsoft-ghe:prior': {
+    provider: 'microsoft-ghe', account: 'prior', checkedAt: new Date().toISOString(), models: [{ id: 'old-model' }],
+  } } });
+  const providers = createProviders(state, {
+    platform: 'darwin', run: missingGithubCli, fetch: async () => assert.fail('Unexpected upstream call'),
+  });
+  const gateway = await startGateway({ directory: state, home, port: 0, env: {}, key: 'fixture', platform: 'darwin',
+    providers, audit: async () => {}, clientHubOptions: { detect: async () => ({ status: 'installed', running: false }) } });
+  t.after(async () => { await gateway.close(); providers.close(); });
+  await gateway.invoke('accounts.login', { provider: 'zhipu', apiKey: 'fixture.private', confirm: true });
+  const catalog = await gateway.invoke('models.list', { provider: 'unified' });
+  assert.equal(catalog.partial, true);
+  assert(catalog.errors.some(row => row.provider === 'microsoft-ghe' && row.code === 'ACCOUNT_DISCOVERY_INCOMPLETE'));
+  for (const provider of ['msft-ghe', 'github-personal']) {
+    assert(catalog.errors.some(row => row.provider === provider && row.code === 'GITHUB_CLI_NOT_FOUND'));
+  }
+  await assert.rejects(gateway.invoke('clients.preview', { client: 'codex', provider: 'unified', launch: false }),
+    { code: 'INCOMPLETE_MODEL_CATALOG' });
+});
+
+test('Zhipu works through the unified gateway without gh and preserves the three native protocols', async t => {
+  const state = await directory(t);
+  const home = await directory(t);
+  const calls = [];
+  const apiKey = 'fixture-zhipu.secret';
+  const completed = 'event:response.completed\ndata:{"type":"response.completed","response":{"status":"completed"}}\n\n';
+  const providers = createProviders(state, {
+    platform: 'darwin', run: missingGithubCli,
+    fetch: async (url, init) => {
+      calls.push({ url, ...init });
+      const body = JSON.parse(init.body);
+      if (body.input === 'reject') return Response.json({ success: false, code: 401, msg: `ignored ${apiKey}` });
+      if (body.stream) return new Response(url.endsWith('/responses') ? completed : 'data: [DONE]\n\n',
+        { headers: { 'content-type': 'text/event-stream' } });
+      return Response.json({ type: 'message', content: [{ type: 'text', text: 'ok' }], stop_reason: 'end_turn' });
+    },
+  });
+  const server = await startCampServer({ directory: state, home, env: {}, platform: 'darwin',
+    port: 0, providers, notify: async () => {},
+    clientHubOptions: { arch: 'arm64', detect: async () => ({ status: 'installed', running: false }) },
+  });
+  t.after(() => server.close());
+  const key = await readGatewayKey(state);
+  const call = (id, input = {}) => callCamp(id, input, { directory: state });
+  const request = (path, body, extra = {}) => fetch(`${server.url}${path}`, {
+    method: body ? 'POST' : 'GET',
+    headers: { 'x-api-key': key, 'content-type': 'application/json', ...extra },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const provider = 'zhipu';
+  assert.equal((await request('/providers/zhipu/v1/models')).status, 401);
+  await assert.rejects(call('accounts.login', { provider, apiKey }), { code: 'PROVIDER_LOGIN_CONFIRMATION_REQUIRED' });
+  await assert.rejects(call('accounts.login', { provider: 'github-personal', apiKey, confirm: true }),
+    { code: 'INVALID_OPERATION_INPUT' });
+  const login = await call('accounts.login', { provider, apiKey, confirm: true });
+  const [account] = login.addedAccounts;
+  const base = `/providers/zhipu/accounts/${account}/v1`;
+  const full = `zhipu/${account}/glm-5.4`;
+  const scoped = await (await request(`${base}/models`)).json();
+  assert.equal(scoped.source, 'preset');
+  assert.deepEqual(scoped.data.find(item => item.id === 'glm-5.4').supported_endpoints,
+    ['/responses', '/v1/messages', '/chat/completions']);
+  const catalog = await (await request('/v1/models')).json();
+  assert.equal(catalog.partial, false, JSON.stringify(catalog.errors));
+  assert(catalog.data.some(item => item.id === full && item.providerAccount === account));
+  const desktop = await call('clients.preview', { client: 'codex', launch: false });
+  assert.equal(desktop.provider, 'unified');
+  assert.equal(desktop.model, full);
+  const client = 'codex-cli';
+  const plan = await call('clients.preview', { client, provider: 'unified', model: full, launch: false });
+  await call('clients.connect', { client, planId: plan.planId, confirm: true });
+  const config = await readFile(join(home, '.codex', 'config.toml'), 'utf8');
+  assert(config.includes(`model = "${full}"`) && config.includes('wire_api = "responses"'));
+  assert(!config.includes(apiKey));
+  const modelFile = await readFile(join(home, '.codex', 'rockfox-copilot_local_unified-models.json'), 'utf8');
+  const codex = JSON.parse(modelFile).models.find(item => item.slug === full);
+  assert.equal(codex.context_window, 512000);
+  assert.deepEqual(codex.supported_reasoning_levels.map(row => row.effort), ['low', 'high', 'max']);
+  const overview = await call('overview');
+  assert.equal(overview.providers.find(row => row.id === 'github-personal').hostError, 'GITHUB_CLI_NOT_FOUND');
+  const summary = overview.providers.find(row => row.id === provider);
+  assert.equal(summary.accounts[0].overallState, 'unverified');
+  assert.equal(summary.healthState, 'unverified');
+  await assert.rejects(call('quota', { provider, account }), { code: 'GITHUB_PROVIDER_REQUIRED' });
+  assert.deepEqual(calls, []);
+
+  const responses = { model: 'glm-5.4', input: 'say ok', store: false, stream: true, reasoning: { effort: 'max' } };
+  const result = await request('/v1/responses', { ...responses, model: full }, { 'x-api-key': clientKey(key, 'codex') });
+  assert.equal(await result.text(), completed);
+  const messages = { model: 'glm-5.3-flash', max_tokens: 32, messages: [{ role: 'user', content: 'say ok' }] };
+  assert.equal((await request(`${base}/messages?beta=true`, messages, {
+    'anthropic-version': '2023-06-01', 'anthropic-beta': 'fixture-beta',
+  })).status, 200);
+  const chat = { model: 'glm-5.4', stream: true, messages: messages.messages, thinking: { type: 'enabled' } };
+  assert.equal(await (await request('/providers/zhipu/v1/chat/completions', chat)).text(), 'data: [DONE]\n\n');
+  assert.deepEqual(calls.map(call => call.url), [
+    'https://open.bigmodel.cn/api/v1/responses',
+    'https://open.bigmodel.cn/api/anthropic/v1/messages?beta=true',
+    'https://open.bigmodel.cn/api/coding/paas/v4/chat/completions',
+  ]);
+  assert.deepEqual(calls.map(call => JSON.parse(call.body)), [responses, messages, chat]);
+  for (const call of calls) {
+    assert.equal(call.headers.Authorization, `Bearer ${apiKey}`);
+    assert.equal(call.headers['x-api-key'], undefined);
+    assert.equal(call.headers['Copilot-Integration-Id'], undefined);
+    assert.equal(call.headers['X-ClientType'], undefined);
+    assert.equal(call.redirect, 'error');
+  }
+  assert.equal(calls[1].headers['anthropic-beta'], 'fixture-beta');
+  assert.equal((await request(`${base}/embeddings`, { model: 'glm-5.4', input: 'test' })).status, 400);
+  assert.equal((await request('/v1/responses', { ...responses, model: 'zhipu/missing/glm-5.4' })).status, 404);
+  assert.equal(calls.length, 3);
+  for (const stream of [false, true]) {
+    const rejected = await request(`${base}/responses`, { ...responses, input: 'reject', stream });
+    assert.equal(rejected.status, 401);
+    assert(!JSON.stringify(await rejected.json()).includes(apiKey));
+  }
+  const logs = await call('logs.list');
+  assert(logs.data.some(row => row.clientId === 'codex' && row.providerAccount === account && !row.githubAccount
+    && row.model === 'glm-5.4' && row.outcome === 'success'));
+  assert(!JSON.stringify([login, overview, scoped, catalog, logs, modelFile, plan, await call('accounts.list')]).includes(apiKey));
+  const latest = async () => (await call('overview')).providers.find(row => row.id === provider).accounts[0];
+  assert.equal((await latest()).overallState, 'auth_error');
+  await call('accounts.login', { provider, account, apiKey: 'fixture-new', confirm: true });
+  assert.equal((await latest()).overallState, 'unverified');
+  await call('accounts.remove', { provider, account, confirm: true });
+  assert.equal((await request(`${base}/responses`, responses)).status, 401);
+  const afterRemoval = await (await request('/v1/models')).json();
+  assert(!afterRemoval.data.some(model => model.id.startsWith('zhipu/')));
+  await server.close();
 });
 
 test('GitHub account login is scoped to the selected provider host and classifies new accounts', async t => {
@@ -404,6 +595,7 @@ test('unified catalog and inference route canonical provider/account/model IDs w
     'github-emu': 'emu-user',
     'github-personal': 'personal-user',
     m365: 'm365-a',
+    zhipu: 'key-1',
   };
   const calls = [];
   const audit = await createAudit(path);
@@ -419,8 +611,7 @@ test('unified catalog and inference route canonical provider/account/model IDs w
       ...publicProviderDefinition(provider),
       defaultAccount: accountMap[provider],
       accounts: [{
-        login: provider === 'm365' ? undefined : accountMap[provider],
-        id: provider === 'm365' ? accountMap[provider] : undefined,
+        [publicProviderDefinition(provider).kind === 'github' ? 'login' : 'id']: accountMap[provider],
         state: 'success',
       }],
       unassignedAccounts: [],
@@ -434,7 +625,7 @@ test('unified catalog and inference route canonical provider/account/model IDs w
     send: async (provider, endpoint, body, _signal, headers, metadata) => {
       metadata.providerId = provider;
       metadata.providerAccount = headers['x-rockfox-provider-account'] || accountMap[provider];
-      metadata.githubAccount = provider === 'm365' ? undefined : metadata.providerAccount;
+      if (publicProviderDefinition(provider).kind === 'github') metadata.githubAccount = metadata.providerAccount;
       calls.push({ provider, endpoint, body, headers });
       return Response.json({ output: [{ content: [{ type: 'output_text', text: 'OK' }] }] });
     },

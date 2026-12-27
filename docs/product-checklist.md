@@ -73,6 +73,9 @@
 
 ### 共用工程与发布
 
+- [x] **GLM · API Key 接入** Windows x64 隔离环境：[账户与网关](../test/providerAccounts.test.mjs)用模拟上游核对密钥隔离、精确路由、Responses、Messages、Chat Completions 与流式终态；[CLI](../test/camp-cli.test.mjs)核对确认和脱敏，[工作台](../test/browser.mjs)在 Chromium、WebKit 核对仅填 API Key、错误重试、更新与移除。不是原生客户端或真实上游验收。
+- [x] **GLM.1 · 仅智谱账户的统一接入** Windows x64 隔离开发版未提供 `gh`，保留原账户重启后统一目录完整，Codex 默认预览列出 3 个 Responses 模型。[双引擎回归](../test/browser.mjs)覆盖从粘贴密钥到「确认接入」；[目录回归](../test/providerAccounts.test.mjs)确认有已保存的 GitHub 默认账户、分类或缓存记录时，发现失败仍阻止写入。未发送真实推理请求。
+- [ ] **GLM · 实机验收** 待获准的智谱密钥和独立环境。Windows x64、macOS ARM64 分别验证 Codex、Claude Code 和其他指定工具的实际调用与计费归属。Windows ARM64、macOS x64 无设备时为 Hold。
 - [ ] **M4.3 · 再分发审查** 核实 Node 和厂商原生库的分发条款及随附声明，特别是 `@azure/msal-node-runtime`。复核 M4.3b 的 5 个 MPL-2.0 组件的源码提供方式和 3 个组合许可，补齐所需声明并留存批准证据。清单对账不等于放行。
 - [ ] **M4.4c.14 · 云签名恢复** 单次授权、超时续跑、签后实装见 M4.4c.14a–e。待获准的签名批次中验证发起机关机后换机授权和持证人真实拒绝；不在日常回归中发起授权。
 - [ ] **M4.4 · 发布放行与撤回推荐** 中断续跑及暂停保护见 M4.4e。还须完成 M4.3，验收更高代次的签名暂停指针、回读、撤回 GitHub Latest 推荐与授权恢复。保留原件；不得用生产撤回来测试。

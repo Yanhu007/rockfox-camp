@@ -146,7 +146,8 @@ test('Windows first writes are private and replacing a file preserves its existi
 
 test('injected GitHub credentials are removed without changing process environment', () => {
   for (const key of ['Path', 'PATH']) {
-    const source = { [key]: 'fixture-bin', GH_TOKEN: 'fixture', GITHUB_TOKEN: 'fixture', Gh_Token: 'fixture' };
+    const source = { [key]: 'fixture-bin', GH_TOKEN: 'fixture', GITHUB_TOKEN: 'fixture', Gh_Token: 'fixture',
+      ZHIPU_API_KEY: 'fixture' };
     assert.deepEqual(githubEnvironment(source), { [key]: 'fixture-bin' });
     assert.equal(source.GH_TOKEN, 'fixture');
     assert.equal(source.GITHUB_TOKEN, 'fixture');

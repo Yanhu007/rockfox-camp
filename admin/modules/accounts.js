@@ -1,11 +1,54 @@
 import {
   ERROR_LABELS,
+  codeBlock,
   emptyState,
   esc,
   icon,
   outcomeLabel,
   relativeTime,
 } from './format.js';
+
+export function zhipuKeyDrawer(provider, account) {
+  return {
+    eyebrow: '智谱开放平台',
+    title: account ? `更新智谱 API Key · ${account}` : '添加智谱 GLM',
+    body: `<form id="provider-key-form" class="drawer-section">
+      <label class="field"><span class="field-label">智谱 API Key</span>
+        <input type="password" required autocomplete="off" spellcheck="false">
+      </label>
+      <p><a href="${esc(provider.loginUrl)}" target="_blank" rel="noopener noreferrer">如何获取 API Key ↗</a></p>
+      <p class="field-note">使用编程套餐时，请粘贴套餐页面生成的密钥，仅用于智谱指定工具。标准 API 密钥按量或按资源包计费。</p>
+      <p class="field-note">密钥保存在本机私有文件中，不写入客户端。保存不发送推理请求。</p>
+      <p class="callout error" data-key-error role="alert" hidden></p>
+    </form>`,
+    footer: `<button class="button secondary" data-action="close-drawer">取消</button>
+      <button class="button" type="submit" form="provider-key-form">保存密钥</button>`,
+  };
+}
+
+export function zhipuGuide(account, base) {
+  return {
+    eyebrow: `智谱 GLM · ${account.label}`,
+    title: '接入说明',
+    body: `<section class="drawer-section">
+        <h3>Codex / Codex CLI</h3>
+        <p>在「客户端接入」配置 Codex 或 Codex CLI。统一 Gateway 使用 <code>zhipu/${esc(account.id)}/glm-5.4</code>；如统一目录不完整，选择「智谱 GLM · ${esc(account.label)}」，使用 <code>glm-5.4</code>。</p>
+      </section>
+      <section class="drawer-section">
+        <h3>Claude Code</h3>
+        <p>将 <code>ANTHROPIC_BASE_URL</code> 设为下方地址，不加 <code>/v1</code>。将 <code>ANTHROPIC_AUTH_TOKEN</code> 设为本机数据目录中 <code>proxy.key</code> 的内容。</p>
+        ${codeBlock(base)}
+        <p>重新启动 Claude Code，输入 <code>/model glm-5.4</code> 切换模型。</p>
+      </section>
+      <section class="drawer-section">
+        <h3>其他兼容工具</h3>
+        <p>使用 Chat Completions，Base URL 填下方地址，API Key 填本机 <code>proxy.key</code> 的内容，模型填 <code>glm-5.4</code>。</p>
+        ${codeBlock(`${base}/v1`)}
+        <p class="field-note">仅向可信的本机客户端提供本机密钥，不要填写智谱密钥。</p>
+      </section>`,
+    footer: '<button class="button" data-action="close-drawer">完成</button>',
+  };
+}
 
 export function accountStatus(account) {
   if (account.overallState) {
@@ -77,8 +120,9 @@ export function renderProviderAccountsView({
       const multiple = provider.accounts.length > 1;
       const busy = loadingModels.has(modelCacheKey(provider.id, accountId));
       const target = `data-provider="${esc(provider.id)}" data-account="${esc(accountId)}"`;
-      const authText = auth?.state === 'ready' || !auth ? '身份正常' : '需重新认证';
-      const catalogText = !catalog ? '目录未检查'
+      const apiKey = provider.kind === 'api-key';
+      const authText = apiKey ? '密钥已保存' : auth?.state === 'ready' || !auth ? '身份正常' : '需重新认证';
+      const catalogText = apiKey && !catalog?.error ? '内置模型目录' : !catalog ? '目录未检查'
         : catalog.stale
           ? `目录陈旧（${catalog.modelCount ?? 0} 模型缓存）`
           : catalog.error
@@ -116,8 +160,9 @@ export function renderProviderAccountsView({
             <div>
               <button data-action="refresh-provider" ${target} ${!ready || busy ? 'disabled' : ''}>刷新目录</button>
               <button data-action="account-models" ${target}>查看模型</button>
+              ${apiKey ? `<button data-action="zhipu-guide" ${target}>接入说明</button>` : ''}
               <button data-action="account-usage" ${target}>查看用量</button>
-              ${multiple && !account.isDefault ? `<button data-action="set-default-provider-account" ${target}>设为默认</button>` : ''}
+              ${(multiple || apiKey) && !account.isDefault ? `<button data-action="set-default-provider-account" ${target}>设为默认</button>` : ''}
               <button data-action="account-reauth" ${target} ${provider.supported ? '' : 'disabled'}>更新认证</button>
               <hr class="connection-more-sep">
               <button class="danger" data-action="account-remove" ${target} ${provider.supported ? '' : 'disabled'}>删除账户</button>

@@ -300,7 +300,9 @@ function providerFromEndpoint(value) {
 }
 
 function githubAccountFromEndpoint(value) {
-  return providerFromEndpoint(value) === 'm365' ? null : accountFromEndpoint(value);
+  const id = providerFromEndpoint(value);
+  return id === 'github' || (isProviderId(id) && providerDefinition(id).kind === 'github')
+    ? accountFromEndpoint(value) : null;
 }
 
 async function optionalFile(path) {
@@ -801,13 +803,16 @@ export function createAdminConsole({
     const check = providerChecks.get(id);
     const available = supported(id);
     const definition = definitionById.get(id) || { id, name: id, shortName: id, kind: 'github' };
+    const usesApiKey = definition.kind === 'api-key';
     const providerAccounts = accounts?.accounts || [];
     const snapshots = providers.catalogSnapshot?.() || {};
     const summarizedAccounts = providerAccounts.map(account => {
       const name = account.login || account.id;
       const snapshot = snapshots[`${id}:${String(name || '').toLowerCase()}`];
       const matches = record => record.provider === id
-        && (record.providerAccount || record.githubAccount) === name;
+        && (record.providerAccount || record.githubAccount) === name
+        && (!account.configuredAt
+          || Date.parse(record.timestamp) - (record.durationMs || 0) >= Date.parse(account.configuredAt));
       const auditCatalog = records.findLast(record => matches(record) && record.action === 'models');
       const snapshotTime = Date.parse(snapshot?.lastAttemptAt || snapshot?.checkedAt || '');
       const auditTime = Date.parse(auditCatalog?.timestamp || '');
@@ -861,9 +866,10 @@ export function createAdminConsole({
         : account.state === 'missing' ? 'missing' : 'error';
       const auth = {
         state: authState,
-        detail: account.state || 'success',
+        detail: usesApiKey ? 'configured' : account.state || 'success',
         error: authState === 'ready' ? null : (account.error || account.state),
       };
+      const connected = usesApiKey ? inference?.outcome === 'success' : catalog?.modelCount != null;
       const overallState = auth.state !== 'ready'
         ? 'auth_error'
         : inference?.category === 'rate_limited' || catalog?.state === 'rate_limited'
@@ -874,11 +880,7 @@ export function createAdminConsole({
               ? 'auth_error'
               : catalog?.state === 'stale'
                 ? 'stale'
-                : catalog?.error
-                  ? 'error'
-                  : catalog?.modelCount !== null && catalog?.modelCount !== undefined
-                    ? 'connected'
-                    : 'unverified';
+                : catalog?.error ? 'error' : connected ? 'connected' : 'unverified';
       return {
         ...account,
         auth,
@@ -892,8 +894,9 @@ export function createAdminConsole({
     const anyConnected = summarizedAccounts.some(account =>
       ['connected', 'stale', 'rate_limited'].includes(account.overallState));
     const status = !available ? 'unsupported'
-      : check?.status === 'connected' || anyConnected ? 'connected'
-        : check?.status === 'error' || (id === 'm365' && inspection.m365AccountError) ? 'error' : 'unverified';
+      : (!usesApiKey && check?.status === 'connected') || anyConnected ? 'connected'
+        : check?.status === 'error' || (usesApiKey && accounts?.hostError)
+          || (id === 'm365' && inspection.m365AccountError) ? 'error' : 'unverified';
     const healthState = !available ? 'unsupported'
       : anyRateLimited ? 'rate_limited'
         : anyStale ? 'stale'
@@ -906,7 +909,8 @@ export function createAdminConsole({
       host: definition.host || null,
       copilotApiOrigin: definition.copilotApiOrigin || null,
       loginUrl: definition.loginUrl || null,
-      hostError: accounts?.hostError === 'GITHUB_CLI_NOT_FOUND' ? accounts.hostError : null,
+      hostError: accounts?.hostError === 'GITHUB_CLI_NOT_FOUND' || accounts?.hostError === 'ZHIPU_KEY_READ_FAILED'
+        ? accounts.hostError : null,
       supported: available,
       status,
       healthState,
@@ -923,7 +927,8 @@ export function createAdminConsole({
       accounts: summarizedAccounts,
       unassignedAccounts: accounts?.unassignedAccounts || [],
       platformNote: !available
-        ? '当前平台仅支持 GitHub Copilot；M365 操作会在认证前被明确拒绝。'
+        ? '当前平台不支持 M365 Copilot。'
+        : usesApiKey ? '密钥保存在本机私有目录。内置模型目录不代表已验证密钥或模型权限。'
         : definition.kind === 'github'
           ? `复用 ${definition.host} 的 gh Keychain 凭据，不读取注入令牌。`
           : '使用 Microsoft Native Broker，访问令牌不落盘。',
@@ -1123,7 +1128,7 @@ export function createAdminConsole({
   };
 
   const resolveUsageAccount = async (provider, account, signal) => {
-    if (provider === 'm365' || definitionById.get(provider)?.kind === 'm365') {
+    if (provider !== 'github' && definitionById.get(provider)?.kind !== 'github') {
       throwAdmin('GITHUB_PROVIDER_REQUIRED', 400);
     }
     if (account) {
@@ -1807,18 +1812,27 @@ export function createAdminConsole({
       return { outcome: 'success', provider: body.provider, account: selected };
     }
     if (id === 'accounts.login') {
+      controlOperation(id, body);
       if (body.confirm !== true) throwAdmin('PROVIDER_LOGIN_CONFIRMATION_REQUIRED', 409);
       if (!definitionById.has(body.provider)) throwAdmin('INVALID_PROVIDER');
-      const account = body.account
+      const account = body.account != null
         ? (body.provider === 'github'
           ? validateGithubAccount(body.account)
           : validateProviderAccount(body.provider, body.account))
         : undefined;
-      return providers.startProviderLogin(
-        body.provider,
-        AbortSignal.timeout(20_000),
-        account ? { account } : {},
-      );
+      const options = account ? { account } : {};
+      const usesApiKey = definitionById.get(body.provider).kind === 'api-key';
+      if (usesApiKey) {
+        options.apiKey = body.apiKey;
+      } else if (body.apiKey !== undefined) {
+        throwAdmin('INVALID_OPERATION_INPUT');
+      }
+      const result = await providers.startProviderLogin(body.provider, AbortSignal.timeout(20_000), options);
+      if (usesApiKey) {
+        accountCache.clear();
+        providerChecks.delete(body.provider);
+      }
+      return result;
     }
     if (id === 'accounts.remove') {
       if (body.confirm !== true) throwAdmin('PROVIDER_ACCOUNT_REMOVE_CONFIRMATION_REQUIRED', 409);

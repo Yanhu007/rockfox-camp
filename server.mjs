@@ -41,6 +41,12 @@ function authorized(req, key) {
   return actual.length === expected.length && timingSafeEqual(actual, expected);
 }
 
+function assertZhipuResult(value) {
+  if (value?.success !== false) return;
+  if (['401', '1001'].includes(String(value.code))) throw new ProxyError('UPSTREAM_REJECTED', 401);
+  throw new ProxyError('UPSTREAM_DOMAIN_FAILURE');
+}
+
 function reply(res, status, value) {
   if (res.destroyed || res.writableEnded) return;
   res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
@@ -86,6 +92,9 @@ export async function startGateway({
     'M365_LOGIN_REQUIRED',
     'M365_ACCOUNT_NOT_FOUND',
     'M365_PROVIDER_DISABLED',
+    'ZHIPU_LOGIN_REQUIRED',
+    'ZHIPU_KEY_READ_FAILED',
+    'PROVIDER_ACCOUNT_NOT_FOUND',
     'CATALOG_HTTP_401',
     'CATALOG_HTTP_403',
   ].includes(error.code);
@@ -338,9 +347,13 @@ export async function startGateway({
               if (providers.wasAccountRemoved?.(owner, name)) expected.delete(key);
               else discoveryErrors.push({ provider: owner, providerAccount: name, code: 'ACCOUNT_DISCOVERY_INCOMPLETE', status: 503 });
             }
-            if (accountState.hostError || accountState.error || accountState.unassignedAccounts?.length) {
+            // A missing optional CLI is not a lost account. Keep the installation hint in the account list.
+            const unusedGithub = accountState.hostError === 'GITHUB_CLI_NOT_FOUND'
+              && accountState.unconfigured && !expected.size;
+            const discoveryError = (!unusedGithub && accountState.hostError) || accountState.error;
+            if (discoveryError || accountState.unassignedAccounts?.length) {
               discoveryErrors.push({ provider: owner, providerAccount: null,
-                code: accountState.hostError || accountState.error || 'ACCOUNT_CLASSIFICATION_REQUIRED', status: 503 });
+                code: discoveryError || 'ACCOUNT_CLASSIFICATION_REQUIRED', status: 503 });
             }
             const usableAccounts = accountState.accounts.filter(account =>
               account.state === undefined || account.state === 'success');
@@ -660,11 +673,14 @@ export async function startGateway({
         const isStream = stream;
         const contentType = upstream.headers.get('content-type') || '';
         if (isStream && (!upstream.body || !contentType.includes('text/event-stream'))) {
-          await upstream.body?.cancel();
+          if (provider === 'zhipu' && contentType.includes('application/json')) {
+            assertZhipuResult(await limitedJson(upstream, maximum));
+          } else await upstream.body?.cancel();
           throw new ProxyError('EXPECTED_EVENT_STREAM');
         }
         if (!isStream) {
           const value = await limitedJson(upstream, maximum);
+          if (provider === 'zhipu') assertZhipuResult(value);
           if (value?.error || value?.type === 'error' || ['failed', 'incomplete', 'cancelled'].includes(value?.status)) {
             throw new ProxyError('UPSTREAM_DOMAIN_FAILURE');
           }
@@ -693,20 +709,21 @@ export async function startGateway({
               for (const frame of frames) {
                 if (Buffer.byteLength(frame) > maximum) throw new ProxyError('STREAM_EVENT_TOO_LARGE');
                 for (const line of frame.split(/\r?\n/)) {
-                  if (line === 'data: [DONE]') complete = true;
-                  if (line.startsWith('event: ')) {
-                    if (['message_stop', 'response.completed'].includes(line.slice(7))) complete = true;
-                    if (['error', 'response.failed', 'response.incomplete'].includes(line.slice(7))) domainError = true;
+                  if (line.startsWith('event:')) {
+                    const event = line.slice(6).trim();
+                    if (['message_stop', 'response.completed'].includes(event)) complete = true;
+                    if (['error', 'response.failed', 'response.incomplete'].includes(event)) domainError = true;
                   }
-                  if (line.startsWith('data: ')) {
-                    const payload = line.slice(6).trim();
+                  if (line.startsWith('data:')) {
+                    const payload = line.slice(5).trim();
+                    if (payload === '[DONE]') complete = true;
                     if (payload && payload !== '[DONE]') {
                       try {
                         const data = JSON.parse(payload);
                         if (!data || typeof data !== 'object' || Array.isArray(data)) {
                           domainError = true;
                         } else {
-                          if (data.error || data.response?.error
+                          if (data.error || data.response?.error || (provider === 'zhipu' && data.success === false)
                             || ['failed', 'incomplete', 'cancelled'].includes(data.response?.status)
                             || ['error', 'response.failed', 'response.incomplete'].includes(data.type)) {
                             domainError = true;

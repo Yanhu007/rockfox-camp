@@ -64,6 +64,7 @@ flowchart LR
 
 - **现状：** [目录服务](../catalogService.mjs)按账户维护 `lastAttemptAt`、`lastSuccessAt`、错误及陈旧状态。`providers.mjs` 组织刷新目标。CLI 配置和自动同步走 `fetchCompleteCatalog`；后台走 `fetchPaginatedCatalog`。两条路径分别实现分页，不能用一条的测试证明另一条正确。
 - **写入规范：** 每页保持目标与筛选不变，验证 `snapshot_version` 存在且一致，沿 `last_id` → `after_id` 取至末页。任何一页出现错误、陈旧、部分结果、游标异常或身份缺失都要停止写入。账户异常消失不等于用户确认删除；`partial: false` 本身不能证明目标完整。
+- **可选供应商：** 未安装 `gh` 时仍在账户页提示安装。只有对应 GitHub 供应商既无保存的绑定、默认值或分类，又无当前、历史或缓存账户时，才不影响统一目录的完整性。已有账户消失、无法分类或目录失败仍须阻止写入。
 - **同步规范：** [纯决策与协调队列](../clientSync.mjs)区分跳过、无变化、写入和失败；[适配器](../clients.mjs)执行文件操作。同一文件中待更新组须全部可确认。独立文件分别决策，混合结果分别记录。恢复后即使目录内容不变也要重新评估；无变化不写、不提示重启。
 - **私有写入：** Windows 不以 POSIX `0600` 代替 ACL。原子写入从创建起限制暂存文件仅当前用户和 SYSTEM 可访问，替换已有文件时保留原 DACL；无法安全替换时报错，不降级为普通覆盖。Windows 部署仍需核对状态目录及既有文件的 ACL。
 - **Windows 常驻管道：** [PowerShell Worker](../windows.mjs)按需启动，用独立的 UTF-8 输入/输出流握手后才派发首个请求。脚本、变量名和值分别按 Base64 编码，以冒号分隔、CRLF 结尾，不将变量值拼入脚本。只有收发循环读取标准输入。命令复用进程内同一个 STA 运行空间，单次调用使用独立作用域、空的管道输入；恢复临时变量后才按请求 ID 返回。默认冷启动最多 30 秒，就绪后命令仍限 15 秒；调用方显式时限覆盖启动和执行，不另加等待。超时销毁进程，不重放命令，下一次调用重新建立管道。写入文件的原始字节仍经独立子进程传递。
@@ -79,6 +80,7 @@ flowchart LR
 | 数据 | 责任模块 | 规则 |
 |---|---|---|
 | 本机密钥、账户映射、Broker 绑定 | [state.mjs](../state.mjs)、[broker-worker.mjs](../broker-worker.mjs) | 私有目录在仓库外。损坏的身份状态不得静默重置；上游访问令牌不落盘 |
+| 智谱 API Key | [zhipu.mjs](../zhipu.mjs) | 用户显式保存的长期凭据，以 `writePrivate` 保存在本机私有状态目录，不进入目录缓存、客户端配置、服务备份、日志或诊断。只按原生协议选端点，不推断套餐。内置目录不是凭据验证 |
 | 目录和客户端配置 | [catalogService.mjs](../catalogService.mjs)、[clients.mjs](../clients.mjs)、[clientApps.mjs](../clientApps.mjs) | `model-catalog-cache.json` 是可重建的快照，客户端文件是用户资产。读取、同步、切换默认配置、重启是不同操作 |
 | 请求终态 | [server.mjs](../server.mjs)、[upstreamErrors.mjs](../upstreamErrors.mjs) | 按请求 ID 记录来源、阶段、结果、耗时和受控错误码。HTTP 200 不等于完成；流式成功还需协议终止标识且无业务错误。审计写入失败时停止新请求准入 |
 | 本机用量、周期额度、官方账单 | [usage.mjs](../usage.mjs)、[accountUsage.mjs](../accountUsage.mjs) | 分开标注来源、时间、范围和样本。未上报、无权限、无数据和真实的零不能混用 |

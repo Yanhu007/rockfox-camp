@@ -358,6 +358,10 @@ export function createProviderAccountManager(directory, options = {}) {
     const current = await state();
     const available = host.accounts.filter(account => account.providerId === providerId);
     const saved = current.defaults[providerId];
+    const unusedHost = host.error === 'GITHUB_CLI_NOT_FOUND'
+      && !saved && current.legacyGithub?.providerId !== providerId
+      && !Object.values(current.assignments[provider.host] || {}).includes(providerId)
+      && !(provider.host === HOST && !current.legacyGithub && await readGithubDefaultAccount(directory));
     const active = available.find(account => account.active)?.login || null;
     const defaultAccount = available.some(account =>
       account.login.toLowerCase() === String(saved || '').toLowerCase()
@@ -371,6 +375,7 @@ export function createProviderAccountManager(directory, options = {}) {
       ...publicProviderDefinition(providerId),
       host: provider.host,
       hostError: host.error || null,
+      ...(unusedHost ? { unconfigured: true } : {}),
       activeAccount: active,
       defaultAccount,
       accounts: available.map(account => ({

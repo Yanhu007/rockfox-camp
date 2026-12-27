@@ -26,6 +26,7 @@ import {
   ProxyError,
 } from './state.mjs';
 import { createCatalogService } from './catalogService.mjs';
+import { createZhipuAccounts, zhipuModels, zhipuUrl } from './zhipu.mjs';
 
 const LEGACY_ORIGINS = {
   github: 'https://api.githubcopilot.com',
@@ -85,6 +86,7 @@ export function createProviders(directory, options = {}) {
   });
   let m365LoginFlow;
   const removedAccounts = new Set();
+  const zhipu = createZhipuAccounts(directory);
   let lastLegacyGithubLoginProvider = 'github-personal';
 
   const canonicalProvider = async (provider, account, signal) => {
@@ -98,6 +100,18 @@ export function createProviders(directory, options = {}) {
     : [...PROVIDER_DEFINITIONS.map(provider => provider.id)];
 
   const accountState = async (provider, signal, force = false) => {
+    if (provider === 'zhipu') {
+      const base = {
+        providerId: provider, ...publicProviderDefinition(provider),
+        activeAccount: null, unassignedAccounts: [],
+      };
+      try {
+        return { ...base, ...await zhipu.list() };
+      } catch (error) {
+        if (!(error instanceof ProxyError) || error.code !== 'ZHIPU_KEY_READ_FAILED') throw error;
+        return { ...base, defaultAccount: null, accounts: [], hostError: error.code };
+      }
+    }
     if (provider === 'm365') {
       assertM365Supported(platform);
       const current = await readM365Accounts(directory);
@@ -176,6 +190,8 @@ export function createProviders(directory, options = {}) {
       account = requested ? validateGithubAccount(requested) : null;
     } else if (GITHUB_PROVIDER_IDS.includes(actual)) {
       account = await githubAccounts.resolve(actual, requested, signal);
+    } else if (actual === 'zhipu') {
+      account = (await zhipu.resolve(requested)).id;
     } else if (actual === 'm365') {
       if (injectedTokens) {
         account = requested || null;
@@ -288,6 +304,7 @@ export function createProviders(directory, options = {}) {
       return resolveAccount(provider, requested, signal);
     },
     async setProviderDefaultAccount(provider, account, signal) {
+      if (provider === 'zhipu') return zhipu.setDefault(validateProviderAccount(provider, account), signal);
       if (provider === 'm365') {
         assertM365Supported(platform);
         if (injectedTokens) throw new ProxyError('M365_ACCOUNT_MANAGER_UNAVAILABLE', 503);
@@ -333,10 +350,21 @@ export function createProviders(directory, options = {}) {
       return this.setProviderDefaultAccount(provider, account, signal);
     },
     async githubToken(signal, account, provider = 'github') {
+      if (provider !== 'github' && !GITHUB_PROVIDER_IDS.includes(provider)) {
+        throw new ProxyError('GITHUB_PROVIDER_REQUIRED', 400);
+      }
       const resolved = await resolveAccount(provider, account, signal);
       return tokenFor(resolved.provider, signal, resolved.account);
     },
     async startProviderLogin(provider, signal, options = {}) {
+      if (provider === 'zhipu') {
+        const account = await zhipu.save(options, signal);
+        removedAccounts.delete(`${provider}:${account}`);
+        return {
+          id: randomUUID(), providerId: provider, status: 'complete', mode: 'api-key',
+          addedAccounts: options.account ? [] : [account], updatedAccount: options.account ? account : null,
+        };
+      }
       if (provider === 'm365') return startM365Login(options?.account);
       if (injectedTokens || legacyGithub) throw new ProxyError('GITHUB_ACCOUNT_MANAGER_UNAVAILABLE', 503);
       return githubAccounts.startLogin(provider, signal, options);
@@ -345,24 +373,27 @@ export function createProviders(directory, options = {}) {
       return removedAccounts.has(`${provider}:${account.toLowerCase()}`);
     },
     async removeProviderAccount(provider, account, signal) {
-      if (provider === 'm365') {
+      let removed;
+      if (provider === 'zhipu') {
+        removed = await zhipu.remove(validateProviderAccount(provider, account), signal);
+      } else if (provider === 'm365') {
         assertM365Supported(platform);
-        const removed = await removeM365Account(directory, validateProviderAccount('m365', account));
-        removedAccounts.add(`m365:${removed.toLowerCase()}`);
-        await catalogService.deleteEntry('m365', removed);
-        return removed;
+        removed = await removeM365Account(directory, validateProviderAccount('m365', account));
+      } else {
+        if (injectedTokens || legacyGithub) throw new ProxyError('GITHUB_ACCOUNT_MANAGER_UNAVAILABLE', 503);
+        removed = await githubAccounts.removeAccount(provider, account, signal);
       }
-      if (injectedTokens || legacyGithub) throw new ProxyError('GITHUB_ACCOUNT_MANAGER_UNAVAILABLE', 503);
-      const removed = await githubAccounts.removeAccount(provider, account, signal);
       removedAccounts.add(`${provider}:${removed.toLowerCase()}`);
       await catalogService.deleteEntry(provider, removed);
       return removed;
     },
     providerLoginStatus(provider) {
+      if (provider === 'zhipu') return null;
       if (provider === 'm365') return publicM365Flow();
       return githubAccounts.loginStatus(provider);
     },
     cancelProviderLogin(provider) {
+      if (provider === 'zhipu') return null;
       if (provider === 'm365') return cancelM365Login();
       return githubAccounts.cancelLogin(provider);
     },
@@ -490,7 +521,9 @@ export function createProviders(directory, options = {}) {
       const candidate = await canonicalProvider(provider, accountHeader, signal);
       const providerInfo = definition(candidate);
       if (providerInfo.id === 'm365') assertM365Supported(platform);
-      const resolved = await resolveAccount(candidate, accountHeader, signal);
+      const credential = candidate === 'zhipu' ? await zhipu.resolve(accountHeader) : null;
+      const resolved = credential ? { provider: candidate, account: credential.id }
+        : await resolveAccount(candidate, accountHeader, signal);
       if (accountHeader && resolved.provider !== 'github'
         && !isProviderId(resolved.provider)) {
         throw new ProxyError('INVALID_PROVIDER', 400);
@@ -499,7 +532,8 @@ export function createProviders(directory, options = {}) {
         if (resolved.provider === 'github') validateGithubAccount(accountHeader);
         else validateProviderAccount(resolved.provider, accountHeader);
       }
-      const token = await tokenFor(resolved.provider, signal, resolved.account);
+      const url = credential ? zhipuUrl(endpoint) : `${providerInfo.copilotApiOrigin}${endpoint}`;
+      const token = credential ? credential.apiKey : await tokenFor(resolved.provider, signal, resolved.account);
       signal.throwIfAborted();
       metadata.providerId = resolved.provider;
       metadata.providerAccount = resolved.account || null;
@@ -508,24 +542,25 @@ export function createProviders(directory, options = {}) {
       }
       const id = randomUUID();
       const headers = {
-        Authorization: `Bearer ${token}`, Accept: 'application/json',
+        Authorization: `Bearer ${token}`,
+        Accept: credential && body?.stream === true ? 'text/event-stream' : 'application/json',
         'Content-Type': 'application/json',
         ...(providerInfo.kind === 'github' ? {
           'User-Agent': 'GitHubCopilotChat/0.26.7', 'Editor-Version': 'vscode/1.99.3',
           'Editor-Plugin-Version': 'copilot-chat/0.26.7',
           'Copilot-Integration-Id': 'copilot-developer-app', 'X-Request-Id': id,
-        } : {
+        } : providerInfo.kind === 'm365' ? {
           'X-ClientType': 'GitHub', 'X-ClientVersion': '1.0.98',
           'X-Llm-Api-Version': '2026-09-28', 'X-ClientScenario': 'Code',
           'X-ClientFeature': 'LlmApiProxy', 'X-ConversationId': randomUUID(),
           'X-ClientCorrelationId': id, 'X-ClientCallId': id,
-        }),
+        } : clientHeaders['user-agent'] ? { 'User-Agent': clientHeaders['user-agent'] } : {}),
       };
       if (endpoint.startsWith('/v1/messages')) {
         headers['anthropic-version'] = clientHeaders['anthropic-version'] || '2023-06-01';
         if (clientHeaders['anthropic-beta']) headers['anthropic-beta'] = clientHeaders['anthropic-beta'];
       }
-      return request(`${providerInfo.copilotApiOrigin}${endpoint}`, {
+      return request(url, {
         method: body ? 'POST' : 'GET', headers, redirect: 'error',
         body: body ? JSON.stringify(body) : undefined, signal,
       });
@@ -533,7 +568,7 @@ export function createProviders(directory, options = {}) {
     async models(provider, signal, account, metadata = {}, { force = false } = {}) {
       const candidate = await canonicalProvider(provider, account, signal);
       const providerInfo = definition(candidate);
-      if (cacheEnabled) {
+      if (cacheEnabled || candidate === 'zhipu') {
         const resolved = await resolveAccount(candidate, account, signal);
         if (resolved.account) removedAccounts.delete(`${resolved.provider}:${resolved.account.toLowerCase()}`);
         metadata.providerId = resolved.provider;
@@ -541,7 +576,11 @@ export function createProviders(directory, options = {}) {
         if (providerInfo.kind === 'github' || resolved.provider === 'github') {
           metadata.githubAccount = resolved.account || null;
         }
-        return catalogService.getOrFetch({
+        if (!cacheEnabled) {
+          metadata.catalogSource = 'preset';
+          return zhipuModels();
+        }
+        const models = await catalogService.getOrFetch({
           provider: resolved.provider,
           account: resolved.account,
           preview: validating,
@@ -549,6 +588,7 @@ export function createProviders(directory, options = {}) {
           signal,
           metadata,
           fetcher: async sharedSignal => {
+            if (candidate === 'zhipu') return zhipuModels();
             const headers = resolved.account
               ? {
                 'x-rockfox-provider-account': resolved.account,
@@ -582,6 +622,8 @@ export function createProviders(directory, options = {}) {
             }));
           },
         });
+        if (candidate === 'zhipu' && !metadata.catalogStale) metadata.catalogSource = 'preset';
+        return models;
       }
       const headers = account
         ? {

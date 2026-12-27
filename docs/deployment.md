@@ -8,6 +8,7 @@
 |---|---|---|
 | 运行时 | 独立 Node.js ≥ 22.12.0、npm | 独立 Node.js ≥ 22.12.0、npm |
 | GitHub | `gh` 在 PATH 中，使用获授权的主机与账户 | 同左 |
+| 智谱 GLM | 智谱 API Key，不需要 `gh` 或 Broker 授权 | 同左 |
 | M365 | 不支持；`M365_PROVIDER_DISABLED` 是预期结果 | 实验性支持，需官方 MSAL Native Broker、交互登录和组织要求的设备合规 |
 | 默认状态目录 | `~/Library/Application Support/Rockfox/Camp/State` | `%LOCALAPPDATA%\Rockfox\Camp\State` |
 | 登录启动 | 当前用户 LaunchAgent | 当前用户计划任务 |
@@ -60,8 +61,11 @@ node "$CLI" serve --port 18189
 |---|---|
 | GitHub | `node "$CLI" login-github --provider github-personal`，按实际目标替换为 `github-emu`、`microsoft-ghe` 或 `msft-ghe` |
 | M365，仅 Windows | `node "$CLI" login-m365`，在系统 Broker 中完成登录 |
+| 智谱 GLM | 在「添加账户 → 智谱 GLM」粘贴 API Key，或按 [CLI 手册](cli.md#供应商与账户)运行 `node "$CLI" accounts login --provider zhipu` |
 
-**账户操作会影响本机。** 选定供应商或点击「更新认证」即启动授权。GitHub 流程尝试先复制一次性代码，再打开验证页；EMU 使用注册表中的 Microsoft 企业 SSO 入口，Personal 使用普通设备验证页。自动复制失败可手动复制。验证页打开不代表授权成功，完成后核对主机、账户和实际目录。确认「删除账户」会让本机 `gh` 退出指定主机上的该账户，可能影响共用该登录的工具；M365 移除的是网关绑定。
+**账户操作会影响本机。** GitHub 流程尝试先复制一次性代码，再打开验证页；EMU 使用注册表中的 Microsoft 企业 SSO 入口，Personal 使用普通设备验证页。自动复制失败可手动复制。验证页打开不代表授权成功，完成后核对主机、账户和实际目录。确认「删除账户」会让本机 `gh` 退出指定主机上的该账户，可能影响共用该登录的工具；M365 移除的是网关绑定，智谱只移除本机保存的对应密钥。
+
+智谱密钥通过本机私有文件 `zhipu-accounts.json` 保存，不随服务升级备份复制。内置目录不验证上游权限。编程套餐请在[官方指定工具](https://docs.bigmodel.cn/cn/coding-plan/tool/others)内验证；如其他供应商导致统一目录不完整，在客户端接入中明确选择智谱账户即可。
 
 不要把一次性代码、剪贴板内容、密钥、账户绑定、完整配置或备份粘贴到工单、聊天或仓库。组织策略拒绝时先确认授权，不要自动改用其他身份。
 

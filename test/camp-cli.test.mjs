@@ -31,9 +31,11 @@ async function fixture(t, { online = true, ...overrides } = {}) {
     await server?.close();
     await rm(home, { force: true, recursive: true });
   });
-  async function cli(args, expected = 0) {
+  async function cli(args, expected = 0, variables = {}) {
     let result;
-    try { result = await execute(process.execPath, [entry, ...args, '--json', '--no-input'], { env, cwd: home, timeout: 20_000 }); }
+    try { result = await execute(process.execPath, [entry, ...args, '--json', '--no-input'], {
+      env: { ...env, ...variables }, cwd: home, timeout: 20_000,
+    }); }
     catch (error) { result = error; }
     assert.equal(result.code ?? 0, expected, `${args[0]}: ${result.stderr || result.stdout}`);
     const response = JSON.parse(result.stdout);
@@ -172,6 +174,27 @@ test('CLI pins account operations, does not emit device codes in JSON and requir
   assert.equal((await cli(['accounts', 'cancel', ...flags, '--confirm'])).status, 'cancelled');
   for (const op of ['default', 'assign', 'remove']) await cli(['accounts', op, ...target, '--confirm']);
   assert.deepEqual(changes, ['login', 'default', 'assign', 'remove'].map(op => [op, provider, 'demo']));
+});
+
+test('CLI passes the Zhipu key only over confirmed account operations and never prints it', async t => {
+  const calls = [];
+  const { cli } = await fixture(t, { providers: {
+    providerDefinitions: () => [{ id: 'zhipu', kind: 'api-key' }],
+    async startProviderLogin(providerId, _signal, { apiKey, account }) {
+      calls.push({ providerId, account, apiKey });
+      return { providerId, status: 'complete', mode: 'api-key', addedAccounts: ['key-1'], apiKey };
+    },
+  } });
+  const apiKey = 'fixture.private';
+  const variables = { ZHIPU_API_KEY: apiKey };
+  const login = ['accounts', 'login', '--provider', 'zhipu'];
+  assert.equal((await cli([...login, '--confirm'], 3)).code, 'ZHIPU_LOGIN_REQUIRED');
+  assert.equal((await cli(login, 4, variables)).code, 'CONFIRMATION_REQUIRED');
+  assert.deepEqual(calls, []);
+  const result = await cli([...login, '--confirm'], 0, variables);
+  assert.equal(result.status, 'complete');
+  assert(!JSON.stringify(result).includes(apiKey));
+  assert.deepEqual(calls, [{ providerId: 'zhipu', account: undefined, apiKey }]);
 });
 
 test('CLI discovers and compares scoped models, and sends only explicitly approved tests over all seven wires', async t => {

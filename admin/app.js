@@ -37,6 +37,8 @@ import {
   accountSummaryFromProviders,
   renderHealthAnalysisPanel,
   renderProviderAccountsView,
+  zhipuGuide,
+  zhipuKeyDrawer,
 } from './modules/accounts.js';
 import {
   renderUsageHistoryPanel,
@@ -233,7 +235,8 @@ function providerName(provider) {
 
 function providerLogo(provider, small = false) {
   return `<span class="provider-logo ${provider === 'm365' ? 'm365' : ''} ${small ? 'small' : ''}">${
-    provider === 'm365' ? 'M' : provider === 'microsoft-ghe' ? 'MS' : provider === 'msft-ghe' ? 'MF' : 'GH'
+    provider === 'zhipu' ? 'GLM'
+      : provider === 'm365' ? 'M' : provider === 'microsoft-ghe' ? 'MS' : provider === 'msft-ghe' ? 'MF' : 'GH'
   }</span>`;
 }
 
@@ -701,8 +704,8 @@ function renderOverview() {
         <h2>开始使用 Rockfox Camp</h2>
         <p>本地网关已就绪。完成以下三步即可让 Codex、Claude Desktop 或 VS Code 通过本机路由访问模型。</p>
         <div class="onboarding-steps">
-          <div class="onboarding-step"><strong>1. 添加供应商账户</strong><span>复用本机 gh 或原生 Broker 凭据，令牌不落盘。</span></div>
-          <div class="onboarding-step"><strong>2. 核对模型并测试推理</strong><span>查看当前账户实时可见模型与真实支持的协议。</span></div>
+          <div class="onboarding-step"><strong>1. 添加供应商账户</strong><span>登录 GitHub、Microsoft 365 或粘贴智谱 API Key。</span></div>
+          <div class="onboarding-step"><strong>2. 核对模型和协议</strong><span>查看模型目录。实际推理可能消耗额度。</span></div>
           <div class="onboarding-step"><strong>3. 接入客户端</strong><span>预览差异并备份原配置后写入客户端。</span></div>
         </div>
         <div class="onboarding-actions">
@@ -734,14 +737,16 @@ function renderOverview() {
           <span>${esc(item.status)}</span>
           ${item.stale && item.lastSuccessAt ? `<small>保留缓存 ${esc(relativeTime(item.lastSuccessAt))}</small>` : ''}
           ${item.error ? `<small>${esc(ERROR_LABELS[item.error] || item.error)}</small>` : ''}
-          <button class="button small secondary" data-action="refresh-provider" data-provider="${esc(item.provider)}" data-account="${esc(item.account)}">${icon('refresh')}刷新目录</button>
+          ${item.provider === 'zhipu' && item.status === '待验证'
+            ? `<button class="button small secondary" data-action="zhipu-guide" data-account="${esc(item.account)}">接入说明</button>`
+            : `<button class="button small secondary" data-action="refresh-provider" data-provider="${esc(item.provider)}" data-account="${esc(item.account)}">${icon('refresh')}刷新目录</button>`}
         </div>`).join('')}
       </div>
       <button class="panel-link" data-view-target="connections">管理账户 ${icon('arrow')}</button>
     </section>` : ''}
     <section class="gateway-stats">
       ${overviewMetric('已连接账户', `${counts.connected} / ${counts.total}`, `${counts.usable} 个最近推理成功${counts.issues.length ? ` · ${counts.issues.length} 项待处理` : ''}`)}
-      ${overviewMetric('模型目录', counts.models ?? '—', counts.staleCount ? `${counts.staleCount} 个账户使用陈旧缓存` : '按已验证账户汇总')}
+      ${overviewMetric('模型目录', counts.models ?? '—', counts.staleCount ? `${counts.staleCount} 个账户使用陈旧缓存` : '按账户目录汇总')}
       ${overviewMetric('客户端成功率', clientSuccessValue, clientSuccessDetail)}
       ${overviewMetric('响应延迟 P95', latencyValue, latencyDetail)}
     </section>
@@ -758,6 +763,7 @@ function renderConnections() {
   const providers = store.snapshot.providers;
   const connected = providers.filter(provider => provider.accounts?.length);
   const missingCli = providers.some(provider => provider.kind === 'github' && provider.hostError === 'GITHUB_CLI_NOT_FOUND');
+  const zhipuError = providers.find(provider => provider.id === 'zhipu')?.hostError;
   const options = providers.map(provider => {
     const reason = !provider.supported ? '（当前平台不支持）'
       : provider.kind === 'github' && missingCli ? '（需安装 GitHub CLI）' : '';
@@ -770,6 +776,7 @@ function renderConnections() {
       </select>
     </label>
   `)}
+    ${zhipuError ? `<div class="callout error" role="alert">${esc(ERROR_LABELS[zhipuError] || zhipuError)}</div>` : ''}
     ${missingCli ? `<div class="callout" role="status">
       <span>连接 GitHub 需要 GitHub CLI。安装完成后，回到这里重新检测。</span>
       <a href="https://cli.github.com/" target="_blank" rel="noopener noreferrer">前往官方安装页 ↗</a>
@@ -995,8 +1002,8 @@ async function refreshAllProviders() {
     const catalogResult = store.modelCatalogs[modelCacheKey(provider, account)];
     if (!models || catalogResult?.stale || catalogResult?.refresh?.ok === false) failures++;
   }
-  showToast(failures ? '部分连接未验证' : '连接已刷新',
-    failures ? `${failures} 个账户未能读取实时模型目录。` : '账户状态已按实时模型目录更新。',
+  showToast(failures ? '部分目录刷新失败' : '目录已刷新',
+    failures ? `${failures} 个账户未能读取模型目录。` : '已更新各账户的模型目录。',
     Boolean(failures));
 }
 
@@ -1546,6 +1553,43 @@ function openGithubLoginDrawer() {
 
 function openProviderLoginDrawer(provider, account, resume) {
   clearTimeout(store.loginSession?.timer);
+  if (providerState(provider)?.kind === 'api-key') {
+    openDrawer(zhipuKeyDrawer(providerState(provider), account));
+    const form = elements.drawerBody.querySelector('form');
+    const input = form.querySelector('input');
+    const errorText = form.querySelector('[data-key-error]');
+    const save = elements.drawerFooter.querySelector('[type="submit"]');
+    input.focus();
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      if (save.disabled) return;
+      save.disabled = true;
+      input.disabled = true;
+      errorText.hidden = true;
+      let result;
+      try {
+        result = await post('/admin/api/providers/accounts/login', {
+          provider, account, confirm: true, apiKey: input.value,
+        });
+      } catch (error) {
+        if (!elements.drawerBody.contains(form)) return showToast('密钥保存失败', errorMessage(error), true);
+        errorText.textContent = errorMessage(error);
+        errorText.hidden = false;
+        save.disabled = false;
+        input.disabled = false;
+        input.focus();
+        return;
+      }
+      input.value = '';
+      resetAccountData();
+      await ensureModels(provider, true, result.updatedAccount || result.addedAccounts[0]);
+      if (!elements.drawerBody.contains(form)) return;
+      closeDrawer();
+      showToast('智谱密钥已保存', '尚未验证推理。可在账户的「更多」中查看接入说明。');
+      if (resume && store.view === 'clients') await resume();
+    });
+    return;
+  }
   const broker = providerState(provider)?.kind === 'm365';
   const isUpdate = Boolean(account);
   openDrawer({
@@ -1574,8 +1618,9 @@ function openRemoveAccountDrawer(provider, account) {
   openDrawer({
     eyebrow: info?.host || providerName(provider),
     title: '删除账户',
-    body: `<div class="callout warning">${icon('alert')}<span>${isM365
-      ? '将从本机网关移除该 Microsoft 365 账户绑定及目录缓存。'
+    body: `<div class="callout warning">${icon('alert')}<span>${info?.kind === 'api-key'
+      ? '仅删除 Camp 保存的智谱密钥及目录缓存，不撤销智谱平台上的密钥。删除默认账户后不会自动切换到其他密钥。'
+      : isM365 ? '将从本机网关移除该 Microsoft 365 账户绑定及目录缓存。'
       : `将执行本机 <code>gh auth logout</code> 移除 ${esc(info?.host || '')} 上的账户 <strong>${esc(account)}</strong> 凭据，并清除其默认映射与模型目录缓存。不会撤销 GitHub 远端其他设备，也不会影响其他已添加账户。`}</span></div>
       <section class="drawer-section" style="margin-top:16px">
         <dl class="key-value-list">
@@ -2587,6 +2632,11 @@ function handlePageClick(event) {
     more.querySelector('summary').focus();
   }
   if (action === 'account-reauth') openProviderLoginDrawer(button.dataset.provider, button.dataset.account);
+  if (action === 'zhipu-guide') {
+    const account = providerAccountState('zhipu').accounts.find(row => row.id === button.dataset.account);
+    if (!account) return showToast('账户不可用', ERROR_LABELS.ZHIPU_LOGIN_REQUIRED, true);
+    return openDrawer(zhipuGuide(account, providerEndpoint('zhipu', account.id, '')));
+  }
   if (action === 'account-remove') openRemoveAccountDrawer(button.dataset.provider, button.dataset.account);
   if (action === 'account-models' || action === 'account-usage') {
     const { provider, account } = button.dataset;

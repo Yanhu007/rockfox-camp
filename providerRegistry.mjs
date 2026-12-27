@@ -79,6 +79,14 @@ export const PROVIDER_DEFINITIONS = Object.freeze([
     copilotApiOrigin: 'https://loki.delve.office.com/api/v1/llmapi',
     loginUrl: null,
   }),
+  Object.freeze({
+    id: 'zhipu',
+    name: '智谱 GLM',
+    shortName: '智谱 GLM',
+    kind: 'api-key',
+    host: 'open.bigmodel.cn',
+    loginUrl: 'https://docs.bigmodel.cn/cn/coding-plan/notice/api-key-management',
+  }),
 ]);
 
 export const PROVIDER_IDS = Object.freeze(PROVIDER_DEFINITIONS.map(provider => provider.id));
@@ -111,9 +119,8 @@ export function validateProviderAccount(providerId, value) {
   const provider = providerDefinition(providerId);
   if (typeof value !== 'string'
     || !/^[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,98}[A-Za-z0-9])?$/.test(value)) {
-    throw new ProxyError(provider.kind === 'github'
-      ? 'INVALID_GITHUB_ACCOUNT'
-      : 'INVALID_M365_ACCOUNT', 400);
+    throw new ProxyError(provider.kind === 'github' ? 'INVALID_GITHUB_ACCOUNT'
+      : provider.kind === 'm365' ? 'INVALID_M365_ACCOUNT' : 'INVALID_PROVIDER_ACCOUNT', 400);
   }
   return value;
 }

@@ -39,7 +39,8 @@ export function smokeFormParts({ provider, selectedModel, providerRows, account,
     };
   }
   const wires = modelSupportedWires(model);
-  const body = `<div class="callout">${icon('info')}<span>测试发送最小合成请求，可能消耗额度。选择账户只影响本次测试。</span></div>
+  const body = `<div class="callout">${icon('info')}<span>测试发送最小合成请求，可能消耗额度。选择账户只影响本次测试。${model.owned_by === 'zhipu'
+    ? '如使用智谱编程套餐，请改在智谱指定工具中验证。' : ''}</span></div>
     <section class="drawer-section" style="margin-top:20px">
       <p class="drawer-section-title">测试目标</p>
       <label class="field"><span class="field-label">接入范围</span>
@@ -52,7 +53,7 @@ export function smokeFormParts({ provider, selectedModel, providerRows, account,
           return `<option value="${esc(val)}" ${val === account ? 'selected' : ''}>${esc(item.label || val)}${item.isDefault ? '（默认）' : ''}</option>`;
         }).join('')}</select>
       </label>` : ''}
-      <label class="field"><span class="field-label">实时模型<small>精确 ID</small></span>
+      <label class="field"><span class="field-label">目录模型<small>精确 ID</small></span>
         <select id="smokeModel">${models.map(item =>
           `<option value="${esc(item.id)}" ${item.id === model.id ? 'selected' : ''}>${esc(item.display_name || item.id)} — ${esc(item.id)}</option>`).join('')}</select>
         <span class="field-note">模型来自当前账户目录，不创建别名或自动切换供应商。</span>
@@ -138,7 +139,7 @@ export function renderModelTableContent({
     </table>`;
     const group = first.group || first.provider;
     return unified ? `<details class="catalog-group" data-group="${esc(group)}" ${collapsedGroups?.has(group) ? '' : 'open'}>
-      <summary>${esc(label)} <span>${rows.length} 个模型</span></summary>${table}
+      <summary>${esc(label)} <span>${rows.length} 个模型${first.catalog_source === 'preset' ? ' · 内置目录' : ''}</span></summary>${table}
     </details>` : table;
   }).join('');
   const staleWarning = catalogResult?.stale || catalogResult?.refresh?.ok === false
@@ -147,7 +148,9 @@ export function renderModelTableContent({
   const partialWarning = catalogResult?.partial
     ? `<div class="callout warning model-catalog-warning">${icon('alert')}<span>统一目录已跳过 ${catalogResult.errors.length} 个当前不可用或陈旧实例；可用 Provider 仍可正常使用，但客户端目录写入会等待目录完整。</span></div>`
     : '';
-  return `${staleWarning}${partialWarning}
+  const presetNote = catalogResult?.source === 'preset'
+    ? `<div class="callout">${icon('info')}<span>内置目录仅供参考，密钥和模型权限以实际调用为准。</span></div>` : '';
+  return `${staleWarning}${partialWarning}${presetNote}
   <div class="model-table-summary" role="status">
     <span><strong>${count}</strong> 个模型 · <strong>${groups.size}</strong> 个账户实例</span>
     <span>显示 ${filtered.length} / ${catalog.length} 条记录${unified ? ' · 已隐藏默认别名' : ''}${catalogResult?.lastSuccessAt ? ` · 目录时间 ${esc(relativeTime(catalogResult.lastSuccessAt))}` : ''}</span>

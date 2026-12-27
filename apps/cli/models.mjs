@@ -56,7 +56,7 @@ async function compare({ call, values }) {
 const list = {
   flags: `${scope} category wire search`, ops: ['models.list'], run: catalog,
   format: result => [
-    `${result.provider} · ${result.data.length} 项${uncertain(result) ? ' · 目录陈旧或不完整' : ''}`,
+    `${result.provider} · ${result.data.length} 项${result.source === 'preset' ? ' · 内置目录，非授权验证' : ''}${uncertain(result) ? ' · 目录陈旧或不完整' : ''}`,
     ...result.data.map(m => `${m.id}  ${modelSupportedWires(m).join(', ') || '暂无兼容协议'}${m.isDefaultAlias ? ' · 默认别名' : ''}`),
   ].join('\n'),
 };

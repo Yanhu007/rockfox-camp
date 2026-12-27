@@ -784,6 +784,68 @@ async function checkGitHubRepair(browser) {
   }
 }
 
+async function checkZhipuAccount(browser) {
+  const state = await mkdtemp(join(root, 'zhipu-'));
+  const { createProviders } = await import(new URL('./providers.mjs', entry));
+  const platform = browser.browserType().name() === 'chromium' ? 'win32' : 'darwin';
+  const zhipu = createProviders(state, {
+    platform,
+    run: async () => { throw Object.assign(new Error('GitHub CLI not installed'), { code: 'ENOENT' }); },
+    fetch: async () => assert.fail('Saving a key must not contact the upstream'),
+  });
+  const server = await startGateway({ port: 0, key: 'fixture', directory: state, home: state,
+    env: {}, platform, providers: zhipu, audit: async () => {},
+    clientHubOptions: { arch: platform === 'win32' ? 'x64' : 'arm64',
+      detect: async () => ({ status: 'installed', running: false }) },
+  });
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  try {
+    await page.goto(`${server.url}/admin#connections`);
+    await page.locator('#addAccountProvider').selectOption('zhipu');
+    const input = page.getByLabel('智谱 API Key', { exact: true });
+    assert.equal(await input.getAttribute('type'), 'password');
+    assert.equal(await page.locator('#provider-key-form input, #provider-key-form select').count(), 1);
+    await input.fill('invalid key');
+    await page.getByRole('button', { name: '保存密钥' }).click();
+    await page.getByText(/智谱密钥格式不正确/).waitFor();
+    await input.fill('fixture-zhipu.secret');
+    await page.getByRole('button', { name: '保存密钥' }).click();
+    await input.waitFor({ state: 'detached' });
+    const row = page.locator('.connection-row').filter({ hasText: '智谱 GLM' });
+    await row.getByText('推理未验证', { exact: true }).waitFor();
+    await row.getByText('内置模型目录', { exact: true }).waitFor();
+    assert(!await page.locator('body').evaluate(body => body.innerHTML.includes('fixture-zhipu.secret')));
+    await row.locator('summary').click();
+    await row.getByRole('button', { name: '接入说明' }).click();
+    await page.getByText(`${server.url}/providers/zhipu/accounts/key-1`, { exact: true }).waitFor();
+    await page.keyboard.press('Escape');
+    await page.goto(`${server.url}/admin#clients`);
+    await page.getByRole('button', { name: '添加客户端' }).click();
+    await page.locator('.hub-option[data-client="codex"]').click();
+    await page.getByRole('heading', { name: '确认接入', exact: true }).waitFor();
+    assert.match(await page.locator('.hub-steps').innerText(), /统一 Gateway.*Responses/);
+    assert.match(await page.locator('#drawerBody').textContent(), /zhipu\/key-1\/glm-5\.4/);
+    await page.locator('#drawerClose').click();
+    await page.goto(`${server.url}/admin#connections`);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await row.locator('summary').click();
+    await row.getByRole('button', { name: '更新认证' }).click();
+    assert.equal(await input.inputValue(), '');
+    await input.fill('fixture-zhipu.replacement');
+    await input.press('Enter');
+    await input.waitFor({ state: 'detached' });
+    assert.equal(await row.count(), 1);
+    await row.locator('summary').click();
+    await row.getByRole('button', { name: '删除账户', exact: true }).click();
+    await page.getByRole('button', { name: '确认删除账户' }).click();
+    await row.waitFor({ state: 'detached' });
+  } finally {
+    await page.close();
+    await server.close();
+    zhipu.close();
+  }
+}
+
 async function checkWindows(browser) {
   const engine = browser.browserType().name();
   const state = join(root, `windows '${engine} state`);
@@ -929,7 +991,10 @@ try {
         }
       }
       if (includes('windows')) await checkWindows(browser);
-      if (includes('connections')) await checkGitHubRepair(browser);
+      if (includes('connections')) {
+        await checkGitHubRepair(browser);
+        await checkZhipuAccount(browser);
+      }
     } finally { await browser.close(); }
     console.log(`${type.name()} scope=${scope} completed in ${((Date.now() - started) / 1000).toFixed(1)}s`);
   }

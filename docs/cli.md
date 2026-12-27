@@ -63,6 +63,16 @@ rockfox-camp accounts default --provider github-personal --account octocat
 
 `accounts assign` 为待分类账户指定供应商，`accounts remove` 移除指定账户，两者都使用 `--provider` 和 `--account`。删除 GitHub 账户会让本机 `gh` 退出该账户。非交互操作需要 `--confirm`，登录只返回当前进度，用 `accounts status` 跟踪。一次性验证码仅显示在交互终端，不写入 JSON 或日志。Windows M365 更新认证时须在系统授权框选择原绑定，其他身份不会作为该账户保存。
 
+**智谱 GLM 只需 API Key**，个人编程套餐同样在智谱生成密钥。将密钥安全地注入本次命令的 `ZHIPU_API_KEY` 环境变量，不要放进命令参数。服务不从环境自动导入密钥。
+
+```sh
+rockfox-camp accounts login --provider zhipu
+rockfox-camp accounts list --provider zhipu
+rockfox-camp models list --provider zhipu --account key-1
+```
+
+将 `key-1` 替换为上一步返回的本机账户 ID。用 `accounts reauth --provider zhipu --account key-1` 更新同一账户的密钥。保存和读取内置目录不验证授权或发起推理。删除只移除本机密钥，不撤销智谱平台上的密钥；删除默认账户后，如有其他账户，请用 `accounts default` 明确指定新的默认账户。编程套餐请在[智谱指定的工具](https://docs.bigmodel.cn/cn/coding-plan/tool/others)中验证。
+
 ## 模型目录与测试
 
 ```sh

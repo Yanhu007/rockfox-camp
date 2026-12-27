@@ -69,17 +69,20 @@ export function buildCodexModelCatalog(models, provider) {
       const displayName = provider === 'unified' && model.groupLabel
         ? `${baseName} (${model.groupLabel})`
         : baseName;
+      const zhipu = (provider === 'unified' ? model.provider : provider) === 'zhipu';
       const efforts = Array.isArray(model.capabilities?.supports?.reasoning_effort)
         ? model.capabilities.supports.reasoning_effort
-          .filter(value => typeof value === 'string' && CODEX_REASONING_EFFORTS.has(value))
+          .filter(value => CODEX_REASONING_EFFORTS.has(value) || (zhipu && value === 'max'))
           .map(effort => ({ effort, description: effort }))
         : [];
       const contextWindow = model.capabilities?.limits?.max_context_window_tokens;
+      const recommended = zhipu && model.capabilities?.limits?.recommended_context_window_tokens;
       return {
         slug: model.id,
         display_name: displayName,
         description: model.id,
         supported_reasoning_levels: efforts,
+        ...(zhipu && efforts.some(item => item.effort === 'max') ? { default_reasoning_level: 'max' } : {}),
         supports_reasoning_summaries: efforts.length > 0,
         shell_type: 'unified_exec',
         visibility: 'list',
@@ -90,7 +93,8 @@ export function buildCodexModelCatalog(models, provider) {
         truncation_policy: { mode: 'tokens', limit: 10000 },
         supports_parallel_tool_calls: Boolean(model.capabilities?.supports?.parallel_tool_calls),
         experimental_supported_tools: [],
-        ...(Number.isFinite(contextWindow) ? { context_window: contextWindow } : {}),
+        ...(Number.isFinite(recommended) ? { context_window: recommended, max_context_window: contextWindow }
+          : Number.isFinite(contextWindow) ? { context_window: contextWindow } : {}),
         input_modalities: model.capabilities?.supports?.vision ? ['text', 'image'] : ['text'],
       };
     }),

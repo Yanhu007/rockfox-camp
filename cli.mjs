@@ -11,6 +11,7 @@ import {
   configureClaude,
   exportClaude,
   fetchCompleteCatalog,
+  scopedBase,
 } from './clients.mjs';
 import { restartClientApp } from './clientApps.mjs';
 import { smokeRequestSpec, supportsClaudeMessages, supportsCodexResponses, validateSmokePayload } from './capabilities.mjs';
@@ -60,7 +61,7 @@ Options:
   --provider github    ${PROVIDER_IDS.join(', ')}, github legacy alias, or unified
   --model MODEL        Exact live model ID for smoke/configure-codex; optional Gemini pin for antigravity
   --wire responses     responses, messages, or chat (smoke)
-  --account ACCOUNT    Exact Provider account login or local M365 binding ID
+  --account ACCOUNT    Exact Provider account login or local account ID
 
 State: ROCKFOX_CAMP_HOME or ${stateDirectory()}
 Admin console: open http://127.0.0.1:<port>/admin while serve is running
@@ -92,22 +93,14 @@ GitHub authentication: existing gh keychain login; injected tokens are ignored.`
   }
   const state = await initialize();
   const audit = await createAudit(state.directory);
-  const base = provider === 'unified'
-    ? ''
-    : values.account
-      ? provider === 'github'
-        ? `/github/accounts/${encodeURIComponent(values.account)}`
-        : `/providers/${provider}/accounts/${encodeURIComponent(values.account)}`
-      : isCanonicalGitHubProvider(provider)
-        ? `/providers/${provider}`
-        : `/${provider}`;
+  const base = scopedBase(url, provider, values.account, '');
   const client = async (path, body) => {
-    const response = await fetch(`${url}${path}`, {
+    const response = await fetch(`${base}${path}`, {
       method: body ? 'POST' : 'GET', redirect: 'error', signal: AbortSignal.timeout(120_000),
       headers: {
         Authorization: `Bearer ${state.key}`,
         'Content-Type': 'application/json',
-        ...(values.account ? { 'X-Rockfox-GitHub-Account': values.account } : {}),
+        ...(values.account ? { 'X-Rockfox-Provider-Account': values.account } : {}),
       },
       body: body ? JSON.stringify(body) : undefined,
     });
@@ -153,14 +146,14 @@ GitHub authentication: existing gh keychain login; injected tokens are ignored.`
       providers.close();
     }
   } else if (command === 'models') {
-    const result = await client(`${base}/v1/models`);
+    const result = await client('/v1/models');
     console.log(JSON.stringify(result, null, 2));
   } else if (command === 'smoke') {
     if (!values.model) throw new ProxyError('MODEL_REQUIRED', 400);
     const wire = values.wire;
     if (!['responses', 'messages', 'chat'].includes(wire)) throw new ProxyError('INVALID_WIRE', 400);
     const { route, body } = smokeRequestSpec(wire, values.model);
-    const result = await client(`${base}/v1/${route}`, body);
+    const result = await client(`/v1/${route}`, body);
     if (!validateSmokePayload(wire, result)) throw new ProxyError('SMOKE_INVALID_RESPONSE');
     console.log(JSON.stringify({ outcome: 'success', provider, model: values.model, wire }));
   } else if (command === 'configure-codex') {

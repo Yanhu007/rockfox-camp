@@ -5,7 +5,7 @@
 Rockfox Camp is a personal AI workspace for connecting models, setting up and
 launching AI agents, and tracking usage.
 
-Its local Node.js gateway connects to GitHub Copilot and Microsoft 365 Copilot
+Its local Node.js gateway connects to GitHub Copilot, Microsoft 365 Copilot, and Zhipu GLM
 and exposes native OpenAI and Anthropic inference APIs for Codex, Claude Desktop,
 VS Code Copilot and [Google Antigravity](#google-antigravity-app-and-cli) (Gemini only).
 The gateway and CLI do not depend on a desktop application, its profile, or its runtime.
@@ -32,9 +32,9 @@ run `npm test` and `npm run build`, then follow the configuration below.
 
 These guides live in the source repository, not in the runtime tarball.
 
-## Current provider model (2026-12-18)
+## Current provider model
 
-The gateway registers five independent Provider types. Each Provider has its
+The gateway registers independent Provider types. Each Provider has its
 own account collection, default account and scoped endpoint; account identity
 is always `(providerId, account)`, never a flattened GitHub login.
 
@@ -45,6 +45,7 @@ is always `(providerId, account)`, never a flattened GitHub login.
 | `github-emu` | `github.com` account classified as `emu_user` | Supported | Supported | Classification comes from authenticated `/user` metadata and is persisted; the Admin console can correct an unclassified mapping. |
 | `github-personal` | Other `github.com` accounts | Supported | Supported | Independent of the EMU collection even though both share the `github.com` keychain host. |
 | `m365` | Microsoft Native Broker bindings | Supported (experimental) | **Unsupported** | Supports multiple broker account bindings. Uses public client `0ec893e0-5785-4de6-99da-4ed124e5296c`. |
+| `zhipu` | Zhipu API key | Supported | Supported | Each key has its own local account ID. Supports native Chat Completions, Responses and Messages. |
 
 The GHE Providers use the data-residency API endpoints advertised by each host's
 Copilot metadata: `https://copilot-api.microsoft.ghe.com` and
@@ -69,6 +70,27 @@ Existing state files and client backups are preserved without silent fallback.
 For the Windows deployment and client-configuration runbook, including verified
 Secret Storage, Codex model-selection and request-size pitfalls, see
 [Windows M365 best practices](docs/windows-m365-best-practices.md).
+
+### 智谱 GLM
+
+打开「供应商连接 → 添加账户 → 智谱 GLM」，粘贴[智谱 API Key](https://docs.bigmodel.cn/cn/coding-plan/notice/api-key-management) 并保存。**只填密钥，不需要选择套餐或填写接口地址。** 个人编程套餐用户从[个人套餐页面](https://bigmodel.cn/apikey/coding-plan-per)生成密钥。密钥的使用范围和计费以智谱为准，编程套餐限本人在[指定工具](https://docs.bigmodel.cn/cn/coding-plan/tool/others)中使用；标准密钥不抵扣编程套餐额度。
+
+每把密钥对应一个本机账户（如 `key-1`）。保存或刷新只读取内置模型目录，不发送推理请求，也不代表密钥已验证。点击该账户的「更多 → 接入说明」查看本机地址。客户端只使用 Camp 本机密钥，不填智谱密钥。
+
+| 接入方式 | Camp 本机接口 | 模型 ID |
+|---|---|---|
+| 统一 Gateway | `/v1` | `zhipu/key-1/glm-5.4` |
+| 指定账户 | `/providers/zhipu/accounts/key-1/v1` | `glm-5.4` |
+
+Camp 按请求协议使用智谱官方端点，不转换协议，不在失败后尝试其他地址或密钥：
+
+| 官方接入指南 | 协议 | 智谱上游地址 |
+|---|---|---|
+| [Codex / Codex CLI](https://docs.bigmodel.cn/cn/coding-plan/tool/codex) | Responses | `https://open.bigmodel.cn/api/v1/responses` |
+| [Claude Code](https://docs.bigmodel.cn/cn/coding-plan/tool/claude) | Messages | `https://open.bigmodel.cn/api/anthropic/v1/messages` |
+| [其他兼容工具](https://docs.bigmodel.cn/cn/coding-plan/tool/others) | Chat Completions | `https://open.bigmodel.cn/api/coding/paas/v4/chat/completions` |
+
+Codex 在「客户端接入」使用统一 Gateway 或指定智谱账户。Claude Code 使用 `ANTHROPIC_BASE_URL=http://127.0.0.1:18189/providers/zhipu/accounts/key-1`（端口和账户按实际替换，不加 `/v1` 或 `/claude`），`ANTHROPIC_AUTH_TOKEN` 填本机 `proxy.key` 的内容，重启后用 `/model glm-5.4` 选择模型。这与 Claude Desktop 的专用配置不同。
 
 ## Configuration at a glance
 
@@ -121,7 +143,8 @@ package.
 | `~/Library/Application Support/Rockfox/Camp/State/` | Private independent gateway state |
 | `~/Library/Application Support/Rockfox/Camp/Server/<state-id>/current/` | Verified service runtime, separate from user data |
 | `.../proxy.key` | Local gateway key; not a GitHub or M365 token |
-| `.../provider-accounts.json` | GitHub host/account classification, each Provider default and the legacy `/github` mapping; no token |
+| `.../provider-accounts.json` | GitHub host/account classification, GitHub Provider defaults and the legacy `/github` mapping; no token |
+| `.../zhipu-accounts.json` | Private Zhipu API keys and local account IDs. Not included in service backups; never share this file. |
 | `.../github-account.json` | Legacy default GitHub login used for migration; no token |
 | `.../m365-accounts.json` | Multiple exact broker bindings plus opaque local IDs and labels; no access token |
 | `.../m365-account.json` | Legacy/default M365 binding kept for migration compatibility; no access token |
@@ -149,7 +172,8 @@ read automatically. `rockfox-camp` is the only CLI command name. See the
 ## Requirements and authorization
 
 - Node.js >=22.12 on Windows or macOS; `gh` must be on PATH for GitHub requests.
-- An explicitly authorized GitHub Copilot account in `gh`'s existing credential
+- For Zhipu, add an [API key](#智谱-glm). GitHub and Microsoft sign-in are not required.
+- For GitHub, use an explicitly authorized GitHub Copilot account in `gh`'s existing credential
   store. Run `env -u GH_TOKEN -u GITHUB_TOKEN gh auth login` if necessary.
   The gateway strips both injected token variables before invoking `gh`. It
   obtains the credential per request without copying or modifying that store.

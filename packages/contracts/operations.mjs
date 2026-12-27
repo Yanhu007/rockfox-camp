@@ -15,7 +15,7 @@ const routes = [
   ['accounts.list', 'GET', 'providers/accounts', 'read', 'provider refresh'],
   ['accounts.default', 'POST', 'providers/accounts/default', 'write', 'provider account confirm'],
   ['accounts.assign', 'POST', 'providers/accounts/assign', 'write', 'provider account confirm'],
-  ['accounts.login', 'POST', 'providers/accounts/login', 'authorize', 'provider account confirm'],
+  ['accounts.login', 'POST', 'providers/accounts/login', 'authorize', 'provider account confirm apiKey'],
   ['accounts.status', 'GET', 'providers/accounts/login', 'read', 'provider'],
   ['accounts.cancel', 'DELETE', 'providers/accounts/login', 'cancel', 'provider'],
   ['accounts.remove', 'POST', 'providers/accounts/remove', 'remove', 'provider account confirm'],
