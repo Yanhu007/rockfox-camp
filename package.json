@@ -1,14 +1,30 @@
 {
   "name": "rockfox-camp",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "Standalone loopback GitHub Copilot and Microsoft 365 Copilot inference gateway",
   "type": "module",
   "license": "MIT",
   "private": true,
-  "engines": { "node": ">=22.12.0" },
-  "repository": { "type": "git", "url": "https://github.com/Yanhu007/rockfox-camp.git" },
-  "bin": { "rockfox-camp": "cli.mjs" },
-  "files": ["*.mjs", "packages/**/*.mjs", "apps/cli/*.mjs", "start-camp-server.vbs", "admin", "docs/*.md", "README.md", "LICENSE"],
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Yanhu007/rockfox-camp.git"
+  },
+  "bin": {
+    "rockfox-camp": "cli.mjs"
+  },
+  "files": [
+    "*.mjs",
+    "packages/**/*.mjs",
+    "apps/cli/*.mjs",
+    "start-camp-server.vbs",
+    "admin",
+    "docs/*.md",
+    "README.md",
+    "LICENSE"
+  ],
   "scripts": {
     "build": "node build.mjs",
     "prepack": "npm run build",
