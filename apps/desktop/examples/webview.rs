@@ -67,37 +67,45 @@ fn check_caption(window: &WebviewWindow) -> Result<()> {
     #[cfg(target_os = "macos")]
     {
         use objc2_app_kit::{NSView, NSWindow, NSWindowButton};
-        let (tx, rx) = mpsc::channel();
-        window.with_webview(move |webview| {
-            // Both frames are converted to AppKit window coordinates on its main thread.
-            let (window, view) = unsafe {
-                (
-                    &*webview.ns_window().cast::<NSWindow>(),
-                    &*webview.inner().cast::<NSView>(),
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut centers;
+        loop {
+            let (tx, rx) = mpsc::channel();
+            window.with_webview(move |webview| {
+                // Both frames are converted to AppKit window coordinates on its main thread.
+                let (window, view) = unsafe {
+                    (
+                        &*webview.ns_window().cast::<NSWindow>(),
+                        &*webview.inner().cast::<NSView>(),
+                    )
+                };
+                let web = view.convertRect_toView(view.bounds(), None);
+                let centers = [
+                    NSWindowButton::CloseButton,
+                    NSWindowButton::MiniaturizeButton,
+                    NSWindowButton::ZoomButton,
+                ]
+                .map(|kind| {
+                    let button = window.standardWindowButton(kind)?;
+                    let frame = button.convertRect_toView(button.bounds(), None);
+                    Some(web.origin.y + web.size.height - frame.origin.y - frame.size.height / 2.0)
+                });
+                let _ = tx.send(centers);
+            })?;
+            centers = rx.recv_timeout(Duration::from_secs(3))?;
+            if centers
+                .iter()
+                .all(|center| center.is_some_and(|y| (y - 24.0).abs() <= 1.0))
+            {
+                break;
+            }
+            if Instant::now() >= deadline {
+                return Err(format!(
+                    "Expected native traffic lights at the center of the 48 px caption, got {centers:?}"
                 )
-            };
-            let web = view.convertRect_toView(view.bounds(), None);
-            let centers = [
-                NSWindowButton::CloseButton,
-                NSWindowButton::MiniaturizeButton,
-                NSWindowButton::ZoomButton,
-            ]
-            .map(|kind| {
-                let button = window.standardWindowButton(kind)?;
-                let frame = button.convertRect_toView(button.bounds(), None);
-                Some(web.origin.y + web.size.height - frame.origin.y - frame.size.height / 2.0)
-            });
-            let _ = tx.send(centers);
-        })?;
-        let centers = rx.recv_timeout(Duration::from_secs(3))?;
-        if !centers
-            .iter()
-            .all(|center| center.is_some_and(|y| (y - 24.0).abs() <= 1.0))
-        {
-            return Err(format!(
-                "Expected native traffic lights at the center of the 48 px caption, got {centers:?}"
-            )
-            .into());
+                .into());
+            }
+            thread::sleep(Duration::from_millis(50));
         }
         assert!(window.is_decorated()?);
         wait_for(
