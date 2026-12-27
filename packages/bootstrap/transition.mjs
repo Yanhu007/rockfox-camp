@@ -21,7 +21,7 @@ export async function backupServiceState(directory, port) {
   const destination = join(base, id);
   await mkdir(destination, { mode: 0o700 });
   for (const name of ['proxy.key', 'vscode.key', 'provider-accounts.json', 'github-account.json',
-    'm365-accounts.json', 'm365-account.json', 'client-hub.json', 'usage-daily.json',
+    'm365-accounts.json', 'm365-account.json', 'agnes-accounts.json', 'client-hub.json', 'usage-daily.json',
     'antigravity-app.json', 'antigravity-cli.json', `antigravity-https-${port}/identity.json`]) {
     const path = join(directory, name);
     let info;

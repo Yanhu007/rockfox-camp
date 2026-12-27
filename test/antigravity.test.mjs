@@ -20,7 +20,8 @@ async function fixture(t, unified = false) {
   const chat = { id: 'gemini-test', supported_endpoints: ['/chat/completions'] };
   const state = { stale: false, models: [
     chat, { ...chat, id: 'gemini-fast', supported_endpoints: ['/v1/chat/completions'] },
-    { ...chat, id: 'not-gemini-test' }, { ...chat, id: 'gemini-hidden', model_picker_enabled: false },
+    { ...chat, id: 'agnes-3.0-flash' }, { ...chat, id: 'gemini-hidden', model_picker_enabled: false },
+    { ...chat, id: 'bad,model' }, { ...chat, id: 'provider/account/model' },
     { ...chat, id: 'gemini-blocked', policy: { state: 'disabled' } },
     { ...chat, id: 'gemini-no-tools', capabilities: { supports: { tool_calls: false } } },
     { ...chat, id: 'gemini-no-stream', capabilities: { supports: { streaming: false } } },
@@ -82,22 +83,22 @@ async function client(options) {
   return { call, env, models: env.AGY_LLM_GATEWAY_MODELS.split(',') };
 }
 
-test('Antigravity HTTPS exposes only live Gemini chat models and keeps tool, stream and audit semantics', async t => {
+test('Antigravity HTTPS uses live Chat capabilities, not a model family, and keeps tool, stream and audit semantics', async t => {
   const { options, calls, records, state } = await fixture(t);
   const { call, models } = await client(options);
   const list = await call('/v1/models');
   assert.equal(list.status, 200);
-  assert.deepEqual(models, ['gemini-test', 'gemini-fast']);
+  assert.deepEqual(models, ['gemini-test', 'gemini-fast', 'agnes-3.0-flash']);
   assert.deepEqual(JSON.parse(list.text).data.map(item => item.id), models);
   assert.equal((await call('/v1/models', null, { Authorization: 'Bearer wrong' })).status, 403);
   assert.equal((await call('/v1/models', null, { Origin: 'https://example.org' })).status, 403);
   assert.equal((await call('/admin')).status, 404);
   const path = '/v1/chat/completions';
-  for (const model of ['not-gemini-test', 'gemini-blocked', 'gemini-no-tools', 'gemini-missing']) {
+  for (const model of ['bad,model', 'gemini-not-chat', 'gemini-blocked', 'gemini-no-tools', 'gemini-missing']) {
     assert.equal((await call(path, { model })).status, 400);
   }
   assert.equal(calls.length, 0);
-  const body = { model: 'gemini-test', messages: [{ role: 'user', content: 'synthetic prompt' }],
+  const body = { model: 'agnes-3.0-flash', messages: [{ role: 'user', content: 'synthetic prompt' }],
     tools: [{ type: 'function', function: { name: 'demo', parameters: { type: 'object' } } }] };
   const answer = await call(path, body, { 'x-rockfox-provider-account': 'another' });
   assert.equal(answer.status, 200);
@@ -110,7 +111,7 @@ test('Antigravity HTTPS exposes only live Gemini chat models and keeps tool, str
   assert(!JSON.stringify(records).includes('synthetic prompt'));
   const stream = await call(path, { ...body, stream: true });
   assert.equal(stream.text, 'data: {"choices":[{"delta":{"content":"OK"}}]}\n\ndata: [DONE]\n\n');
-  state.models = state.models.slice(1);
+  state.models = state.models.filter(item => item.id !== body.model);
   assert.equal((await call(path, body)).status, 404);
   state.stale = true;
   assert.equal((await call('/v1/models')).status, 503);
@@ -122,24 +123,24 @@ test('Antigravity HTTPS exposes only live Gemini chat models and keeps tool, str
   assert.equal(records.findLast(item => item.action === 'chat').clientId, undefined);
 });
 
-test('Antigravity defaults to unified and routes only exact, non-alias Gemini instances', async t => {
+test('Antigravity defaults to unified and routes exact, non-alias Chat instances across model families', async t => {
   const { options: { url, key }, calls, state } = await fixture(t, true);
   const { call, models } = await client({ url, key });
-  const ids = ['msft-ghe/demo/gemini-test', 'msft-ghe/other/gemini-test',
-    'github-personal/demo/gemini-test', 'github-personal/other/gemini-test'];
+  const ids = ['msft-ghe/demo', 'msft-ghe/other', 'github-personal/demo', 'github-personal/other']
+    .flatMap(prefix => [`${prefix}/gemini-test`, `${prefix}/gpt-demo`]);
   assert.deepEqual(models, ids);
   assert.deepEqual(JSON.parse((await call('/v1/models')).text).data.map(item => item.id), ids);
   const path = '/v1/chat/completions';
-  for (const model of ['gemini-test', 'msft-ghe/gemini-test', 'github-personal/other/gpt-demo']) {
+  for (const model of ['gemini-test', 'msft-ghe/gemini-test', 'github-personal/gpt-demo', 'github-personal/other/unknown']) {
     assert.equal((await call(path, { model })).status, 400);
   }
-  for (const model of [ids[0], ids[3]]) assert.equal((await call(path, { model })).status, 200);
-  assert.deepEqual(calls.map(c => [c.provider, c.account, c.body.model].join('/')), [ids[0], ids[3]]);
+  for (const model of [ids[0], ids[7]]) assert.equal((await call(path, { model })).status, 200);
+  assert.deepEqual(calls.map(c => [c.provider, c.account, c.body.model].join('/')), [ids[0], ids[7]]);
   const pinned = await client({ url, key, provider: 'unified', model: ids[2] });
   assert.deepEqual(pinned.models, [ids[2]]);
   assert.equal((await pinned.call(path, { model: ids[0] })).status, 400);
   await assert.rejects(prepareAntigravity({ url, key, account: 'other' }), { code: 'AMBIGUOUS_PROVIDER_ACCOUNT' });
-  await assert.rejects(prepareAntigravity({ url, key, model: 'gemini-test' }), { code: 'ANTIGRAVITY_GEMINI_MODEL_REQUIRED' });
+  await assert.rejects(prepareAntigravity({ url, key, model: 'gemini-test' }), { code: 'ANTIGRAVITY_CHAT_MODEL_REQUIRED' });
   state.stale = true;
   assert.equal((await call(path, { model: ids[0] })).status, 503);
   assert.equal(calls.length, 2);
@@ -149,7 +150,7 @@ test('Antigravity rejects missing targets and enforces explicit model pins', asy
   const { options, state } = await fixture(t);
   await assert.rejects(prepareAntigravity({ ...options, account: undefined }), { code: 'INVALID_GITHUB_ACCOUNT' });
   await assert.rejects(prepareAntigravity({ ...options, model: 'gpt-test' }),
-    { code: 'ANTIGRAVITY_GEMINI_MODEL_REQUIRED' });
+    { code: 'ANTIGRAVITY_CHAT_MODEL_REQUIRED' });
   const { call, models } = await client({ ...options, model: 'gemini-fast' });
   assert.deepEqual(models, ['gemini-fast']);
   assert.equal((await call('/v1/chat/completions', { model: 'gemini-test' })).status, 400);
@@ -294,5 +295,7 @@ test('Antigravity quick configuration binds the preview and requires explicit re
   await writeFile(join(directory, legacy.backupId), JSON.stringify({ ...saved, ignored: 'private-field' }));
   assert.deepEqual(JSON.parse((await previewClientRestore(legacy)).diffPreview), saved);
   await writeFile(join(directory, legacy.backupId), JSON.stringify({ ...saved, model: 'gpt-test' }));
+  assert.equal(JSON.parse((await previewClientRestore(legacy)).diffPreview).model, 'gpt-test');
+  await writeFile(join(directory, legacy.backupId), JSON.stringify({ ...saved, model: 'unsafe,model' }));
   await assert.rejects(previewClientRestore(legacy), { code: 'UNSUPPORTED_RESTORE_FORMAT' });
 });

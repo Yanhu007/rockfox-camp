@@ -1,7 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { startCampServer } from '../packages/server/runtime.mjs';
@@ -11,12 +10,15 @@ import { clientKey } from '../clientIdentity.mjs';
 import { callCamp, CONTROL_FILE } from '../packages/control-client/index.mjs';
 import { acquireControl } from '../packages/server/control.mjs';
 import { runPowerShell } from '../windows.mjs';
+import { spawn } from 'node:child_process';
 import { createServer } from 'node:net';
 import { once } from 'node:events';
+import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
 import { restartService, serviceStatus, startService, stopService } from '../packages/bootstrap/service.mjs';
 import { createConnectionPlans } from '../packages/core/connection-plans.mjs';
-import { desktopEnvironment } from './desktop-environment.mjs';
+import { devProfile, startDevServer } from '../scripts/dev-environment.mjs';
+import { desktopEnvironment, desktopHome } from './desktop-environment.mjs';
 
 async function fixture(t) {
   const home = await mkdtemp(join(tmpdir(), 'camp-runtime-'));
@@ -54,6 +56,219 @@ test('Camp Server owns private setup, one refresh loop and drains a scoped sync 
   assert.deepEqual(f.records.filter(r => r.action === 'client-sync').map(r => r.outcome), ['success']);
   assert.deepEqual(JSON.parse(await readFile(config.catalogPath, 'utf8')).models.map(m => m.slug), ['new']);
   assert.deepEqual(f.notices, [['codex']]);
+});
+
+test('direct Dev launch pairs an isolated window with its server and only the owner closes it', {
+  skip: !['win32', 'darwin'].includes(process.platform),
+}, async () => {
+  const home = await desktopHome('camp-dev-window-');
+  const env = { ...desktopEnvironment(home), ROCKFOX_CAMP_HOME: join(home, 'other-state'),
+    CAMP_FIXTURE_PRIVATE: 'not-for-the-window', WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: 'not-for-the-window' };
+  const children = [];
+  async function open() {
+    const child = spawn(process.execPath, [join(import.meta.dirname, '..', 'scripts', 'dev-desktop.mjs'), '--serve'], {
+      cwd: home, env, windowsHide: true, timeout: 60_000, stdio: ['pipe', 'pipe', 'inherit'],
+    });
+    const exit = once(child, 'close');
+    children.push({ child, exit });
+    for await (const line of createInterface({ input: child.stdout })) {
+      assert(!line.includes('not-for-the-window'));
+      return { ...JSON.parse(line), child, exit };
+    }
+    assert.fail(`Dev service exited without a profile: ${await exit}`);
+  }
+  try {
+    const first = await open();
+    const options = { directory: first.directory };
+    const info = await serviceStatus(options);
+    assert.equal(info.pid, first.child.pid);
+    assert.equal(info.instanceId, first.instanceId);
+    assert.equal(first.set.HOME, dirname(first.directory));
+    assert.equal(first.set.ROCKFOX_CAMP_HOME, first.directory);
+    assert.equal(first.set.WEBVIEW2_USER_DATA_FOLDER, join(first.set.HOME, 'webview'));
+    assert(first.unset.includes('WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'));
+    assert.equal((await callCamp('overview', {}, options)).gateway.development, true);
+    const second = await open();
+    assert.equal(second.instanceId, first.instanceId);
+    assert.deepEqual(await second.exit, [0, null]);
+    assert.equal((await serviceStatus(options)).instanceId, first.instanceId);
+    first.child.stdin.end();
+    assert.deepEqual(await first.exit, [0, null]);
+    assert.equal((await serviceStatus(options)).status, 'stopped');
+    await assert.rejects(stat(env.ROCKFOX_CAMP_HOME), { code: 'ENOENT' });
+  } finally {
+    for (const { child, exit } of children) {
+      child.stdin.end();
+      await exit;
+    }
+    await rm(home, { recursive: true, force: true, maxRetries: 5 });
+  }
+});
+
+test('Camp Dev shares client files only on confirmation and keeps its own accounts, port and service', async t => {
+  const f = await fixture(t);
+  f.platform = 'win32';
+  f.env = { APPDATA: join(f.home, 'Roaming'), LOCALAPPDATA: join(f.home, 'Local') };
+  f.clientHubOptions = { detect: async (_entry, { home, env }) => {
+    assert.equal(home, f.home);
+    assert.equal(env.APPDATA, f.env.APPDATA);
+    return { status: 'installed', running: false };
+  } };
+  const provider = 'github-personal';
+  Object.assign(f.providers, {
+    providerIds: () => [provider],
+    providerDefinitions: () => [{ id: provider, name: 'GitHub Personal', kind: 'github' }],
+    isSupported: id => id === provider,
+    providerAccountList: async () => ({ providerId: provider, defaultAccount: 'fixture',
+      accounts: [{ login: 'fixture', state: 'success' }] }),
+  });
+  const original = await startCampServer(f);
+  t.after(original.close);
+  const before = await serviceStatus(f);
+  const key = await readGatewayKey(f.directory);
+  const config = await configureCodex({ home: f.home, url: original.url, key: clientKey(key, 'codex'),
+    provider, providerAccount: 'fixture', model: 'new', catalog: await f.providers.models() });
+  const initial = await readFile(config.path);
+  const vscode = vscodeModelsPath(f.home, f.platform, f.env);
+  await mkdir(dirname(vscode), { recursive: true });
+  const originalGroup = { vendor: 'customendpoint', name: 'Rockfox Camp', apiKey: 'secret://native',
+    models: [{ id: 'new', url: `${original.url}/providers/${provider}/accounts/fixture/v1/responses` }] };
+  await writeFile(vscode, JSON.stringify([originalGroup]));
+  const base = await realpath(f.home);
+  const profile = await devProfile(base, base);
+  assert.equal(profile.env.HOME, profile.home);
+  assert.equal(profile.env.ROCKFOX_CAMP_HOME, profile.directory);
+  assert.equal(dirname(profile.env.WEBVIEW2_USER_DATA_FOLDER), profile.home);
+  assert.notEqual(profile.directory, (await devProfile(f.directory, base)).directory);
+  const requests = [];
+  const secrets = new Map();
+  const mocks = {
+    home: f.home, env: f.env, platform: f.platform, clientHubOptions: f.clientHubOptions,
+    antigravityLauncher: { inspect: async () => ({ running: false }), launch: async () => assert.fail('save only') },
+    agnesCredentials: {
+      getPassword: async (service, id) => secrets.get(`${service}:${id}`),
+      setPassword: async (service, id, value) => secrets.set(`${service}:${id}`, value),
+      deletePassword: async (service, id) => secrets.delete(`${service}:${id}`),
+    },
+    fetch: async (url, options) => {
+      requests.push([url, options.method]);
+      return Response.json({ data: [{ id: 'agnes-3.0-flash' }] });
+    },
+  };
+  const dev = await startDevServer(profile, mocks);
+  t.after(dev.close);
+  const invoke = (op, input) => callCamp(op, input, profile);
+  const devKey = await readGatewayKey(profile.directory);
+  assert.notEqual(devKey, key);
+  assert.notEqual(dev.url, original.url);
+  assert.notEqual((await serviceStatus(profile)).instanceId, before.instanceId);
+  const overview = await invoke('overview');
+  assert.equal(overview.gateway.development, true);
+  assert.deepEqual(overview.providers.map(p => [p.id, p.accountCount]), [['agnes', 0]]);
+  assert.deepEqual(overview.clientHub.members, []);
+  assert.equal(overview.clients.find(item => item.id === 'codex').status, 'different_url');
+  const ids = ['codex', 'codex-cli', 'claude', 'vscode', 'antigravity-app', 'antigravity-cli'];
+  assert.deepEqual((await invoke('clients.catalog')).entries.map(item => item.id), ids);
+  for (const client of ids) {
+    assert.equal((await invoke('clients.inspect', { client })).installation.status, 'installed');
+  }
+  assert.equal((await invoke('service.startup')).canChange, false);
+  for (const [id, input] of [
+    ['service.startup.set', { enabled: true, confirm: true }],
+    ['system.openDirectory', { confirm: true }],
+    ['billing.scopes', { provider: 'github' }],
+  ]) await assert.rejects(invoke(id, input), { code: 'DEV_OPERATION_DISABLED' });
+  for (const provider of ['m365', 'github-personal']) {
+    await assert.rejects(invoke('accounts.login', { provider, confirm: true }), { code: 'INVALID_PROVIDER' });
+  }
+  const local = (route, secret = devKey) => fetch(`${dev.url}${route}`, { headers: { 'x-api-key': secret } });
+  assert.equal((await local('/health', key)).status, 401);
+  assert.deepEqual((await (await local('/health')).json()).providers, ['agnes']);
+  for (const route of ['/github/v1/models', '/providers/github-personal/v1/models', '/m365/v1/models']) {
+    assert.equal((await local(route)).status, 400);
+  }
+  const cookie = async url => (await fetch(`${url}/admin`)).headers.get('set-cookie').split(';')[0];
+  const devCookie = await cookie(dev.url);
+  const prodCookie = await cookie(original.url);
+  assert.notEqual(devCookie.split('=')[0], prodCookie.split('=')[0]);
+  const legacy = await fetch(`${dev.url}/admin/api/github/accounts/login`, {
+    method: 'POST', headers: { Cookie: devCookie, Origin: dev.url, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ confirm: true }),
+  });
+  assert.equal(legacy.status, 403);
+  assert.deepEqual(requests, []);
+  const { addedAccounts: [account] } = await invoke('accounts.login', { provider: 'agnes', apiKey: 'dev-fixture-key', confirm: true });
+  const catalog = await (await local('/v1/models')).json();
+  assert.equal(catalog.partial, false);
+  assert(catalog.data.some(model => model.id === `agnes/${account}/agnes-3.0-flash`));
+  assert.deepEqual(requests, [['https://apihub.agnes-ai.com/v1/models', 'GET']]);
+  const full = `agnes/${account}/agnes-3.0-flash`;
+  for (const client of ['claude', 'antigravity-app', 'antigravity-cli']) {
+    const plan = await invoke('clients.preview', { client, launch: false });
+    assert.deepEqual(plan.choices.filter(Boolean), [full]);
+    assert.equal((await invoke('clients.connect', { client, planId: plan.planId, confirm: true })).outcome, 'saved');
+    const same = await invoke('clients.preview', { client, launch: false });
+    assert.equal(same.unchanged, true);
+  }
+  const library = join(f.env.LOCALAPPDATA, 'Claude-3p', 'configLibrary');
+  const meta = JSON.parse(await readFile(join(library, '_meta.json'), 'utf8'));
+  const profileData = JSON.parse(await readFile(join(library, `${meta.appliedId}.json`), 'utf8'));
+  const mappedPath = `/claude/compat/${full}`;
+  assert.equal(profileData.inferenceGatewayBaseUrl, `${dev.url}${mappedPath}`);
+  assert.deepEqual(profileData.inferenceModels.map(slot => [slot.name, slot.labelOverride, slot.anthropicFamilyTier]), [
+    ['camp-claude-sonnet-4-6', 'agnes-3.0-flash · Sonnet', 'sonnet'],
+    ['camp-claude-opus-4-6', 'agnes-3.0-flash · Opus', 'opus'],
+    ['camp-claude-haiku-4-5', 'agnes-3.0-flash · Haiku', 'haiku'],
+  ]);
+  assert.equal(profileData.inferenceGatewayApiKey, clientKey(devKey, 'claude', mappedPath));
+  assert.equal(profileData.modelDiscoveryEnabled, false);
+  assert.equal(profileData.toolSearchEnabled, false);
+  const switchClient = async (call, client, replace) => {
+    const plan = await call('clients.preview', { client, launch: false });
+    assert.equal(plan.provider, 'unified');
+    assert.equal(plan.conflict, true);
+    return call('clients.connect', { client, planId: plan.planId, confirm: true, replace });
+  };
+  for (const client of ['codex-cli', 'vscode']) {
+    await assert.rejects(switchClient(invoke, client, false), { code: 'CLIENT_REPLACE_CONFIRMATION_REQUIRED' });
+  }
+  assert.deepEqual(await readFile(config.path), initial);
+  assert.deepEqual(JSON.parse(await readFile(vscode)), [originalGroup]);
+  await switchClient(invoke, 'codex-cli', true);
+  await switchClient(invoke, 'vscode', true);
+  const active = await readFile(config.path, 'utf8');
+  assert(active.includes(`base_url = "${dev.url}/v1"`));
+  assert(active.includes(`model = "agnes/${account}/agnes-3.0-flash"`));
+  assert(active.includes(clientKey(devKey, 'codex')) && !active.includes('dev-fixture-key'));
+  const backups = await invoke('clients.backups', { client: 'codex-cli' });
+  assert.deepEqual(await readFile(join(dirname(config.path), backups.backups[0].id)), initial);
+  const [devGroup] = JSON.parse(await readFile(vscode));
+  assert.equal(devGroup.apiKey, originalGroup.apiKey);
+  assert.equal(devGroup.models[0].url, `${dev.url}/v1/responses`);
+  await assert.rejects(stat(join(profile.home, '.codex', 'config.toml')), { code: 'ENOENT' });
+  await dev.close();
+  assert.equal((await serviceStatus(profile)).status, 'stopped');
+  assert.equal(await readFile(config.path, 'utf8'), active);
+  const restarted = await startDevServer(profile, mocks);
+  t.after(restarted.close);
+  assert.equal(restarted.url, dev.url);
+  assert.equal(await readGatewayKey(profile.directory), devKey);
+  assert.equal((await invoke('overview')).clients.find(item => item.id === 'codex').status, 'configured');
+  const prod = (op, input) => callCamp(op, input, f);
+  for (const client of ['codex', 'vscode']) await switchClient(prod, client, true);
+  const restored = await readFile(config.path, 'utf8');
+  assert(restored.includes(`base_url = "${original.url}/v1"`));
+  assert(restored.includes(clientKey(key, 'codex')) && !restored.includes(clientKey(devKey, 'codex')));
+  assert.equal(JSON.parse(await readFile(vscode))[0].models[0].url, `${original.url}/v1/responses`);
+  assert.equal((await invoke('overview')).clients.find(item => item.id === 'codex').status, 'different_url');
+  await assert.rejects(invoke('clients.run', { client: 'codex-cli', action: 'session', confirm: true }),
+    { code: 'CLIENT_CONFIGURATION_NOT_FOUND' });
+  await restarted.close();
+  assert.equal((await serviceStatus(f)).instanceId, before.instanceId);
+  assert.equal(await readGatewayKey(f.directory), key);
+  assert.equal(await readFile(config.path, 'utf8'), restored);
+  assert.equal((await fetch(`${original.url}/admin/api/state`, { headers: { Cookie: prodCookie } })).status, 200);
+  assert.equal((await devProfile(base, base)).directory, profile.directory);
 });
 
 test('candidate checks preview synchronization without writing and require instance-bound activation', async t => {
@@ -335,8 +550,8 @@ for (const [platform, arch] of [['win32', 'x64'], ['darwin', 'arm64']]) {
       githubAccountList: accounts, providerAccountList: accounts,
       models: async () => [
         { id: 'gpt-test', supported_endpoints: ['/responses'] },
-        { id: 'claude-test', supported_endpoints: ['/v1/messages'] },
-        { id: 'gemini-test', supported_endpoints: ['/chat/completions'] },
+        { id: 'agnes-3.0-pro', supported_endpoints: ['/v1/messages'] },
+        { id: 'agnes-3.0-flash', supported_endpoints: ['/chat/completions'] },
       ],
     });
     function launch(id) {
@@ -391,7 +606,7 @@ for (const [platform, arch] of [['win32', 'x64'], ['darwin', 'arm64']]) {
       const inspect = () => call('clients.inspect', { client });
       const missing = await inspect();
       assert.equal(missing.installation.status, 'missing');
-      const manual = platform === 'win32' && ['codex', 'claude'].includes(client);
+      const manual = platform === 'win32' && client === 'codex';
       assert.equal(missing.automatic, !manual, client);
       if (manual) {
         await assert.rejects(call('clients.preview', { client }), { code: 'CLIENT_MANUAL_INSTALL_REQUIRED' });

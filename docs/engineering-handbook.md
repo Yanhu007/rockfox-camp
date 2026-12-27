@@ -16,6 +16,7 @@ flowchart LR
     Gateway --> Providers["providers.mjs<br/>账户解析、刷新目标、上游调用"]
     Providers --> Catalog["catalogService.mjs<br/>快照、时效、并发合并、调度"]
     Providers --> GitHub["githubAccounts.mjs<br/>gh 账户与登录"]
+    Providers --> Agnes["agnesAccounts.mjs<br/>本机账户与系统凭据库"]
     Gateway --> Rules["capabilities.mjs<br/>模型分类与协议能力"]
     Admin --> Rules
     UI --> Rules
@@ -56,9 +57,11 @@ flowchart LR
 - **调用归属：** [客户端凭据](../clientIdentity.mjs)仅允许模型查询和各自支持的推理端点。网关验证后移除本地认证头；Antigravity 由受信转发记录来源。共享密钥、请求头自报、模型名或时间关联均不能证明客户端身份。统计按请求终态去重，保留未知值和样本范围，不能通过主动发送推理来补齐证据。
 - 账户身份是 `(providerId, account)`，模型实例还要加上原始模型 ID。目录、缓存、用量和诊断使用相同身份。显式目标不存在或与请求头冲突时拒绝请求，不切换到账户默认值或其他供应商。
 - [供应商注册表](../providerRegistry.mjs)定义身份来源和上游地址。[GitHub 账户管理](../githubAccounts.mjs)负责发现、分类和默认值；[认证层](../auth.mjs)按目标取凭据。调用 `gh` 时清除注入的 `GH_TOKEN`、`GITHUB_TOKEN`；M365 只在 Windows 实验性支持，其他平台拒绝，不使用替代登录方式。
+- [Agnes 账户](../agnesAccounts.mjs)用固定的官方模型目录校验新密钥，不发送推理。Windows 复用随 MSAL 分发的 `keytar`，macOS 通过系统 `security` 的标准输入写入钥匙串。凭据按状态目录和本机账户 ID 隔离，不进入命令参数、管理响应、日志或备份。更新成功后以新目录替换缓存，不合并旧凭据的在途刷新。
 - **Windows 后台认证：** 独立 Server 隐藏自身窗口不代表子进程也会隐藏。每次调用 `gh` 或派生 Broker Worker 都要设置 `windowsHide: true`。保留系统浏览器和 Broker 的授权界面，以及用户主动新建的 CLI 终端。验收时从脱离终端的 Server 观察实际可见窗口，不能只看父进程。
 - [网关](../server.mjs)只监听 `127.0.0.1`。健康、模型和推理接口要求本机密钥；[控制台](../admin.mjs)使用独立的 HttpOnly 会话和同源校验。后台目录读取和合成推理经 `fetchGateway` / `fetchGatewayWithMeta` 走正式路由，标记 `X-Rockfox-Source: admin`。预检与推理分别归因，诊断按实际请求的 `x-request-id` 匹配，查不到不拿最近一条替代。
 - 保留 Responses、Chat Completions、Messages 的原生语义和流式字节。不要静默删参数、换模型、跨协议转换或重放已开始输出的请求。例外必须限定路由、记录变化并验证其他路径不变，例如 [M365 Desktop 的显式缓存 TTL 适配](../claudeCompatibility.mjs)。
+- **Codex → Agnes 例外：** 仅专用 Codex 凭据的 Agnes `POST /v1/responses` 经[请求转换](../packages/protocols/responsesToChat.mjs)调用 Chat Completions，再[转换 JSON / SSE](../packages/protocols/chatToResponses.mjs)。身份和限额仍由网关处理，不引入独立服务或会话存储。[工具映射](../packages/protocols/chatTools.mjs)按请求还原分组，历史使用同一命名规则；收齐结束原因、`[DONE]` 并校验全部调用后才交付可执行的流式结果。可选的内置网页搜索明确停用，强制搜索本机拒绝。审计保留客户端协议、上游协议和省略项名称，不记录工具内容。
 
 ### 目录与写入边界
 
@@ -72,7 +75,7 @@ flowchart LR
 - **待重启判定：** 以同一应用进程首次观察到的受管配置摘要为基线，写入前采集，只有内容变化才提示。文件修改时间、网关重启、启动命令返回成功都不能证明配置已变或已加载。不要在基线中存放密钥或配置原文。
 - **能力规范：** [共享规则](../capabilities.mjs)同时供 Node 和 `/admin/shared/capabilities.mjs` 使用。区分上游声明、网关路由、后台可测、客户端可配。后台支持七类合成测试；CLI `smoke` 只测三类非流式文本。`ws:/responses` 不等于 HTTP Responses。
 - **生命周期隔离：** 客户端不是网关的受管子服务。桌面快捷启动必须脱离网关进程组、断开标准流并 `unref`，不能仅靠 `unref`。服务退出不得关闭客户端，客户端退出也不得停掉服务端点。普通重启必须复用原地址和授权，不能自动重放失败请求。
-- **会话型客户端：** [Antigravity](../antigravity.mjs) 由网关按需创建并恢复稳定的回环 HTTPS 入口。证书、端口和分客户端、路由、模型范围的授权私有持久化，显式轮换才撤销。客户端仅获得自己的受限凭据；管理页面、日志不接收密钥。菜单与推理都限定在启动时允许且当前完整目录仍支持的 Gemini 集合内。后台预览是 `admin`，客户端推理是 `client`，不改变系统信任。
+- **会话型客户端：** [Antigravity](../antigravity.mjs) 由网关按需创建并恢复稳定的回环 HTTPS 入口。证书、端口和分客户端、路由、模型范围的授权私有持久化，显式轮换才撤销。客户端仅获得自己的受限凭据；管理页面、日志不接收密钥。菜单与推理都限定在启动时允许且当前完整目录仍支持的 Chat Completions 模型集合内。后台预览是 `admin`，客户端推理是 `client`，不改变系统信任。
 - **快捷启动：** [App 与 CLI](../antigravityClients.mjs) 分开保存目标，启动前复核目录快照、原选择、目标和 App 运行状态。已运行 App 只能在确认后请求正常退出，CLI 使用独立终端。区分已保存、启动失败、进程已启动和实际推理成功；隔离测试注入模拟启动器，不触碰真实客户端。
 
 ### 状态与可观测性
@@ -147,9 +150,9 @@ node --test test/providerAccounts.test.mjs test/server.test.mjs test/admin.test.
 | 范围 | 现有测试入口（`test/`） | 应验证的行为 |
 |---|---|---|
 | 账户、目录 | `providerAccounts.test.mjs` | 同名跨主机不串号、默认别名与固定账户、缓存重启与主动刷新 |
-| HTTP 与流 | `server.test.mjs`、`claudeCompatibility.test.mjs` | 原生请求与字节保真、UTF-8 分片、异常终态、取消、超时、并发、大小边界、脱敏 |
+| HTTP 与流 | `server.test.mjs`、`claudeCompatibility.test.mjs`、`responsesChat.test.mjs` | 原生请求与字节保真、指定路由转换、多轮分组与并行工具、UTF-8 分片、异常终态、取消、超时、并发、大小边界、脱敏 |
 | 认证、状态、客户端 | `broker-worker.test.mjs`、`auth-state-clients.test.mjs`、`clientApps.test.mjs` | 平台拒绝、Broker 绑定、并发续期、备份恢复、同步范围和重启条件 |
-| Antigravity | `antigravity.test.mjs`、`browser.mjs` | 账户绑定、Gemini 白名单、托管冲突、HTTPS、流式转发与启动命令；不替代真实 App 和 CLI 对话验收 |
+| Antigravity | `antigravity.test.mjs`、`browser.mjs` | 账户绑定、跨品牌 Chat 能力与授权范围、托管冲突、HTTPS、流式转发与启动命令；不替代真实 App 和 CLI 对话验收 |
 | 管理 API | `admin.test.mjs` | 会话、同源、确认、精确账户、正式路由、来源标记、日志恢复 |
 | 统计 | `usage.test.mjs`、`accountUsage.test.mjs` | 三类原生用量、缓存加权、缺失样本、额度及账单权限状态 |
 | 架构契约 | `architecture.test.mjs` | 七类协议映射、无文件系统的同步决策、合并与恢复重试 |

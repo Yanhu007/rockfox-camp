@@ -109,31 +109,51 @@ export function preferredModel(models) {
   return models.find(supportsCodexResponses) || models[0];
 }
 
-export function isAntigravityModelId(id) {
-  return typeof id === 'string' && /^gemini-[a-z0-9][a-z0-9._-]{0,100}$/i.test(id);
+function isAgentModelId(id) {
+  // One raw ID per entry; slashes delimit the unified route.
+  return typeof id === 'string' && /^[a-z0-9][a-z0-9._:-]{0,199}$/i.test(id);
 }
+export { isAgentModelId as isAntigravityModelId };
 
-export function supportsAntigravity(model, unified = false) {
-  const id = unified ? model?.catalogModelId : model?.id;
-  return isAntigravityModelId(id)
-    && (unified
-      ? model.id === `${model.provider}/${model.providerAccount}/${id}` && model.id.length <= 200
-        && /^[a-z0-9-]+$/.test(model.provider) && /^[a-z0-9][a-z0-9_.-]{0,99}$/i.test(model.providerAccount)
-        && Boolean(model.provider && model.providerAccount)
-      : model.catalogModelId == null || model.catalogModelId === id)
+function supportsAgentWire(model, wire) {
+  return typeof model?.id === 'string' && model.id.length > 0 && model.id.length <= 200
     && model.isDefaultAlias !== true && model.model_picker_enabled !== false
     && (model.policy?.state == null || model.policy.state === 'enabled')
     && (!model.category || model.category === 'chat')
     && (!model.capabilities?.type || model.capabilities.type === 'chat')
     && model.capabilities?.supports?.streaming !== false
     && model.capabilities?.supports?.tool_calls !== false
-    && supportsWire(model, 'chat');
+    && supportsWire(model, wire);
+}
+
+function supportsAgentChat(model, unified) {
+  const id = unified ? model?.catalogModelId : model?.id;
+  return isAgentModelId(id) && supportsAgentWire(model, 'chat')
+    && (unified
+      ? model.id === `${model.provider}/${model.providerAccount}/${id}`
+        && /^[a-z0-9-]+$/.test(model.provider) && /^[a-z0-9][a-z0-9_.-]{0,99}$/i.test(model.providerAccount)
+        && Boolean(model.provider && model.providerAccount)
+      : model.catalogModelId == null || model.catalogModelId === id);
+}
+
+export function supportsAntigravity(model, unified = false) {
+  return supportsAgentChat(model, unified);
+}
+
+export function supportsClaudeMapping(model, provider) {
+  const owner = provider === 'unified' ? model?.provider : provider;
+  if (owner !== 'agnes') return false;
+  const unified = provider === 'unified' || (Boolean(model?.catalogModelId) && model.id !== model.catalogModelId);
+  return supportsAgentChat(model, unified);
+}
+
+export function supportsClaudeDesktop(model, provider) {
+  return (provider === 'unified' ? model?.provider : provider) === 'agnes'
+    ? supportsClaudeMapping(model, provider) : supportsClaudeMessages(model);
 }
 
 export function supportsClaudeMessages(model) {
-  return Boolean(model
-    && /^claude-/i.test(model.catalogModelId || model.id || '')
-    && supportsWire(model, 'messages'));
+  return supportsAgentWire(model, 'messages');
 }
 
 export function modelCategoryLabel(category) {
@@ -163,8 +183,14 @@ export function modelProtocolSummary(model, category = model?.category || classi
   return '暂不对外提供';
 }
 
-export function smokeRequestSpec(wire, model) {
+export function smokeRequestSpec(wire, model, provider) {
   const maxTokens = 256;
+  if (provider === 'agnes' && wire === 'systemone') {
+    return {
+      route: 'systemone',
+      body: { model, state: '2 + 2 equals 4.', questions: { is_true: { type: 'noul', instructions: 'Is the statement true?' } } },
+    };
+  }
   return {
     responses: {
       route: 'responses',
@@ -184,7 +210,7 @@ export function smokeRequestSpec(wire, model) {
     },
     images: {
       route: 'images/generations',
-      body: { model, prompt: 'A minimal solid white square.', size: '1024x1024', n: 1 },
+      body: { model, prompt: 'A minimal solid white square.', size: '1024x1024', ...(provider !== 'agnes' && { n: 1 }) },
     },
     decisions: {
       route: 'decisions',
@@ -205,7 +231,7 @@ export function smokeRequestSpec(wire, model) {
   }[wire] || null;
 }
 
-export function validateSmokePayload(wire, result) {
+export function validateSmokePayload(wire, result, provider) {
   if (!result || typeof result !== 'object' || Array.isArray(result) || result.error || result.type === 'error') return false;
   const text = value => typeof value === 'string' && Boolean(value.trim());
   if (wire === 'responses') {
@@ -227,6 +253,7 @@ export function validateSmokePayload(wire, result) {
     return Array.isArray(result.data) && result.data.length > 0
       && Boolean(result.data[0]?.b64_json || result.data[0]?.url);
   }
+  if (wire === 'systemone' && provider === 'agnes') return Number.isFinite(result.answers?.is_true?.noul);
   if (wire === 'decisions' || wire === 'systemone') {
     return Array.isArray(result.answers) && result.answers.some(answer => answer != null);
   }

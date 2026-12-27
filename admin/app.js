@@ -35,6 +35,7 @@ import { GATEWAY_WIRES, supportsClaudeMessages, supportsCodexResponses } from '/
 import {
   accountStatus,
   accountSummaryFromProviders,
+  apiKeyLoginForm,
   renderHealthAnalysisPanel,
   renderProviderAccountsView,
   zhipuGuide,
@@ -225,6 +226,7 @@ function providerName(provider) {
   if (state) return state.shortName || state.name;
   return {
     m365: 'Microsoft 365',
+    agnes: 'Agnes',
     github: 'GitHub Copilot',
     'microsoft-ghe': 'Microsoft GHE',
     'msft-ghe': 'MSFT GHE',
@@ -236,7 +238,7 @@ function providerName(provider) {
 function providerLogo(provider, small = false) {
   return `<span class="provider-logo ${provider === 'm365' ? 'm365' : ''} ${small ? 'small' : ''}">${
     provider === 'zhipu' ? 'GLM'
-      : provider === 'm365' ? 'M' : provider === 'microsoft-ghe' ? 'MS' : provider === 'msft-ghe' ? 'MF' : 'GH'
+      : provider === 'agnes' ? 'A' : provider === 'm365' ? 'M' : provider === 'microsoft-ghe' ? 'MS' : provider === 'msft-ghe' ? 'MF' : 'GH'
   }</span>`;
 }
 
@@ -301,6 +303,10 @@ async function loadState({ silent = false, automatic = false, clientRefresh } = 
     reconnectTimer = null;
     elements.offline.hidden = true;
     store.snapshot = next;
+    if (next.gateway.development) {
+      document.documentElement.dataset.development = 'true';
+      document.querySelector('.environment-tag').textContent = 'DEV';
+    }
     const activeProviders = store.snapshot.providers || [];
     if (store.selectedProvider !== 'unified'
       && !activeProviders.some(provider => provider.id === store.selectedProvider && provider.supported)) {
@@ -652,7 +658,7 @@ function renderCurrent() {
     button.classList.toggle('active', active);
     button.setAttribute('aria-current', active ? 'page' : 'false');
   });
-  document.title = `${VIEW_META[store.view].title} · Rockfox Camp`;
+  document.title = `${VIEW_META[store.view].title} · Rockfox Camp${store.snapshot.gateway.development ? ' Dev' : ''}`;
   const renderers = {
     overview: renderOverview,
     connections: renderConnections,
@@ -695,6 +701,14 @@ function renderOverview() {
   const activity = recent.filter(record => ['chat', 'messages', 'responses', 'models'].includes(record.action)).slice(0, 5);
 
   if (!counts.total) {
+    if (gateway.development) {
+      return `${pageHeader(VIEW_META.overview)}
+        <section class="onboarding-card">
+          <h2>Rockfox Camp Dev</h2>
+          <p>Dev 使用独立的 Agnes 账户和模型目录。确认接入后，本机客户端会改用 Dev 网关。</p>
+          <button class="button" data-view-target="connections">前往供应商连接</button>
+        </section>`;
+    }
     return `${pageHeader(VIEW_META.overview, `网关 ${statusBadge(gateway.status)}`)}
       <section class="gateway-address">
         <span>统一 API 地址</span><code>${esc(address)}</code>
@@ -704,7 +718,7 @@ function renderOverview() {
         <h2>开始使用 Rockfox Camp</h2>
         <p>本地网关已就绪。完成以下三步即可让 Codex、Claude Desktop 或 VS Code 通过本机路由访问模型。</p>
         <div class="onboarding-steps">
-          <div class="onboarding-step"><strong>1. 添加供应商账户</strong><span>登录 GitHub、Microsoft 365 或粘贴智谱 API Key。</span></div>
+          <div class="onboarding-step"><strong>1. 添加供应商账户</strong><span>选择供应商，按提示登录或添加 API Key。</span></div>
           <div class="onboarding-step"><strong>2. 核对模型和协议</strong><span>查看模型目录。实际推理可能消耗额度。</span></div>
           <div class="onboarding-step"><strong>3. 接入客户端</strong><span>预览差异并备份原配置后写入客户端。</span></div>
         </div>
@@ -777,6 +791,7 @@ function renderConnections() {
     </label>
   `)}
     ${zhipuError ? `<div class="callout error" role="alert">${esc(ERROR_LABELS[zhipuError] || zhipuError)}</div>` : ''}
+    ${store.snapshot.gateway.development ? `<p class="callout" role="status">Dev 测试环境 · 只连接在这里添加的 Agnes 账户。验证密钥只读取目录，测试推理会请求真实服务并可能消耗额度。</p>` : ''}
     ${missingCli ? `<div class="callout" role="status">
       <span>连接 GitHub 需要 GitHub CLI。安装完成后，回到这里重新检测。</span>
       <a href="https://cli.github.com/" target="_blank" rel="noopener noreferrer">前往官方安装页 ↗</a>
@@ -1064,6 +1079,7 @@ function renderClients() {
   const hubError = store.snapshot.clientHub.error;
   const add = '<button class="button" data-action="hub-catalog">＋ 添加客户端</button>';
   return `${pageHeader(VIEW_META.clients, !hubError && members.length ? add : '')}
+    ${gateway.development ? `<p class="callout warning">Dev 与正式版共用本机客户端配置。写入后客户端会连接 Dev，退出时不会自动还原。切回正式版时，请在正式版重新配置。</p>` : ''}
     ${pendingConnection(store.snapshot.clientHub)}
     <section class="client-workspace">
       <header class="client-workspace-head">
@@ -1481,7 +1497,7 @@ function renderSettings() {
       </div>
     </div>
     <div class="stack">
-      <details class="panel system-commands" id="systemCommands">
+      ${gateway.development ? '' : `<details class="panel system-commands" id="systemCommands">
         <summary id="systemCommandsLabel">启动与诊断命令</summary>
         <div class="panel-body">
           <p class="drawer-section-title">启动前台进程</p>
@@ -1490,7 +1506,7 @@ function renderSettings() {
           <p class="drawer-section-title" style="margin-top:18px">鉴权模型目录检查</p>
           ${codeBlock(healthCommand)}
         </div>
-      </details>
+      </details>`}
       <div class="panel">
         <header class="panel-header compact"><div class="panel-title"><h2>安全边界</h2></div></header>
         <div class="panel-body">
@@ -1553,8 +1569,9 @@ function openGithubLoginDrawer() {
 
 function openProviderLoginDrawer(provider, account, resume) {
   clearTimeout(store.loginSession?.timer);
-  if (providerState(provider)?.kind === 'api-key') {
-    openDrawer(zhipuKeyDrawer(providerState(provider), account));
+  const info = providerState(provider);
+  if (provider === 'zhipu') {
+    openDrawer(zhipuKeyDrawer(info, account));
     const form = elements.drawerBody.querySelector('form');
     const input = form.querySelector('input');
     const errorText = form.querySelector('[data-key-error]');
@@ -1590,11 +1607,41 @@ function openProviderLoginDrawer(provider, account, resume) {
     });
     return;
   }
-  const broker = providerState(provider)?.kind === 'm365';
+  const broker = info?.kind === 'm365';
   const isUpdate = Boolean(account);
+  const title = isUpdate ? `更新认证 · ${providerName(provider)}` : `添加 ${providerName(provider)} 账户`;
+  if (info?.kind === 'api-key') {
+    openDrawer({ eyebrow: info.host, title, ...apiKeyLoginForm(info.loginUrl, account) });
+    const root = elements.drawerBody.querySelector('#apiKeyLogin');
+    const input = root.querySelector('input');
+    const submit = elements.drawerFooter.querySelector('[type="submit"]');
+    const alert = root.querySelector('[role="alert"]');
+    input.focus();
+    root.onsubmit = event => {
+      event.preventDefault();
+      if (submit.disabled) return;
+      const apiKey = input.value.trim();
+      input.value = '';
+      input.disabled = submit.disabled = true;
+      submit.textContent = '正在验证…';
+      alert.hidden = true;
+      store.loginSession = {
+        provider, account, resume, root, revision: 0,
+        retry(message) {
+          input.disabled = submit.disabled = false;
+          submit.textContent = '验证并保存';
+          alert.textContent = message;
+          alert.hidden = false;
+          input.focus();
+        },
+      };
+      void requestLoginFlow(store.loginSession, 'POST', apiKey);
+    };
+    return;
+  }
   openDrawer({
-    eyebrow: providerState(provider)?.host || 'Microsoft Native Broker',
-    title: isUpdate ? `更新认证 · ${providerName(provider)}` : `添加 ${providerName(provider)} 账户`,
+    eyebrow: info?.host || 'Microsoft Native Broker',
+    title,
     body: `<section class="device-login">
       ${isUpdate ? `<strong>目标账户：${esc(account)}</strong>` : ''}
       <p role="status">${icon('clock')}${broker ? '正在启动 Windows Broker 登录窗口…' : '正在发起设备授权并获取一次性代码…'}</p>
@@ -1619,7 +1666,9 @@ function openRemoveAccountDrawer(provider, account) {
     eyebrow: info?.host || providerName(provider),
     title: '删除账户',
     body: `<div class="callout warning">${icon('alert')}<span>${info?.kind === 'api-key'
-      ? '仅删除 Camp 保存的智谱密钥及目录缓存，不撤销智谱平台上的密钥。删除默认账户后不会自动切换到其他密钥。'
+      ? (provider === 'zhipu'
+        ? '仅删除 Camp 保存的智谱密钥及目录缓存，不撤销智谱平台上的密钥。删除默认账户后不会自动切换到其他密钥。'
+        : '将从本机系统凭据库删除此 API Key，并移除账户和目录缓存。不会在 Agnes 平台撤销密钥。')
       : isM365 ? '将从本机网关移除该 Microsoft 365 账户绑定及目录缓存。'
       : `将执行本机 <code>gh auth logout</code> 移除 ${esc(info?.host || '')} 上的账户 <strong>${esc(account)}</strong> 凭据，并清除其默认映射与模型目录缓存。不会撤销 GitHub 远端其他设备，也不会影响其他已添加账户。`}</span></div>
       <section class="drawer-section" style="margin-top:16px">
@@ -1672,7 +1721,7 @@ function ownsLoginDrawer(session) {
     && elements.drawerBody.contains(session.root);
 }
 
-async function requestLoginFlow(session, method) {
+async function requestLoginFlow(session, method, apiKey) {
   if (!ownsLoginDrawer(session)) return;
   clearTimeout(session.timer);
   const request = ++session.revision;
@@ -1681,7 +1730,7 @@ async function requestLoginFlow(session, method) {
   let flow;
   try {
     flow = method === 'POST'
-      ? await post(path, { provider, ...(account ? { account } : {}), confirm: true })
+      ? await post(path, { provider, ...(account ? { account } : {}), apiKey, confirm: true })
       : await api(`${path}?${new URLSearchParams({ provider })}`, { method });
   } catch (error) {
     if (!ownsLoginDrawer(session) || request !== session.revision) return;
@@ -1702,17 +1751,22 @@ async function requestLoginFlow(session, method) {
       const updatedTitle = account ? `${providerName(provider)} 认证已更新` : `${providerName(provider)} 账户已连接`;
       showToast(updatedTitle, account || flow.addedAccounts?.join('、') || '授权完成。');
       const seq = store.drawerSeq;
+      if (flow.mode === 'api-key') resetAccountData();
       await loadGithubAccounts(true);
-      if (account) await ensureModels(provider, true, account);
-      else await loadState({ silent: true });
+      if (flow.mode !== 'api-key') {
+        if (account) await ensureModels(provider, true, account);
+        else await loadState({ silent: true });
+      }
       if (session.resume && store.view === 'clients' && store.drawerSeq === seq) await session.resume();
     }
     return;
   }
   if (!['starting', 'waiting'].includes(flow.status)) {
-    root.innerHTML = `<p role="alert">登录未完成：${esc(ERROR_LABELS[flow.error] || flow.error || '登录已失效')}</p>`;
-    elements.drawerFooter.innerHTML = '<button class="button" data-action="close-drawer">关闭</button>';
     store.loginSession = null;
+    const message = ERROR_LABELS[flow.error] || flow.error || '登录已失效';
+    if (session.retry) return session.retry(message);
+    root.innerHTML = `<p role="alert">登录未完成：${esc(message)}</p>`;
+    elements.drawerFooter.innerHTML = '<button class="button" data-action="close-drawer">关闭</button>';
     return;
   }
   const url = !broker && safeLoginVerificationUrl(flow.verificationUrl, providerState(provider)?.host);
@@ -1833,6 +1887,7 @@ async function submitSmoke() {
   const model = document.querySelector('#smokeModel')?.value;
   const wire = document.querySelector('#smokeWire')?.value;
   if (!provider || !model || !wire) return;
+  const selected = store.models[modelCacheKey(provider, providerAccount || undefined)]?.find(item => item.id === model);
   const seq = ++store.drawerSeq;
   const button = elements.drawerFooter.querySelector('[data-action="submit-smoke"]');
   button.disabled = true;
@@ -1855,7 +1910,7 @@ async function submitSmoke() {
     if (store.usageRange !== '24h') void loadGatewayUsage(store.usageRange, true);
     void loadQuota(true);
     const canCodex = wire === 'responses';
-    const canClaude = wire === 'messages' && /^claude-/i.test(result.model.split('/').at(-1));
+    const canClaude = wire === 'messages' && supportsClaudeMessages(selected);
     const targetAttrs = `data-provider="${esc(result.provider)}" data-account="${esc(result.providerAccount || providerAccount)}" data-model="${esc(result.model)}"`;
     elements.drawerBody.innerHTML = `<div class="test-steps">
       ${testStep('实时目录', '已找到所选模型', 'success')}
@@ -1927,8 +1982,8 @@ async function openClientDrawer(clientId, configure = false, targetOptions = {})
   const seq = ++store.drawerSeq;
   await ensureGithubAccounts();
   if (store.drawerSeq !== seq) return;
-  const saved = !targetOptions.provider && Boolean(client.provider);
-  const targetProvider = targetOptions.provider || client.provider || 'unified';
+  const saved = !targetOptions.provider && client.status === 'configured';
+  const targetProvider = targetOptions.provider || (saved && client.provider) || 'unified';
   const targetAccount = targetOptions.account ?? (saved ? client.providerAccount : null) ?? '';
   const targetModel = targetOptions.model;
   openDrawer({
@@ -2164,7 +2219,7 @@ function openClientDetails(client) {
     ['应用配置', member?.restartRequired && '配置或模型目录在启动后更新，请保存工作后重启'],
     ['当前可用', member?.modelCount != null ? `${member.modelCount} 个模型${client.sessionClient ? '（非已启动会话的菜单）' : ''}` : '未能确认'],
     ['模型目录同步', client.catalogSync === 'manual' ? '手动管理：不会自动更新。可预览改用网关管理的目录。'
-      : client.catalogSync === 'managed' ? '由网关自动同步' : null],
+      : client.catalogSync === 'managed' ? (store.snapshot.gateway.development ? 'Dev 不在后台同步模型目录。' : '由网关自动同步') : null],
     ['检测提示', issue && errorMessage({ code: issue })],
     ['上次启动失败', member?.launchError && errorMessage({ code: member.launchError })],
     ['Copilot 扩展', client.id === 'vscode' && installation?.status === 'installed'
@@ -2172,14 +2227,15 @@ function openClientDetails(client) {
         : installation.extensionDetected ? '已发现，请在 VS Code 中确认是否启用' : '未在当前版本或默认扩展目录发现')],
     ['调用验证', member?.lastCall ? `${outcomeLabel(member.lastCall.outcome)} · ${formatTime(member.lastCall.timestamp, true)}`
       : '近 24 小时暂无可归属的调用记录'],
-    ['调用归属', client.attributed === false ? '未识别专用密钥，重新配置后生效' : client.id === 'vscode'
+    ['调用归属', client.credentialProtected ? 'Claude 已加密保存密钥，调用归属以网关收到的认证请求为准。'
+      : client.attributed === false ? '未识别专用密钥，重新配置后生效' : client.id === 'vscode'
       ? '使用 vscode.key 设置原生密钥，旧共享密钥无法归属' : null],
     ['近 24 小时', health && `${health.requests} 次 · 成功 ${health.successful} 次 · 失败 ${health.requests - health.successful} 次`],
     ['成功率', health?.successRate != null && `${health.successRate}%`],
     ['异常分布', health && Object.entries(health.failures).map(([reason, count]) => `${reasons[reason]} ${count}`).join(' · ')],
     ['最近异常', failure && `${formatTime(failure.timestamp, true)} · ${failure.code || `HTTP ${failure.status}`}`],
     ['配置状态', clientStatus(client)],
-    ['接入方式', client.sessionClient && 'Enterprise Gateway · Gemini · Chat Completions'],
+    ['接入方式', client.sessionClient && 'Enterprise Gateway · Chat Completions'],
     ['读取提示', ERROR_LABELS[client.error] || client.error],
     ['供应商', client.provider && providerName(client.provider)],
     ['账户', client.providerAccount],
@@ -2257,8 +2313,8 @@ function openAntigravityGuide(client) {
       if (seq !== store.drawerSeq) return;
       const messages = {
         saved: '已保存配置，未启动客户端。',
-        started: 'App 已启动，请在新会话中验证 Gemini 回复。',
-        restarted: 'App 已重启，请在新会话中验证 Gemini 回复。',
+        started: 'App 已启动，请在新会话中验证模型回复。',
+        restarted: 'App 已重启，请在新会话中验证模型回复。',
         terminal: '已请求在新终端启动 agy，请在终端确认运行状态。',
       };
       closeDrawer();
@@ -2310,8 +2366,8 @@ function openVSCodeGuide(client) {
   const mac = gateway.platform === 'darwin';
   const directory = windows ? storage.stateDirectory.replace(/^~(?=\\|$)/, '%USERPROFILE%') : storage.stateDirectory;
   const fileManager = windows ? '资源管理器地址栏' : mac ? '访达的「前往文件夹」（⇧⌘G）' : '文件管理器地址栏';
-  const provider = client.provider || 'unified';
-  const account = client.providerAccount || null;
+  const provider = client.status === 'configured' ? client.provider : 'unified';
+  const account = client.status === 'configured' ? client.providerAccount : null;
   openDrawer({
     eyebrow: 'VS Code Copilot',
     title: '配置 VS Code Copilot',
@@ -2337,9 +2393,10 @@ function openVSCodeGuide(client) {
     section.innerHTML = '<p role="status">正在准备模型配置…</p>';
     let models;
     let targetGroup;
+    let conflict;
     try {
       const preview = await api(`/admin/api/clients/vscode/models?${params}`);
-      ({ models, targetGroup } = preview);
+      ({ models, targetGroup, conflict } = preview);
       if (seq === store.drawerSeq) applyButton.dataset.revision = targetGroup?.ready ? preview.revision : '';
     } catch (error) {
       if (seq !== store.drawerSeq) return;
@@ -2355,24 +2412,29 @@ function openVSCodeGuide(client) {
     }
     const type = { responses: 'Responses', messages: 'Messages', 'chat-completions': 'Chat Completions' }[models[0].apiType];
     const snippet = JSON.stringify(models, null, 2);
-    const ready = Boolean(targetGroup?.ready);
+    const ready = Boolean(targetGroup?.ready) && !conflict;
     const groupName = targetGroup?.groupName || 'Rockfox Camp';
-    const readyBanner = ready
-      ? `<div class="callout">${icon('check')}<span>已检测到 VS Code 中的 <b>${esc(groupName)}</b> 组（<code>${esc(targetGroup.path)}</code>）。直接点下方「一键写入模型并接入」，Rockfox 会自动备份并更新全部 ${models.length} 个兼容模型，保留原生密钥和其他组。</span></div>`
-      : '';
+    const readyBanner = conflict
+      ? `<div class="callout warning">${icon('alert')}<span>「${esc(groupName)}」组正在使用其他网关。切换时也要在 VS Code 中更新密钥，不能沿用原网关的密钥。</span></div>`
+      : ready
+        ? `<div class="callout">${icon('check')}<span>已检测到 VS Code 中的 <b>${esc(groupName)}</b> 组（<code>${esc(targetGroup.path)}</code>）。直接点下方「一键写入模型并接入」，Rockfox 会自动备份并更新全部 ${models.length} 个兼容模型，保留原生密钥和其他组。</span></div>`
+        : '';
     section.innerHTML = `${readyBanner}${clientModelList(models)}
       <ol class="hub-steps vscode-steps">
-        <li><details name="vs-setup" ${ready ? '' : 'open'}><summary><strong>1. 在 VS Code 添加模型组并填密钥${ready ? '（已完成，可跳过）' : ''}</strong></summary>
-          <p>按 <kbd>${mac ? '⇧⌘P' : 'Ctrl+Shift+P'}</kbd>，运行 <b>Chat: Manage Language Models</b> → <b>Add Models</b> → <b>Custom Endpoint</b>，组名填 <b>Rockfox Camp</b>。</p>
+        <li><details name="vs-setup" ${ready ? '' : 'open'}><summary><strong>1. 在 VS Code ${conflict ? '更新模型组密钥' : '添加模型组并填密钥'}${ready ? '（已完成，可跳过）' : ''}</strong></summary>
+          <p>按 <kbd>${mac ? '⇧⌘P' : 'Ctrl+Shift+P'}</kbd>，运行 <b>Chat: Manage Language Models</b> → ${conflict
+            ? `点击 <b>${esc(groupName)}</b> 组的齿轮，更新 <b>API Key</b>。`
+            : '<b>Add Models</b> → <b>Custom Endpoint</b>，组名填 <b>Rockfox Camp</b>。'}</p>
           <p>把下方密钥文件夹路径粘贴到${fileManager}回车，用${windows ? '记事本' : mac ? '「文本编辑」' : '文本编辑器'}打开 <b>vscode.key</b>，将内容粘贴到 VS Code 的 <b>API Key</b> 密码框。</p>
           <button class="button small secondary" data-action="copy-text" data-text="${esc(directory)}">复制密钥文件夹路径</button>
-          <p><b>API Type</b> 选 <b>${type}</b>，保存完成建组即可，无需手改 JSON。</p>
+          ${conflict ? '' : `<p><b>API Type</b> 选 <b>${type}</b>，保存完成建组即可，无需手改 JSON。</p>`}
           <details><summary>查看文件夹路径</summary><code>${esc(directory)}</code></details>
         </details></li>
         <li><details name="vs-setup" ${ready ? 'open' : ''}><summary><strong>2. 一键自动写入模型并完成接入</strong></summary>
           <p>点下方 <b>一键写入模型并接入</b>，Rockfox 会自动备份 <code>chatLanguageModels.json</code>，把这 ${models.length} 个模型写入 <b>${esc(groupName)}</b> 组并完成检测。</p>
         </details></li>
       </ol>
+      ${conflict ? `<label class="hub-confirm"><input type="checkbox" id="hubReplace">我已更新 VS Code 密钥，确认切换到 ${gateway.development ? 'Rockfox Camp Dev' : 'Rockfox Camp'}</label>` : ''}
       <div id="vscodeFeedback" role="alert"></div>
       <p class="field-note">写入与检测只核对本机配置。要确认能用，请在 VS Code 聊天中选新模型发一条消息。</p>
       <details class="hub-advanced"><summary>非标准目录或需要手动复制？</summary>
@@ -2384,7 +2446,9 @@ function openVSCodeGuide(client) {
         ${codeBlock(snippet)}
         <p>如果本机 Copilot 会话看不到模型，在设置中确认 <code>chat.agentHost.byokModels.enabled</code> 已开启。</p></details>`;
     section.querySelector('#copyVSCodeModels').onclick = () => copyText(snippet);
-    applyButton.disabled = false;
+    const replace = section.querySelector('#hubReplace');
+    if (replace) replace.onchange = () => { applyButton.disabled = !replace.checked; };
+    applyButton.disabled = Boolean(replace);
   };
   supplier.onchange = () => load();
   void load();
@@ -2405,11 +2469,19 @@ function openLogDrawer(record) {
           ${logDetailRow('供应商', record.provider ? providerName(record.provider) : '网关')}
           ${logDetailRow('来源', record.requestSource === 'admin' ? '控制台检查' : record.requestSource === 'client' ? '客户端请求' : '历史记录')}
           ${logDetailRow('模型', record.model || '—')}
+          ${record.clientSlot ? logDetailRow('客户端档位', record.clientSlot) : ''}
           ${logDetailRow('协议', record.wire || '—')}
+          ${record.upstreamWire === 'chat' ? logDetailRow('上游协议', 'Chat Completions（由 Camp 转换）') : ''}
+          ${record.webSearchDisabled ? logDetailRow('内置网页搜索', '本次已停用，未改用实时联网搜索。') : ''}
+          ${record.streamDone === undefined ? '' : logDetailRow('上游结束原因', record.finishReason || '未识别')}
+          ${record.streamDone === undefined ? '' : logDetailRow('结束标记 [DONE]', record.streamDone ? '已收到' : '未读到')}
+          ${record.streamTail ? logDetailRow('流末尾数据类型', record.streamTail) : ''}
+          ${record.streamIssue ? logDetailRow('流式解析异常', record.streamIssue) : ''}
           ${logDetailRow('阶段', record.phase || '—')}
           ${logDetailRow('HTTP 状态', record.status || '—')}
           ${logDetailRow('结果', outcomeLabel(record.outcome))}
           ${logDetailRow('错误码', record.code || '—')}
+          ${record.rejectedToolType ? logDetailRow('上游拒绝的工具类型', record.rejectedToolType) : ''}
           ${logDetailRow('耗时', formatDuration(record.durationMs))}
           ${record.firstTokenMs === undefined ? '' : logDetailRow('首 Token', formatDuration(record.firstTokenMs))}
           ${record.usage?.totalTokens === undefined ? '' : logDetailRow('Total tokens', formatTokens(record.usage.totalTokens))}

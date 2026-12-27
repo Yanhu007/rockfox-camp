@@ -6,8 +6,8 @@ import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createClientManager } from '../clientManager.mjs';
-import { installAgy, resolveAgyRelease, resolveClientRelease, withVerifiedWindowsInstaller } from '../clientInstaller.mjs';
-import { CLIENT_REGISTRY, detectCopilotExtension } from '../clientRegistry.mjs';
+import { installAgy, installClient, resolveAgyRelease, resolveClientRelease, withVerifiedWindowsInstaller } from '../clientInstaller.mjs';
+import { CLIENT_REGISTRY, codexCliSessionArgs, detectCopilotExtension } from '../clientRegistry.mjs';
 import { checkGatewaySettings } from '../antigravity.mjs';
 import { desktopCandidates } from '../desktopPlatform.mjs';
 import { vscodeModelsPath } from '../clients.mjs';
@@ -31,7 +31,7 @@ test('platform catalog respects managed settings, XDG and platform installation 
   await windows.initialize(() => []);
   assert.deepEqual(
     windows.catalog({}).entries.filter(entry => entry.automatic).map(entry => entry.id).sort(),
-    ['antigravity-app', 'antigravity-cli', 'codex-cli', 'vscode'],
+    ['antigravity-app', 'antigravity-cli', 'claude', 'codex-cli', 'vscode'],
   );
   assert(windows.catalog({}).entries.some(entry => entry.id === 'antigravity-cli' && entry.supported));
   assert(windows.catalog({}).entries.some(entry => entry.id === 'codex-cli' && entry.supported));
@@ -85,17 +85,63 @@ test('Copilot detection checks the active editor bundle as well as user extensio
 test('Windows installer verification never hands off a changed plan or unverified bytes', {
   skip: process.platform !== 'win32',
 }, async t => {
-  const entry = CLIENT_REGISTRY.find(item => item.id === 'vscode');
+  const download = t.mock.method(globalThis, 'fetch', async () => new Response('incomplete installer'));
+  for (const id of ['vscode', 'claude']) {
+    const entry = CLIENT_REGISTRY.find(item => item.id === id);
+    const plan = resolveClientRelease(entry);
+    const phases = [];
+    const verify = plan => withVerifiedWindowsInstaller({
+      entry, plan, phase: async name => phases.push(name), signal: AbortSignal.timeout(5000),
+    }, () => assert.fail('unexpected installer handoff'));
+    const before = download.mock.callCount();
+    await assert.rejects(verify({ ...plan, revision: 'expired' }), { code: 'CLIENT_RELEASE_CHANGED' });
+    assert.equal(download.mock.callCount(), before);
+    await assert.rejects(verify(plan), { code: 'CLIENT_CHECKSUM_FAILED' });
+    assert.deepEqual(phases, ['downloading', 'verifying']);
+  }
+});
+
+test('Codex CLI installs only the complete pinned package and never publishes unverified downloads', async t => {
+  const { home, env } = await fixture(t);
+  const entry = CLIENT_REGISTRY.find(item => item.id === 'codex-cli');
+  for (const [platform, vendor] of [['win32', 'pc-windows-msvc'], ['darwin', 'apple-darwin'], ['linux', 'unknown-linux-musl']]) {
+    for (const [arch, cpu] of [['x64', 'x86_64'], ['arm64', 'aarch64']]) {
+      const release = resolveClientRelease(entry, platform, arch);
+      assert.equal(release.url, `https://github.com/openai/codex/releases/download/rust-v${release.version}/codex-package-${cpu}-${vendor}.tar.gz`);
+    }
+  }
   const plan = resolveClientRelease(entry);
   const phases = [];
-  const download = t.mock.method(globalThis, 'fetch', async () => new Response('incomplete installer'));
-  const verify = plan => withVerifiedWindowsInstaller({
-    entry, plan, phase: async name => phases.push(name), signal: AbortSignal.timeout(5000),
-  }, () => assert.fail('unexpected installer handoff'));
-  await assert.rejects(verify({ ...plan, revision: 'expired' }), { code: 'CLIENT_RELEASE_CHANGED' });
-  assert.equal(download.mock.callCount(), 0);
-  await assert.rejects(verify(plan), { code: 'CLIENT_CHECKSUM_FAILED' });
+  const run = plan => installClient({ entry, plan, home, env, signal: AbortSignal.timeout(5000),
+    phase: async name => phases.push(name) });
+  const fetch = t.mock.method(globalThis, 'fetch', async () => new Response('bare executable'));
+  await assert.rejects(run({ ...plan, revision: 'old' }), { code: 'CLIENT_RELEASE_CHANGED' });
+  assert.equal(fetch.mock.callCount(), 0);
+  await assert.rejects(run(plan), { code: 'CLIENT_CHECKSUM_FAILED' });
   assert.deepEqual(phases, ['downloading', 'verifying']);
+  const parent = process.platform === 'win32' ? join(home, 'AppData', 'Local') : join(home, '.local', 'lib');
+  assert.deepEqual(await readdir(parent), []);
+});
+
+test('single-file Codex uses its embedded server only when supported; full packages and wrappers are untouched', async t => {
+  const { home } = await fixture(t);
+  const bin = join(home, 'bin');
+  await mkdir(bin);
+  const file = join(bin, process.platform === 'win32' ? 'codex.exe' : 'codex');
+  await writeFile(file, 'fixture');
+  const help = async (path, args) => {
+    assert.equal(path, file);
+    assert.deepEqual(args, ['--help']);
+    return { stdout: 'Options:\n      --no-daemon\r\n          Run without the shared background server' };
+  };
+  assert.deepEqual(await codexCliSessionArgs(file, help), ['--no-daemon']);
+  assert.deepEqual(await codexCliSessionArgs(file, async () => ({ stdout: 'Options:\n --no-daemon-update' })), []);
+  const wrapper = join(bin, 'codex.cmd');
+  await writeFile(wrapper, 'fixture');
+  const unexpected = async () => assert.fail('should not query standalone options');
+  assert.deepEqual(await codexCliSessionArgs(wrapper, unexpected), []);
+  await writeFile(join(home, 'codex-package.json'), '{}');
+  assert.deepEqual(await codexCliSessionArgs(file, unexpected), []);
 });
 
 test('Linux CLI releases require both the official Linux URL and the pinned archive digest', async () => {

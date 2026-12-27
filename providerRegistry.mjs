@@ -87,6 +87,16 @@ export const PROVIDER_DEFINITIONS = Object.freeze([
     host: 'open.bigmodel.cn',
     loginUrl: 'https://docs.bigmodel.cn/cn/coding-plan/notice/api-key-management',
   }),
+  Object.freeze({
+    id: 'agnes',
+    name: 'Agnes AI',
+    shortName: 'Agnes',
+    kind: 'api-key',
+    host: 'apihub.agnes-ai.com',
+    restApiOrigin: null,
+    copilotApiOrigin: 'https://apihub.agnes-ai.com/v1',
+    loginUrl: 'https://platform.agnes-ai.com/',
+  }),
 ]);
 
 export const PROVIDER_IDS = Object.freeze(PROVIDER_DEFINITIONS.map(provider => provider.id));

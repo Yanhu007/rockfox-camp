@@ -18,6 +18,7 @@ import {
   configureCodex,
   configureClaude,
   configureClaudePath,
+  claudeInferenceModels,
   exportClaude,
   fetchCompleteCatalog,
   syncClientModelCatalogs,
@@ -466,6 +467,42 @@ test('Claude export uses the local gateway endpoint and provider', async t => {
   const config = JSON.parse(await readFile(result.path, 'utf8'));
   assert.equal(config.inferenceGatewayBaseUrl, 'http://127.0.0.1:1234/m365/claude');
   assert.equal(config.inferenceProvider, 'gateway');
+  assert.equal(config.modelDiscoveryEnabled, true);
+  assert(!('inferenceModels' in config));
+});
+
+test('Claude sign-in starts with Flash when available on the first Agnes account, without switching accounts', () => {
+  const theta = 'agnes-2.5-pro-theta';
+  const flash = 'agnes-3.0-flash';
+  const model = (id, account) => ({ id: account ? `agnes/${account}/${id}` : id, owned_by: 'agnes',
+    providerAccount: account, supported_endpoints: ['/v1/messages'] });
+  assert.deepEqual(claudeInferenceModels([model(theta), model(flash)]), [flash, theta]);
+  const a = model(theta, 'a');
+  const b = model(flash, 'b');
+  const preferred = model(flash, 'a');
+  assert.deepEqual(claudeInferenceModels([a, b, preferred]), [preferred.id, a.id, b.id]);
+  assert.deepEqual(claudeInferenceModels([a, b, { ...preferred, model_picker_enabled: false }]), [a.id, b.id]);
+  const other = { id: 'claude-sonnet', supported_endpoints: ['/v1/messages'] };
+  assert.deepEqual(claudeInferenceModels([other, a, preferred]), [other.id, a.id, preferred.id]);
+});
+
+test('Claude explicit lists retain all eligible IDs and never truncate a mixed catalog or overwrite it on error', async t => {
+  const home = await directory(t);
+  const target = { directory: home, key: 'fixture', url: 'http://127.0.0.1:1234', provider: 'unified' };
+  const message = id => ({ id, supported_endpoints: ['/v1/messages'] });
+  const ids = ['github-personal/team/claude-sonnet', 'agnes/first/agnes-3.0-flash', 'agnes/second/agnes-3.0-flash'];
+  const { path } = await exportClaude({ ...target, catalog: [
+    ...ids.map(message), { ...message('agnes/agnes-3.0-flash'), isDefaultAlias: true },
+    { id: 'not-messages', supported_endpoints: ['/responses'] },
+  ] });
+  const before = await readFile(path, 'utf8');
+  const config = JSON.parse(before);
+  assert.equal(config.inferenceGatewayBaseUrl, target.url);
+  assert.equal(config.modelDiscoveryEnabled, false);
+  assert.deepEqual(config.inferenceModels, ids);
+  await assert.rejects(exportClaude({ ...target, catalog: Array.from({ length: 201 }, (_, i) => message(`agnes/a/model-${i}`)) }),
+    { code: 'CLAUDE_TOO_MANY_MODELS' });
+  assert.equal(await readFile(path, 'utf8'), before);
 });
 
 test('account-scoped client exports keep distinct proxy endpoints and provider names', async t => {

@@ -14,10 +14,10 @@
 我的客户端（2）                                   重新检测
 ─────────────────────────────────────────────────────────
 Google Antigravity App     已安装 · 运行中 · 已配置
-统一 Gateway · 全部兼容的 Gemini              打开  配置  ⋯
+统一 Gateway · 兼容的 Chat Completions 模型    打开  配置  ⋯
 
 Claude Desktop             已安装 · 未运行 · 已配置
-统一 Gateway · 兼容的 Claude 模型             启动  配置  ⋯
+统一 Gateway · 兼容的 Messages 模型            启动  配置  ⋯
 ─────────────────────────────────────────────────────────
 ▸ 通用 API 接入 · 自定义客户端
 ```
@@ -47,7 +47,7 @@ Claude Desktop             已安装 · 未运行 · 已配置
 - **移除不是卸载。** 在「更多」内提供「从列表移除」，确认后只移除列表成员关系，不卸载软件、不删除配置或备份、不退出进程、不撤销授权。明确提示既有路由和同步规则仍然有效。重新添加时重新检测并复用已有配置。
 - **迁移一次，不反复添加。** 升级时仅导入能确认属于 Rockfox 的已有配置，包括已保存的 Antigravity 目标和可明确识别的受管配置。仅安装了应用、发现其他网关地址或来源不明的文件不自动导入。记录迁移版本，区分「尚未迁移」与「用户已清空列表」。不因刷新或升级重新添加已移除项。
 
-列表按[管理后台 UX 规范](engineering-handbook.md#管理后台-ux)固定为「运行 / 配置 / 更多」三个位置。显示「待重启」时主按钮为「重启」，确认后才执行，「打开」移至更多菜单，方便先返回应用保存工作。正常运行时主按钮为「打开」，只聚焦现有应用。启动不重启，CLI 新建独立会话；安装须先看计划。详情、诊断、备份恢复和移除收进更多菜单。VS Code 仍使用配置指引。重新检测只检查已添加项，不扫描整个软件目录。
+列表按[管理后台 UX 规范](engineering-handbook.md#管理后台-ux)固定为「运行 / 配置 / 更多」三个位置。显示「待重启」时主按钮为「重启」，确认后才执行，「打开」移至更多菜单，方便先返回应用保存工作。正常运行时主按钮为「打开」，只聚焦现有应用；已配置且支持正常重启的 Codex 和 Claude Desktop 可从「更多 → 重启」单独确认。启动不重启，CLI 新建独立会话；安装须先看计划。详情、诊断、备份恢复和移除收进更多菜单。VS Code 仍使用配置指引。重新检测只检查已添加项，不扫描整个软件目录。
 
 ### 用户体验复评与验收顺序
 
@@ -86,16 +86,16 @@ flowchart TD
     J -->|检测通过| L[加入列表]
 ```
 
-**跳过已满足的步骤。** 已安装直接配置；已有配置保留原目标；仅在受管协议、认证设置和目标均匹配时复用配置。Codex 必须使用 HTTP Responses，不能把错误的协议配置当成无需修改。兼容 Gemini 超过 32 个时先选择一个，再生成接入计划，不自动截断或改选。刷新目录保留用户刚重选的模型，若再次失效则等待明确重选。
+**跳过已满足的步骤。** 已安装直接配置；已有配置保留原目标；仅在受管协议、认证设置和目标均匹配时复用配置。Codex 必须使用 HTTP Responses，不能把错误的协议配置当成无需修改。Antigravity 的兼容模型超过 32 个时先选择一个，再生成接入计划，不自动截断或改选。刷新目录保留用户刚重选的模型，若再次失效则等待明确重选。
 
 **一个计划，一次确认。** 首次接入默认「统一 Gateway」。同一供应商有多个账户时，在同一个供应商选择器里区分账户，不另外加必填项，也不静默使用某个账户。协议、地址和内部模型 ID 由系统推导，只在变更预览、诊断或需要手工复制时展示。写入前复核配置文件、目录快照及账户目标；无兼容模型时不开始安装或写入。macOS 与 Windows 使用同一套选择、预览和确认流程。
 
 | 客户端 | 默认接入体验 | 保留的选择或例外 |
 |---|---|---|
 | Codex | 选供应商；自动准备默认模型，可展开只读模型列表 | 从模型目录明确指定时保留该目标；同路由原模型仍兼容时不更换 |
-| Claude Desktop | 选供应商；可展开只读模型列表，模型在 Claude Desktop 内选择 | 网关写入独立配置，不固定单个默认模型 |
+| Claude Desktop | 选供应商；可展开只读模型列表，模型在 Claude Desktop 内选择 | 仅含 Claude 系列时沿用动态发现；包含其他 Messages 模型时按真实 ID 写入完整列表，不伪造 Claude 身份 |
 | VS Code Copilot | 只选供应商；用户仅需在 VS Code 中建 `Rockfox Camp` 组并填原生密钥，随后由 Rockfox 一键备份并自动写入/同步 `chatLanguageModels.json` 模型数组 | 原生 Secret Storage 密钥不可代填；非标准目录保留折叠的手动复制和检测备用入口。写入/检测通过不等于推理成功 |
-| Antigravity App / CLI | 选供应商；默认提供该路由下全部兼容 Gemini 模型 | 限定单模型属于可选的模型范围设置；超过 32 个或原指定模型失效时才须明确选择 |
+| Antigravity App / CLI | 选供应商；默认提供该路由下全部兼容 Chat Completions 的模型 | 限定单模型属于可选的模型范围设置；超过 32 个或原指定模型失效时才须明确选择 |
 
 **启动不等于重启。** 默认配置完成后启动，主按钮为「一键接入」。已有其他配置、需要重启的应用分别显示确认项，不默认选中。运行状态变化时重新确认，绝不强制结束。CLI 新开终端，不打断其他会话。系统授权、登录、许可条款和原生密钥输入由用户完成。
 
@@ -133,10 +133,10 @@ flowchart TD
 | 客户端 | 安装策略候选 | 接入约束 |
 |---|---|---|
 | ChatGPT / Codex | 核对官方桌面发行包、应用标识及签名 | 区分桌面应用和 CLI；使用 Responses |
-| Codex CLI | 官方 `openai/codex` 全 6 平台独立二进制 + SHA-256 校验，免提权落盘用户目录 | 独立探测 `codex` 可执行文件与版本，共用 `~/.codex/config.toml` 与 Responses 模型目录；主操作为独立终端「新建会话」 |
+| Codex CLI | 六种系统与架构组合使用官方 `codex-package` 完整包；校验 SHA-256、包布局和平台身份，按用户安装 | 独立探测 `codex` 可执行文件与版本，共用 `~/.codex/config.toml` 与 Responses 模型目录；主操作为独立终端「新建会话」 |
 | Claude Desktop | 核对官方桌面发行包与安装器 | 独立 Claude-3p 配置，使用 Messages |
 | VS Code Copilot | 分别检测编辑器和扩展，核对各自官方渠道 | 即使可安装，也不代填原生 Secret Storage，保留配置指引 |
-| Google Antigravity App | 核对 Google 官方安装包与签名 | Enterprise Gateway，仅兼容 Chat 的 Gemini；尊重企业托管设置 |
+| Google Antigravity App | 核对 Google 官方安装包与签名 | Enterprise Gateway 的 `openai` 协议；尊重企业托管设置 |
 | Google Antigravity CLI | 优先验证官方发布清单和对应架构的制品 | `agy` 单独检测，不能用已安装 App 代替；独立终端 |
 
 | 能力 | 用户确认后的行为 |
@@ -202,11 +202,13 @@ flowchart TD
 |---|---|---|---|
 | macOS ARM64 | 四个桌面应用、Codex CLI、`agy` | 标准应用目录、Apple 应用标识、版本、进程；CLI 独立终端 | 临时目录安装不等同于原生登录、对话验收 |
 | macOS Intel | Codex CLI；桌面应用保留官方指引 | 四个桌面应用；当前注册表不提供 `agy` 快捷启动 | 真机状态见 Checklist |
-| Windows x64 / ARM64 常规安装 | VS Code 和 Antigravity App 核对 SHA-256 和 Authenticode；Codex CLI 使用固定 SHA-256；`agy` 核对官方清单的 SHA-512 和 Google 签名。Claude Desktop 当前走[官方指引](https://claude.com/download) | 受信路径校验桌面程序签名与发布者，按能力支持聚焦、启动和确认后正常关闭；两个 CLI 各自新建终端 | [Claude 官方说明](https://support.claude.com/en/articles/12622703-deploy-claude-desktop-for-windows)区分含 Cowork 的管理员安装、无管理员权限安装和按用户部署的 MSIX。保留指引是 Camp 当前实现边界，不是所有安装都要求提权 |
+| Windows x64 / ARM64 常规安装 | VS Code、Antigravity App、Claude Setup 和 Codex CLI 核对 SHA-256 与 Authenticode；`agy` 核对官方清单的 SHA-512 和 Google 签名 | 受信路径校验桌面程序签名与发布者；Claude 另核验 Appx 包族、清单和启动入口；两个 CLI 各自新建终端 | [Claude Setup](https://support.claude.com/en/articles/12622703-deploy-claude-desktop-for-windows) 由 Camp 下载、验签和打开，系统授权或不安装 Cowork 的选择留给用户，完成后自动复检并配置。安装器若已启动应用，写入后提示确认重启，不擅自退出 |
 | Windows Store 版 ChatGPT / Codex | 官方仅通过 Microsoft Store（`9PLM9XGG6VKS`）发行，保留官方指引 | 支持运行检测、系统激活、已有窗口聚焦和确认后正常重启；按进程标识与受管配置判断待重启 | Store 版 `26.1215.2850.0` 真机验证了聚焦、取消不退出、应用菜单正常退出并经 Windows 注册入口启动新进程、旧确认失效，以及退出入口不可用时保留原进程。运行与原生推理独立验收 |
 | Linux | x64 / ARM64 的 Codex CLI，x64 的 `agy` 固定制品 | VS Code、Antigravity App 的受信系统路径；X11 聚焦需要 `wmctrl`；运行中的 App 需手动退出。CLI 需要图形终端 | 核对了官方清单和制品头，未在 Linux 完整安装或启动 |
 
-**可用模型**按当前完整目录过滤。Codex 展示兼容 Responses 的数量并单独校验所选模型；Claude 只计 Messages；VS Code 仅统计当前网关上已配置且端点兼容的模型；Antigravity 受 Gemini 和已选模型限制。失效的固定目标不回退，目录不完整不报零。当前目录不是已运行 App 或终端的启动菜单。
+**可用模型**按当前完整目录过滤。Codex 展示兼容 Responses 的数量并单独校验所选模型；Claude Desktop 按 Messages，Antigravity 按 Chat Completions 与已选范围，两者均排除别名、被隐藏或禁用、明确不支持流式或工具调用的模型，不以品牌判断兼容性。VS Code 仅统计当前网关上已配置且端点兼容的模型。失效的固定目标不回退，目录不完整不报零。当前目录不是已运行 App 或终端的启动菜单。
+
+**Claude Desktop**：显式列表的第一项用于启动检查。首个账户是 Agnes 时，优先排列该账户目录中兼容的 `agnes-3.0-flash`，其余模型保持原序，不跨账户改选。原生应用把密钥改为受保护格式后，只核对 Camp 私有导出的目标、模型列表和认证配置，不解密，也不据此标记真实调用成功。Windows 打包版按已核实主进程的子进程数据目录区分普通版和 `Claude-3p`，只有后者是 Camp 的操作目标。托盘唤回后复核同一进程，确认重启时只向该进程请求正常退出；无法判定时不代为关闭。
 
 **VS Code 扩展**：核对默认用户扩展目录和当前编辑器内置的 GitHub Copilot 扩展清单。Windows 按启动器引用定位版本目录，不扫描旧版本，也不执行启动脚本。无法读取或解析清单时提示用户在 VS Code 中确认，不把编辑器判为未安装。发现扩展不等于已启用、已登录或密钥有效。
 

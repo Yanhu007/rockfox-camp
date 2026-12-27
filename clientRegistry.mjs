@@ -1,9 +1,9 @@
 import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { access, constants, lstat, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { access, constants, lstat, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { dirname, isAbsolute, join, win32 } from 'node:path';
+import { basename, dirname, isAbsolute, join, win32 } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { CLIENT_APPS } from './clientApps.mjs';
@@ -285,12 +285,24 @@ async function readCodexCliVersion(file, platform = process.platform) {
   return version;
 }
 
+export async function codexCliSessionArgs(file, run = execute) {
+  const binary = await realpath(file);
+  if (!/^codex(?:\.exe)?$/i.test(basename(binary))) return [];
+  const bin = dirname(binary);
+  const manifest = join(basename(bin) === 'bin' ? dirname(bin) : bin, 'codex-package.json');
+  if ((await stat(manifest).catch(missingFile))?.isFile()) return [];
+  // Older Camp installs contain just the CLI. Only opt into the embedded server when advertised.
+  const { stdout } = await run(file, ['--help'], { timeout: 10000, windowsHide: true });
+  return /^\s*--no-daemon(?:\s|$)/m.test(stdout) ? ['--no-daemon'] : [];
+}
+
 export async function openCodexCliSession({ directory, home = homedir(), platform = process.platform, env = process.env }) {
   if (home !== homedir() || platform !== process.platform) {
     throw new ProxyError('CLIENT_OPEN_UNAVAILABLE', 409);
   }
   const file = await findCodexCli(home, env, platform);
   if (!file) throw new ProxyError('CLIENT_OPEN_UNAVAILABLE', 409);
+  const args = await codexCliSessionArgs(file);
   if (platform === 'win32') {
     const quoteCmd = value => `"${String(value).replaceAll('"', '""')}"`;
     const scriptPath = join(directory || home, `codex-cli-${randomUUID()}.cmd`);
@@ -302,7 +314,7 @@ export async function openCodexCliSession({ directory, home = homedir(), platfor
       'setlocal',
       `cd /d ${quoteCmd(home)}`,
       `set "PATH=${dirname(file)};%PATH%"`,
-      invoke,
+      [invoke, ...args].join(' '),
       'set "RC=%ERRORLEVEL%"',
       'if not "%RC%"=="0" (echo.& echo Codex CLI exited with code %RC%.& pause)',
       'del /f /q "%~f0" >nul 2>&1',
@@ -320,7 +332,7 @@ export async function openCodexCliSession({ directory, home = homedir(), platfor
     return;
   }
   if (platform === 'linux') {
-    const child = spawn('/usr/bin/x-terminal-emulator', ['-e', file], {
+    const child = spawn('/usr/bin/x-terminal-emulator', ['-e', file, ...args], {
       cwd: home, env: { ...process.env, PATH: `${dirname(file)}:${process.env.PATH || ''}` },
       detached: true, stdio: 'ignore',
     });
@@ -331,7 +343,7 @@ export async function openCodexCliSession({ directory, home = homedir(), platfor
   const quote = value => `'${value.replaceAll("'", "'\\''")}'`;
   const scriptPath = join(directory || home, `codex-cli-${randomUUID()}.command`);
   const script = ['#!/bin/sh', 'set -eu', '/bin/rm -f "$0"', 'cd "$HOME"',
-    `export PATH=${quote(dirname(file))}:"$PATH"`, `exec ${quote(file)}`, ''].join('\n');
+    `export PATH=${quote(dirname(file))}:"$PATH"`, ['exec', quote(file), ...args].join(' '), ''].join('\n');
   await writeFile(scriptPath, script, { mode: 0o700, flag: 'wx' });
   try {
     await execute('/usr/bin/open', ['-b', 'com.apple.Terminal', scriptPath], { timeout: 10000 });

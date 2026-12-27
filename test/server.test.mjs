@@ -20,7 +20,7 @@ async function fixture(t, options = {}) {
   const calls = [];
   const persist = await createAudit(directory);
   const providers = {
-    models: async provider => [{ id: `${provider}-model` }, { id: 'claude-test' }],
+    models: async provider => [{ id: `${provider}-model` }, { id: 'claude-test', supported_endpoints: ['/v1/messages'] }],
     send: async (...args) => {
       calls.push(args);
       return new Response(JSON.stringify({ output: [], content: [{ type: 'text', text: 'OK' }] }),
@@ -42,7 +42,7 @@ async function fixture(t, options = {}) {
   return { gateway, request, records, calls, directory };
 }
 
-test('health and model discovery preserve provider identities and Claude-only gateway inventory', async t => {
+test('health and model discovery preserve provider identities and Messages-only gateway inventory', async t => {
   const f = await fixture(t);
   assert.equal((await f.request('/health')).status, 200);
   const mixed = await (await f.request('/v1/models')).json();

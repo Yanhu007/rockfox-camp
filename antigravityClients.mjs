@@ -195,7 +195,7 @@ export function createAntigravityClients({ directory, home, platform, key, catal
     antigravitySelection({ provider, account, model: null });
     const result = await catalog(runtime, provider, account);
     const models = result.data.filter(item => supportsAntigravity(item, provider === 'unified')).map(item => item.id);
-    if (!models.length) throw new ProxyError('ANTIGRAVITY_GEMINI_MODEL_REQUIRED', 409);
+    if (!models.length) throw new ProxyError('ANTIGRAVITY_CHAT_MODEL_REQUIRED', 409);
     const previous = await saved(client);
     const snapshot = result.snapshot_version;
     if (!snapshot) throw new ProxyError('INCOMPLETE_MODEL_CATALOG', 503);

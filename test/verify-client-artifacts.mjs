@@ -1,7 +1,7 @@
 // Opt-in: downloads the real vendor releases. Never run as part of npm test.
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, stat } from 'node:fs/promises';
-import { basename, join } from 'node:path';
+import { mkdtemp, readFile, realpath, rm, stat } from 'node:fs/promises';
+import { basename, dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { CLIENT_REGISTRY, findAgy, findCodexCli } from '../clientRegistry.mjs';
 import { installClient, resolveClientRelease, withVerifiedWindowsInstaller } from '../clientInstaller.mjs';
@@ -32,6 +32,16 @@ for (const entry of entries) {
     assert(path);
     const installed = await stat(path);
     assert(find ? installed.isFile() : installed.isDirectory());
+    if (entry.id === 'codex-cli') {
+      const binary = await realpath(path);
+      const root = dirname(dirname(binary));
+      const metadata = JSON.parse(await readFile(join(root, 'codex-package.json'), 'utf8'));
+      assert.equal(metadata.version, plan.version);
+      assert.equal(join(root, metadata.entrypoint), binary);
+      assert((await stat(join(root, metadata.execServer))).isFile());
+      assert((await stat(join(root, metadata.resourcesDir))).isDirectory());
+      assert((await stat(join(root, metadata.pathDir, windows ? 'rg.exe' : 'rg'))).isFile());
+    }
     console.log(entry.id, 'verified in an isolated directory');
   } catch (error) {
     if (error.code === 'CLIENT_MANUAL_INSTALL_REQUIRED' && !process.argv[3]) {

@@ -76,7 +76,29 @@ npm run --silent release:reconcile -- --dir "$ARTIFACTS" --tag "$TAG" --revision
 
 ## 桌面开发版
 
-在目标系统与架构上使用独立 Node.js、npm、系统 `tar` 和 rustup。仓库[锁定 Rust 工具链](../rust-toolchain.toml)，避免 Cargo 中间目录布局变化导致 Tauri 将运行资源复制到程序目录之外。升级工具链时须从空构建目录重验 `runtime/` 及实际启动。Windows 需要 MSVC、Windows SDK 和 WebView2；macOS 需要 Xcode 命令行工具及 WKWebView。开发构建不要求安装全局 Camp CLI 或 Tauri CLI。根目录安装开发依赖后执行：
+在目标系统与架构上使用独立 Node.js、npm、系统 `tar` 和 rustup。仓库[锁定 Rust 工具链](../rust-toolchain.toml)，避免 Cargo 中间目录布局变化导致 Tauri 将运行资源复制到程序目录之外。升级工具链时须从空构建目录重验 `runtime/` 及实际启动。Windows 需要 MSVC、Windows SDK 和 WebView2；macOS 需要 Xcode 命令行工具及 WKWebView。开发构建不要求安装全局 Camp CLI 或 Tauri CLI。
+
+### 与正式版并行运行
+
+首次在工作树根目录运行 `npm ci`，然后执行：
+
+```sh
+npm run dev:desktop
+```
+
+[启动器](../scripts/dev-desktop.mjs)构建并打开 **Rockfox Camp Dev**，不执行安装器。识别窗口中的 **DEV** 和「Dev 测试环境」提示，在「供应商连接 → 添加账户 → Agnes」手动输入开发用 API Key。添加和刷新只访问 Agnes 模型目录；「测试推理」会实际调用上游，可能消耗额度。不会导入正式版账户，也不使用 `gh` 或 M365 Broker。
+
+构建完成后，也可直接打开当前工作树的 `apps/desktop/target/debug/rockfox-camp-dev`（Windows 加 `.exe`），不必每次重新编译。直接启动时，开发窗口通过内置 Node 运行同一份开发服务，按工作树核对实例，窗口进程退出时通过管道关闭自己启动的服务。不要单独复制这个程序，它依赖当前工作树和旁边的 `runtime`。更改桌面壳或内置资源后，仍用 `npm run dev:desktop` 重建。
+
+[开发窗口](../apps/desktop/examples/dev.rs)与 [Dev 服务](../scripts/dev-environment.mjs)按工作树区分。首次启动由系统分配空闲回环端口，保存到 `State/dev-port`，之后复用该端口。端口被占用时停止启动，不改地址或停止其他程序。Windows 使用 `%LOCALAPPDATA%\Rockfox\Camp Dev\<工作树标识>\`，macOS 使用 `~/Library/Application Support/Rockfox/Camp Dev/<工作树标识>/`。`State` 中的网关密钥、账户、客户端列表、缓存和日志独立；Agnes 系统凭据也按状态目录隔离。Dev 不更改登录启动项、不检查正式更新。
+
+**两版共用本机客户端的实际配置。** 在 Dev 的「客户端接入」添加或配置已安装的客户端，核对目标，确认后备份并写入。Codex 与 Codex CLI 共用同一份配置。切换网关、重启运行中的应用需要额外确认。Dev 不在后台同步客户端文件，退出也不会自动切回正式版。要恢复，通过正式版的「配置」或「检查并修复」选择正式版网关并确认写入。VS Code 还需在当前模型组更新原生 API Key，使用目标版本数据目录中的 `vscode.key`，不要填写 Agnes 密钥。
+
+关闭窗口只隐藏到托盘或菜单栏。再次运行同一命令可唤回窗口。选择「退出 Rockfox Camp Dev」会一并关闭本次开发服务，保留独立数据。修改代码后先退出 Dev 再重新运行。移除开发密钥请先在 Dev 内删除账户；直接删除目录不能清除系统凭据。**不要直接运行普通调试程序或只设置 `ROCKFOX_CAMP_HOME`**：两者都不能隔离正式版单实例和服务启动行为。
+
+### 通用构建与窗口回归
+
+根目录安装开发依赖后执行：
 
 ```sh
 npm run build:desktop
@@ -197,7 +219,9 @@ POSIX 权限位断言不在 Windows 上执行；Windows 的文件权限必须另
 
 经授权后在源码根目录执行 `node test/verify-client-artifacts.mjs --confirm-download`，可在末尾指定单个客户端 ID。全量下载可能超过 1 GB，不在普通测试和 CI 中运行。复用正式下载、摘要和适用的签名校验，按客户端独立清理临时目录；不启动客户端、不写入真实应用目录。
 
-Windows x64 / ARM64 只验证桌面安装器，不执行它；手动渠道明确列为未验证。macOS ARM64 的应用包在临时目录解包、验签和复检。两端均将 Codex CLI 和 `agy` 放入各自的临时用户目录，再用各自的正式查找逻辑核对文件。制品证据与[六客户端实机验收](product-checklist.md#六客户端实机验收)分开记录，不能推断真实启动或原生调用。
+Windows x64 / ARM64 只验证桌面安装器，不执行它；手动渠道明确列为未验证。macOS ARM64 的应用包在临时目录解包、验签和复检。两端均将 Codex CLI 和 `agy` 放入各自的临时用户目录，再用各自的正式查找逻辑核对文件。Codex 还须从实际入口解析 `codex-package.json`，核对版本、执行服务、资源和搜索工具；单独运行 `codex --version` 不能证明后台服务可启动。制品证据与[六客户端实机验收](product-checklist.md#六客户端实机验收)分开记录，不能推断真实启动或原生调用。
+
+更新 Windows Claude Desktop 时，分别核对[官网下载页](https://claude.com/download)的 x64 和 ARM64 `setup` 入口，固定同一份 `ClaudeSetup-*.exe` 的最终地址和 SHA-256。`exe` 入口的 `Claude-*.exe` 是独立的旧版安装包，即使版本和发布者相同也不能混用。运行 `node test/verify-client-artifacts.mjs --confirm-download claude` 从实际计划下载并验签，不能用预先下载的字节替代地址核验。
 
 ## 制作与检查候选包
 

@@ -126,8 +126,8 @@ export async function prepareAntigravity({ url, key, client, provider = 'unified
   validateGateway(url);
   const target = antigravitySelection({ provider, account, model: model ?? null });
   const models = await catalog({ url, key, ...target }, undefined, expectedSnapshot);
-  if (!models.length) throw new ProxyError('ANTIGRAVITY_GEMINI_MODEL_REQUIRED', 409);
-  if (models.length > 32) throw new ProxyError('ANTIGRAVITY_TOO_MANY_MODELS', 409, 'Select one Gemini with --model.');
+  if (!models.length) throw new ProxyError('ANTIGRAVITY_CHAT_MODEL_REQUIRED', 409);
+  if (models.length > 32) throw new ProxyError('ANTIGRAVITY_TOO_MANY_MODELS', 409, 'Select one Chat Completions model with --model.');
   const ids = models.map(item => item.id);
   const { environment } = await antigravityControl({ url, key }, 'prepare', {
     client, provider, account, ids,
@@ -195,7 +195,7 @@ export function createAntigravityEndpoint({ directory, url, key, relayChat = fet
           throw new ProxyError('JSON_CONTENT_TYPE_REQUIRED', 415);
         }
         const body = listing ? null : await requestJson(req, maximum, signal);
-        if (!listing && !ids.includes(body.model)) throw new ProxyError('ANTIGRAVITY_GEMINI_MODEL_REQUIRED', 400);
+        if (!listing && !ids.includes(body.model)) throw new ProxyError('ANTIGRAVITY_CHAT_MODEL_REQUIRED', 400);
         const available = (await catalog({ url, key, provider, account }, signal)).filter(item => ids.includes(item.id));
         if (listing) {
           return json(res, 200, { object: 'list', data: available.map(item => ({

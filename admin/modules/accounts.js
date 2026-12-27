@@ -65,7 +65,7 @@ export function accountStatus(account) {
   const { state, catalog, inference } = account;
   const errors = [catalog?.error, inference?.error];
   if ((state && !['success', 'unknown'].includes(state))
-    || errors.some(code => ['GITHUB_LOGIN_REQUIRED', 'M365_LOGIN_REQUIRED', 'M365_AUTH_FAILED', 'INVALID_PROVIDER_TOKEN'].includes(code))) {
+    || errors.some(code => ['GITHUB_LOGIN_REQUIRED', 'M365_LOGIN_REQUIRED', 'M365_AUTH_FAILED', 'AGNES_LOGIN_REQUIRED', 'INVALID_PROVIDER_TOKEN'].includes(code))) {
     return '需要重新认证';
   }
   if (errors.some(code => /429|RATE_LIMIT/i.test(String(code || '')))) return '请求受限';
@@ -74,6 +74,23 @@ export function accountStatus(account) {
   if (errors.some(Boolean) || (inference && inference.outcome !== 'success')) return '连接失败';
   if (inference?.outcome === 'success') return '可用';
   return catalog ? '已连接' : '待验证';
+}
+
+export function apiKeyLoginForm(url, account) {
+  return {
+    body: `<form id="apiKeyLogin" autocomplete="off">
+      ${account ? `<p>将替换 <strong>${esc(account)}</strong> 的密钥，已连接的客户端仍使用原地址。</p>` : ''}
+      <p>登录 <a href="${esc(url)}" target="_blank" rel="noopener noreferrer">Agnes 开发者控制台 ↗</a>，在「API Key」中创建并复制密钥。</p>
+      <label class="field">
+        <span class="field-label">Agnes API Key</span>
+        <input type="password" required autocomplete="off" spellcheck="false" placeholder="粘贴 API Key">
+      </label>
+      <p class="field-note">仅查询模型目录，不发起推理。验证成功后，密钥将保存在本机系统凭据库中。</p>
+      <p role="alert" class="callout error" hidden></p>
+    </form>`,
+    footer: `<button class="button secondary" data-action="close-drawer">取消</button>
+      <button class="button" type="submit" form="apiKeyLogin">验证并保存</button>`,
+  };
 }
 
 export function accountSummaryFromProviders(providers, { providerName, accountValue }) {
@@ -121,8 +138,10 @@ export function renderProviderAccountsView({
       const busy = loadingModels.has(modelCacheKey(provider.id, accountId));
       const target = `data-provider="${esc(provider.id)}" data-account="${esc(accountId)}"`;
       const apiKey = provider.kind === 'api-key';
-      const authText = apiKey ? '密钥已保存' : auth?.state === 'ready' || !auth ? '身份正常' : '需重新认证';
-      const catalogText = apiKey && !catalog?.error ? '内置模型目录' : !catalog ? '目录未检查'
+      const authText = apiKey
+        ? (provider.id === 'zhipu' ? '密钥已保存' : status === '需要重新认证' ? '请更新密钥' : '使用 API Key')
+        : auth?.state === 'ready' || !auth ? '身份正常' : '需重新认证';
+      const catalogText = provider.id === 'zhipu' && !catalog?.error ? '内置模型目录' : !catalog ? '目录未检查'
         : catalog.stale
           ? `目录陈旧（${catalog.modelCount ?? 0} 模型缓存）`
           : catalog.error

@@ -7,21 +7,21 @@ const statuses = {
   unsupported: '当前平台不支持', error: '检测失败',
 };
 const phases = {
-  pending: '准备安装', downloading: '下载安装包', verifying: '校验完整性与签名', installing: '静默安装',
+  pending: '准备安装', downloading: '下载安装包', verifying: '校验完整性与签名', installing: '安装客户端',
   inspecting: '复检安装状态', configuring: '配置网关并启动', completed: '已完成', failed: '接入未完成', cancelled: '安装已取消',
 };
 const phaseHints = {
   pending: '正在准备下载与安装环境…',
   downloading: '正在从官方渠道安全下载安装包…',
   verifying: '正在核验文件摘要与官方数字签名…',
-  installing: '正在后台执行官方安装程序，通常需要 10–30 秒，请勿关闭网关。',
+  installing: '正在安装，请留意系统授权提示。完成后会自动检测，请勿关闭网关。',
   inspecting: '正在核对安装位置、版本号与签名状态…',
   configuring: '正在写入本机网关配置并应用启动选项…',
 };
 const stepOrder = [
   ['downloading', '下载官方安装包', '从官方源流式下载'],
   ['verifying', '校验摘要与签名', '核验 SHA 摘要与发布者签名'],
-  ['installing', '安装客户端', '自动完成当前用户安装'],
+  ['installing', '安装客户端', '按系统提示完成授权'],
   ['inspecting', '复检安装状态', '确认可执行文件与版本号'],
   ['configuring', '写入配置并启动', '绑定本机网关并按选定方式启动'],
 ];
@@ -279,9 +279,9 @@ export function createHubUI({ store, elements, api, post, openDrawer, closeDrawe
   function recovery(error, item) {
     const code = error.code || '';
     const model = {
-      LIVE_CLAUDE_MESSAGES_MODEL_REQUIRED: 'Claude',
+      LIVE_CLAUDE_MESSAGES_MODEL_REQUIRED: 'Messages',
       LIVE_RESPONSES_MODEL_REQUIRED: 'Responses',
-      ANTIGRAVITY_GEMINI_MODEL_REQUIRED: 'Gemini',
+      ANTIGRAVITY_CHAT_MODEL_REQUIRED: 'Chat Completions',
       MODEL_NOT_FOUND: '所选',
     }[code];
     const auth = /LOGIN_REQUIRED|ACCOUNT_UNAVAILABLE|ACCOUNT_NOT_FOUND|ACCOUNT_CLASSIFICATION|HTTP_401|INVALID_PROVIDER_TOKEN/.test(code);
@@ -324,7 +324,7 @@ export function createHubUI({ store, elements, api, post, openDrawer, closeDrawe
   async function preview(target = {}, advanced = false, launchPreference) {
     const item = selected;
     const existing = clientEntries(store.snapshot).find(row => row.id === item.id);
-    if (!target.provider && existing?.provider) {
+    if (!target.provider && existing?.provider && existing.status === 'configured') {
       target = { provider: existing.provider, account: existing.providerAccount,
         model: existing.sessionClient ? store.snapshot.antigravity.find(row => row.client === existing.sessionClient)?.saved?.model : undefined };
     }
@@ -346,8 +346,8 @@ export function createHubUI({ store, elements, api, post, openDrawer, closeDrawe
       }
       const route = targets.find(t => t.provider === provider && t.account === account);
       if (plan.selectModel) {
-        show('选择 Gemini 模型', `<p class="callout">当前路由有 ${choices.length} 个兼容模型，超过一次可提供的 32 个。请选择一个模型后继续接入。</p>
-          ${clientModelPicker('hubModel', 'Gemini 模型', choices, null, { required: true })}`,
+        show('选择 Chat Completions 模型', `<p class="callout">当前路由有 ${choices.length} 个兼容模型，超过一次可提供的 32 个。请选择一个模型后继续接入。</p>
+          ${clientModelPicker('hubModel', '可用模型', choices, null, { required: true })}`,
         previous());
         elements.drawerBody.onchange = event => {
           if (event.target.id === 'hubModel' && event.target.value) {
@@ -356,7 +356,8 @@ export function createHubUI({ store, elements, api, post, openDrawer, closeDrawe
         };
         return;
       }
-      const all = `全部 ${plan.modelCount} 个兼容的 ${codex ? 'Responses' : item.id === 'claude' ? 'Claude' : 'Gemini'} 模型`;
+      const all = `全部 ${plan.modelCount} 个兼容的 ${codex ? 'Responses' : item.id === 'claude' ? 'Messages' : 'Chat Completions'} 模型`;
+      const mapped = Boolean(plan.mappedSlots);
       const details = release ? `${logDetailRow('安装版本', `${item.publisher} · ${release.version}`)}
         ${logDetailRow('安装位置', release.target)}${logDetailRow('下载来源', new URL(release.url).hostname)}` : '';
       const next = action === 'restart' ? '重启应用' : action === 'session' ? '新建终端会话' : '启动应用';
@@ -371,24 +372,29 @@ export function createHubUI({ store, elements, api, post, openDrawer, closeDrawe
           ${targets.map((t, i) => `<option value="${i}" ${t === route ? 'selected' : ''}>${esc(t.label)}</option>`).join('')}
         </select></label>
       <ol class="hub-steps">
-        ${step(release ? 'box' : 'check', release ? '自动下载安装' : '已安装',
-          release ? `${item.publisher} · ${release.version} · ${release.platform === 'linux-x64' ? '校验固定摘要与架构' : '校验摘要与签名'}` : `${item.name} ${item.installation.version || ''}`)}
+        ${step(release ? 'box' : 'check', release?.interactive ? '自动下载并打开官方安装程序' : release ? '自动下载安装' : '已安装',
+          release ? `${item.publisher} · ${release.version} · ${release.platform?.startsWith('linux-') ? '校验固定摘要与架构' : '校验摘要与签名'}` : `${item.name} ${item.installation.version || ''}`)}
         ${step('sliders', plan.unchanged ? '沿用已有配置' : '自动备份并配置网关',
-          `${route?.label || [provider, account].filter(Boolean).join(' / ')} · ${codex ? all : (model || all)}`)}
+          `${route?.label || [provider, account].filter(Boolean).join(' / ')} · ${codex ? all : mapped ? `兼容映射 → ${model}` : (model || all)}`)}
         ${step('bolt', launch ? next : '仅保存配置', launch
           ? (item.kind === 'cli' ? '不打断已有终端会话' : '完成后请在客户端发起一次对话')
           : issue ? errorMessage({ code: issue }) : !action ? '应用已运行，无需重启' : '不启动或重启应用')}
       </ol>
+      ${release?.interactive ? '<p class="callout">请在 Claude 安装窗口按提示授权或选择不安装 Cowork。安装完成后，Camp 会自动检测并继续配置。</p>' : ''}
+      ${mapped ? `<p class="field-note">Claude Desktop 兼容模式：Sonnet、Opus、Haiku 三个档位均映射到真实模型 <strong>${esc(model)}</strong>（经本机 Chat Completions 适配层调用，计为 1 个真实模型）。</p>` : ''}
+      ${plan.explicitModelList ? `<p class="field-note">Claude Desktop 启动时先检查 <strong>${esc(choices[0])}</strong>。Camp 会按真实 ID 写入完整列表，目录变化后需重新配置。</p>` : ''}
       ${modelChange ? `<p class="callout warning">原模型 ${esc(modelChange.previous)} 已不可用。确认接入后，默认模型将改为 ${esc(modelChange.next)}。</p>` : ''}
       ${release ? `<details class="hub-advanced"><summary>安装详情 · ${esc(release.target)}</summary>
         <dl class="key-value-list">${details}${logDetailRow('下载地址', release.url)}</dl></details>` : ''}
-      ${conflict ? '<label class="hub-confirm"><input type="checkbox" id="hubReplace">当前使用其他配置，确认切换到 Rockfox</label>' : ''}
+      ${conflict ? `<label class="hub-confirm"><input type="checkbox" id="hubReplace">当前使用其他配置，确认切换到 ${store.snapshot.gateway.development ? 'Rockfox Camp Dev' : 'Rockfox Camp'}</label>` : ''}
       ${action === 'restart' && launch ? '<label class="hub-confirm"><input type="checkbox" id="hubRestart">应用正在运行，我已保存工作并同意重启</label>' : ''}
-      ${codex || item.id === 'claude' ? clientModelList(choices) : ''}
+      ${codex || (item.id === 'claude' && !mapped) ? clientModelList(choices) : ''}
       <details class="hub-advanced" ${advanced ? 'open' : ''}><summary>高级配置</summary>
-        ${!codex && item.id !== 'claude'
-          ? clientModelPicker('hubModel', 'Gemini 模型范围', choices.filter(Boolean), model,
-            { emptyLabel: choices.includes(null) ? all : '' }) : ''}
+        ${mapped && choices.length > 1
+          ? clientModelPicker('hubModel', '映射到的真实模型', choices, model, { required: true })
+          : !codex && item.id !== 'claude'
+            ? clientModelPicker('hubModel', '模型范围', choices.filter(Boolean), model,
+              { emptyLabel: choices.includes(null) ? all : '' }) : ''}
         ${action ? `<label class="hub-confirm"><input type="checkbox" id="hubLaunch" ${launch ? 'checked' : ''}>配置完成后${next}</label>` : ''}
         ${files.map(file => `<p class="field-note">${esc(file.path)}</p>${codeBlock(file.diff)}`).join('')}
       </details>`;
@@ -417,7 +423,9 @@ export function createHubUI({ store, elements, api, post, openDrawer, closeDrawe
       terminal: '已配置并请求打开新终端，请在终端确认运行状态。', saved: '配置已保存。',
     };
     const failed = result.outcome === 'launch_failed';
-    const message = result.code ? errorMessage({ code: result.code }) : failed ? errorMessage({ code: 'CLIENT_OPEN_FAILED' })
+    const needsRestart = result.code === 'CLIENT_RESTART_CONFIRMATION_REQUIRED';
+    const message = needsRestart ? '应用已在安装时打开。请保存工作后，从客户端列表确认重启。'
+      : result.code ? errorMessage({ code: result.code }) : failed ? errorMessage({ code: 'CLIENT_OPEN_FAILED' })
       : result.outcome === 'saved' ? (plan && !plan.action ? '配置已保存，未改变应用运行状态。' : '仅保存配置，未请求启动或重启。')
         : messages[result.outcome];
     const installed = plan?.release || result.connect;
@@ -428,7 +436,7 @@ export function createHubUI({ store, elements, api, post, openDrawer, closeDrawe
         ${logDetailRow('配置', '已加入我的客户端')}
         ${logDetailRow('启动', message)}
         ${logDetailRow('调用验证', '等待客户端发起新对话')}
-      </dl><p class="callout">配置已保存。请在客户端中发送消息，再查看请求诊断。</p>`,
+      </dl><p class="callout">配置已保存。${needsRestart ? '重启后再发起新对话。' : '请在客户端中发送消息，再查看请求诊断。'}</p>`,
     (failed || result.code ? command('check-run', '重新检测运行状态', true, selected.id) : '')
       + command('diagnostics', '查看请求诊断', true) + '<button class="button" data-action="close-drawer">完成</button>');
     await loadState({ silent: true });
@@ -622,9 +630,12 @@ export function createHubUI({ store, elements, api, post, openDrawer, closeDrawe
       if (action === 'hub-vscode-apply') {
         const selector = elements.drawerBody.querySelector('#configSupplier');
         const [provider, account] = JSON.parse(selector.value);
+        const replace = elements.drawerBody.querySelector('#hubReplace');
+        if (replace) replace.disabled = true;
         selector.disabled = true;
         button.textContent = '写入中…';
         const result = await post(`${path}/vscode/configure`, { provider, account, confirm: true,
+          replace: Boolean(replace?.checked),
           revision: button.dataset.revision || undefined });
         store.snapshot.clientHub.members = result.members;
         if (current(seq)) closeDrawer();
@@ -666,7 +677,16 @@ export function createHubUI({ store, elements, api, post, openDrawer, closeDrawe
     } catch (error) {
       if (!current(seq)) return;
       if (action === 'hub-verify' || action === 'hub-vscode-apply') {
-        elements.drawerBody.querySelector('#configSupplier').disabled = false;
+        const selector = elements.drawerBody.querySelector('#configSupplier');
+        selector.disabled = false;
+        const replace = elements.drawerBody.querySelector('#hubReplace');
+        if (replace) replace.disabled = false;
+        if (action === 'hub-vscode-apply' && ['CONFIG_TARGET_CHANGED_SINCE_PREVIEW', 'CONFIG_FILE_CHANGED_SINCE_PREVIEW',
+          'CLIENT_REPLACE_CONFIRMATION_REQUIRED'].includes(error.code)) {
+          showToast('配置已变化，请重新确认', errorMessage(error), true);
+          selector.dispatchEvent(new Event('change'));
+          return;
+        }
         button.disabled = false;
         button.textContent = action === 'hub-vscode-apply' ? '重试一键写入' : '重新检测';
         const feedback = elements.drawerBody.querySelector('#vscodeFeedback');

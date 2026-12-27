@@ -157,7 +157,7 @@ export const commands = {
 };
 
 const booleanFlags = new Set(['json', 'no-input', 'help', 'print-url', 'confirm', 'refresh',
-  'plan', 'allow-replace', 'allow-restart', 'no-launch', 'wait', 'all']);
+  'plan', 'allow-replace', 'allow-restart', 'no-launch', 'wait', 'all', 'key-stdin']);
 const globalFlags = ['port', 'json', 'no-input', 'help'];
 
 export function managementHelp(group = '') {
@@ -232,6 +232,24 @@ export async function runManagement(args) {
       prompt ??= createInterface({ input: stdin, output: stderr });
       return (await prompt.question(question)).trim();
     };
+    const askSecret = async question => {
+      if (!interactive) throw new ProxyError('AGNES_KEY_INPUT_REQUIRED', 400);
+      prompt?.close();
+      // Raw terminal input with no output stream or history: never echo a pasted key.
+      prompt = createInterface({ input: stdin, terminal: true, historySize: 0 });
+      const cancel = new AbortController();
+      prompt.once('SIGINT', () => cancel.abort());
+      stderr.write(question);
+      try { return (await prompt.question('', { signal: cancel.signal })).trim(); }
+      catch (error) {
+        if (cancel.signal.aborted) throw new ProxyError('OPERATION_CANCELLED', 409);
+        throw error;
+      } finally {
+        prompt.close();
+        prompt = null;
+        stderr.write('\n');
+      }
+    };
     const confirm = async (message, flag = 'confirm') => {
       if (values[flag]) return;
       if (!interactive) throw Object.assign(new ProxyError('CONFIRMATION_REQUIRED', 409), { next: `${message} --${flag}` });
@@ -251,7 +269,7 @@ export async function runManagement(args) {
       if (options.port !== undefined) await serviceStatus(options);
       return callCamp(id, input, options);
     };
-    const data = await spec.run({ ...context, call, interactive, ask, choose, confirm, progress: text => stderr.write(`${text}\n`) });
+    const data = await spec.run({ ...context, call, interactive, ask, askSecret, choose, confirm, progress: text => stderr.write(`${text}\n`) });
     if (data?.outcome === 'launch_failed' || ['failed', 'cancelled'].includes(data?.phase)) {
       const code = data.phase === 'cancelled' ? 'OPERATION_CANCELLED' : data.code || 'CLIENT_OPEN_FAILED';
       throw Object.assign(new ProxyError(code, 409), { result: data,

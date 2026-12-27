@@ -48,6 +48,7 @@ small {
 .button:not(.secondary):not(.ghost):not(:disabled) { color: #ffffff; background-color: #b8421b; border-color: #b8421b; }
 .button:not(.secondary):not(.ghost):hover:not(:disabled) { color: #ffffff; background-color: #943414; border-color: #943414; }
 .page .status-badge, .drawer .eyebrow { font-size: 12px; }
+:root[data-development] .environment-tag { color: #fff; background: #006758; border-color: #71bbaa; }
 .drawer { width: min(470px, 100vw); }
 .drawer :is(.field-label, .key-value-row, .field select, .result-card p, .callout),
 .setting-row :is(dt, dd, strong), .security-copy strong, .page .callout { font-size: 13px; }

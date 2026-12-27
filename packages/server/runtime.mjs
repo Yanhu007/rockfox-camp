@@ -87,7 +87,7 @@ export async function startCampServer({
   home = homedir(), platform = process.platform, env = process.env,
   directory = stateDirectory(platform, env, home), port = 18189,
   providers: suppliedProviders, audit: suppliedAudit, notify = notifyClientRestartRequired,
-  accountUsage, antigravityLauncher, clientHubOptions, system, validate = false,
+  accountUsage, antigravityLauncher, clientHubOptions, system, validate = false, development = false,
 } = {}) {
   const control = await acquireControl(directory);
   let providers;
@@ -115,12 +115,13 @@ export async function startCampServer({
     await provisionVSCodeKey(state);
     providers = suppliedProviders ?? createProviders(directory);
     gateway = await startGateway({
-      ...state, port, providers, audit, home, platform, env, accountUsage, antigravityLauncher, clientHubOptions, system, validating: validate,
+      ...state, port, providers, audit, home, platform, env, accountUsage, antigravityLauncher, clientHubOptions, system,
+      validating: validate, development,
     });
     if (validate) await validateCandidate({ gateway, key: state.key, home, platform, env, providers });
     coordinator = catalogSync({ gateway, key: state.key, home, platform, env, audit, notify });
     const startRefresh = () => {
-      providers.setCatalogChangeListener(({ changedKeys }) => coordinator.enqueue(changedKeys));
+      if (!development) providers.setCatalogChangeListener(({ changedKeys }) => coordinator.enqueue(changedKeys));
       providers.startCatalogRefresh();
     };
     if (!validate) startRefresh();

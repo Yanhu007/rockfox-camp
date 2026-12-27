@@ -4,10 +4,11 @@ import { once } from 'node:events';
 import { AUDIT_SOURCE, ProxyError } from './state.mjs';
 import { requestJson, requestObject } from './inferenceRequest.mjs';
 import { createAntigravityEndpoint } from './antigravity.mjs';
-import { allowsClientPath, clientAuthenticator } from './clientIdentity.mjs';
+import { allowsClientPath, clientAuthenticator, modelLookupPath } from './clientIdentity.mjs';
 import { limitedJson } from './providers.mjs';
 import { upstreamRejection } from './upstreamErrors.mjs';
-import { adaptDesktopCache } from './claudeCompatibility.mjs';
+import { claudeSlots, mappedClaudeModel, parseClaudeMapping } from './packages/core/claude-mapping.mjs';
+import { dispatchProtocol } from './packages/protocols/dispatcher.mjs';
 import { createAdminConsole, isAdminRequest } from './admin.mjs';
 import { createStreamUsageCapture, normalizeInferenceUsage } from './usage.mjs';
 import { validateGithubAccount } from './githubAccounts.mjs';
@@ -30,7 +31,7 @@ const ROUTES = {
   '/v1/systemone': '/v1/systemone',
 };
 
-import { MODEL_CATEGORIES, classifyModelCategory } from './capabilities.mjs';
+import { MODEL_CATEGORIES, classifyModelCategory, supportsClaudeMessages } from './capabilities.mjs';
 export { classifyModelCategory };
 
 function authorized(req, key) {
@@ -56,6 +57,8 @@ function reply(res, status, value) {
 function failure(res, status, code, id, rejection, detail) {
   const suffix = rejection?.reason === 'application-policy'
     ? `: Microsoft 365 blocked model access for this application by policy (HTTP ${status}, ${rejection.upstreamCode}). Contact your administrator or support to confirm access.`
+    : rejection?.rejectedToolType
+      ? ` (unsupported-parameter: tools.type = ${rejection.rejectedToolType})`
     : rejection?.parameters.length
       ? ` (${rejection.reason}: ${rejection.parameters.join(', ')})`
       : detail ? `: ${detail}` : '';
@@ -66,7 +69,7 @@ function failure(res, status, code, id, rejection, detail) {
 export async function startGateway({
   key, providers, audit, port = 18189, maximum = 32 * 1024 * 1024,
   timeoutMs = 10 * 60_000, maximumConcurrent = 8, directory,
-  home, platform, env, accountUsage, antigravityLauncher, clientHubOptions, system, validating = false,
+  home, platform, env, accountUsage, antigravityLauncher, clientHubOptions, system, validating = false, development = false,
 }) {
   const knownProviders = typeof providers.providerIds === 'function'
     ? providers.providerIds()
@@ -94,12 +97,16 @@ export async function startGateway({
     'M365_PROVIDER_DISABLED',
     'ZHIPU_LOGIN_REQUIRED',
     'ZHIPU_KEY_READ_FAILED',
+    'AGNES_LOGIN_REQUIRED',
+    'AGNES_KEYCHAIN_UNAVAILABLE',
+    'INVALID_AGNES_ACCOUNTS',
     'PROVIDER_ACCOUNT_NOT_FOUND',
     'CATALOG_HTTP_401',
     'CATALOG_HTTP_403',
   ].includes(error.code);
   const assertProviderSupported = owner => {
     if (!providerSupported(owner)) {
+      if (owner !== 'm365' || !knownProviders.includes(owner)) throw new ProxyError('INVALID_PROVIDER', 400);
       throw new ProxyError('M365_PROVIDER_DISABLED', 503,
         'Microsoft 365 Copilot is unavailable on this platform. Choose a GitHub Copilot model instead.');
     }
@@ -115,7 +122,7 @@ export async function startGateway({
   const relays = new Map();
   const integration = clientAuthenticator(key);
   const admin = createAdminConsole({
-    key, providers, directory, home, platform, env,
+    key, providers, directory, home, platform, env, development,
     maximum, timeoutMs, maximumConcurrent, accountUsage, antigravityLauncher, clientHubOptions, system,
   });
   const handle = async (req, res) => {
@@ -131,7 +138,8 @@ export async function startGateway({
     let githubAccount;
     let action = 'unknown';
     let stream = false;
-    const credential = integration(req);
+    const mapping = parseClaudeMapping(req.url.split('?', 1)[0]);
+    const credential = integration(req, mapping);
     const requestSource = !credential && req.headers['x-rockfox-source'] === 'admin' ? 'admin' : 'client';
     const relay = req.headers['x-rockfox-relay'];
     const clientId = credential || relays.get(relay);
@@ -140,7 +148,9 @@ export async function startGateway({
     let bytes = 0;
     let modelCount;
     let rejection;
-    let cacheTtlAdaptations = 0;
+    let output;
+    let clientSlot;
+    let adaptation;
     let usage;
     let firstTokenAt;
     const controller = new AbortController();
@@ -159,6 +169,7 @@ export async function startGateway({
     try {
       if (req.headers.host !== authority || req.headers.origin) throw new ProxyError('INVALID_ORIGIN', 403);
       if (!credential && !authorized(req, key)) throw new ProxyError('INVALID_LOCAL_KEY', 401);
+      if (mapping && credential !== 'claude') throw new ProxyError('CLIENT_ROUTE_DENIED', 403);
       delete req.headers.authorization;
       delete req.headers['x-api-key'];
       if (closing || active >= maximumConcurrent) throw new ProxyError('GATEWAY_BUSY', 429);
@@ -176,7 +187,13 @@ export async function startGateway({
       };
       const scopedAccountMatch =
         /^\/providers\/([^/]+)\/accounts\/([^/]+)(\/claude)?(?=\/)/.exec(path);
-      if (scopedAccountMatch) {
+      if (mapping) {
+        if (!path.startsWith(`${mapping.path}/`)) throw new ProxyError('CLIENT_ROUTE_DENIED', 403);
+        provider = 'agnes';
+        accountRoute = validateProviderAccount(provider, mapping.targetAccount);
+        claudeRoute = '/claude';
+        providerPrefix = mapping.path;
+      } else if (scopedAccountMatch) {
         provider = decodeSegment(scopedAccountMatch[1], 'INVALID_PROVIDER');
         if (!isProviderId(provider)) {
           throw new ProxyError('INVALID_PROVIDER', 400);
@@ -264,7 +281,8 @@ export async function startGateway({
       if (query.getAll('beta').length > 1 || (beta !== null && beta !== 'true')) {
         throw new ProxyError('INVALID_BETA_QUERY', 400);
       }
-      const modelLookup = /^\/v1\/models\/([^/]{1,200})$/.exec(path);
+      const modelLookup = modelLookupPath(path, credential);
+      const messagesOnly = Boolean(claudeRoute) || credential === 'claude';
       const isCatalog = path === '/v1/models';
       if ([...query.keys()].some(name => name !== 'beta'
         && (!isCatalog || !['limit', 'after_id', 'before_id', 'category', 'include_others'].includes(name)))) {
@@ -395,32 +413,22 @@ export async function startGateway({
                 || accountState.name
                 || knownDefinitions.get(owner)?.shortName
                 || owner} · ${account.label || accountName}`;
-              const grouped = models.filter(model => !claudeRoute || /^claude-/i.test(model.id))
-                .map(model => ({
-                  ...model,
-                  id: `${group}/${model.id}`,
-                  catalogModelId: model.id,
-                  provider: owner,
-                  providerAccount: accountName,
-                  ...(providerKind(owner) === 'github' ? { githubAccount: accountName } : {}),
-                  group,
-                  groupLabel,
-                  isDefaultAlias: false,
-                }));
+              const grouped = models.map(model => ({
+                ...model,
+                id: `${group}/${model.id}`,
+                catalogModelId: model.id,
+                provider: owner,
+                providerAccount: accountName,
+                ...(providerKind(owner) === 'github' ? { githubAccount: accountName } : {}),
+                group,
+                groupLabel,
+                isDefaultAlias: false,
+              }));
               const aliases = [];
-              if (accountName === accountState.defaultAccount) {
-                aliases.push(...models.filter(model => !claudeRoute || /^claude-/i.test(model.id))
-                  .map(model => ({
-                    ...model,
-                    id: `${owner}/${model.id}`,
-                    catalogModelId: model.id,
-                    provider: owner,
-                    providerAccount: accountName,
-                    ...(providerKind(owner) === 'github' ? { githubAccount: accountName } : {}),
-                    group,
-                    groupLabel,
-                    isDefaultAlias: true,
-                  })));
+              if (!messagesOnly && accountName === accountState.defaultAccount) {
+                aliases.push(...grouped.map(model => ({
+                  ...model, id: `${owner}/${model.catalogModelId}`, isDefaultAlias: true,
+                })));
               }
               return [...grouped, ...aliases];
             }));
@@ -485,21 +493,27 @@ export async function startGateway({
           } else if (metadata.githubAccount) {
             githubAccount = metadata.githubAccount;
           }
-          return models.filter(model => !claudeRoute || /^claude-/i.test(model.id))
-            .map(model => provider ? model : {
-              ...model,
-              id: `${owner}/${model.id}`,
-              catalogModelId: model.id,
-              provider: owner,
-              group: owner,
-              groupLabel: knownDefinitions.get(owner)?.name || owner,
-              isDefaultAlias: true,
-            });
+          return models.map(model => provider ? model : {
+            ...model,
+            id: `${owner}/${model.id}`,
+            catalogModelId: model.id,
+            provider: owner,
+            group: owner,
+            groupLabel: knownDefinitions.get(owner)?.name || owner,
+            isDefaultAlias: true,
+          });
         }));
         let all = ownerLists.flat().map(model => ({
           ...model,
           category: model.category || classifyModelCategory(model),
         }));
+        if (mapping) {
+          const target = mappedClaudeModel(all, mapping, providerAccount, scopedCatalogMeta?.stale);
+          all = claudeSlots(mapping.raw).map(({ name, labelOverride }) => ({
+            id: name, type: 'model', object: 'model', owned_by: provider, category: 'chat',
+            display_name: labelOverride, created_at: target.created_at, supported_endpoints: ['/v1/messages'],
+          }));
+        } else if (messagesOnly) all = all.filter(supportsClaudeMessages);
         if (isCatalog) {
           const allowOthers = includeOthers === 'true' || category === 'others';
           if (!allowOthers) {
@@ -511,8 +525,11 @@ export async function startGateway({
           }
         }
         if (modelLookup) {
-          if (!provider) throw new ProxyError('SCOPED_MODEL_LOOKUP_REQUIRED', 400);
-          const model = all.find(item => item.id === modelLookup[1]);
+          const lookup = credential === 'claude' ? decodeSegment(modelLookup[1], 'INVALID_MODEL') : modelLookup[1];
+          if (!provider && (credential !== 'claude' || lookup.split('/').length !== 3)) {
+            throw new ProxyError('SCOPED_MODEL_LOOKUP_REQUIRED', 400);
+          }
+          const model = all.find(item => item.id === lookup);
           if (!model) throw new ProxyError('MODEL_NOT_FOUND', 404);
           modelCount = 1;
           reply(res, 200, model);
@@ -566,6 +583,13 @@ export async function startGateway({
           throw new ProxyError('JSON_CONTENT_TYPE_REQUIRED', 415);
         }
         let body = await requestJson(req, maximum, controller.signal);
+        const clientModel = body.model;
+        if (mapping) {
+          if (path !== '/v1/messages') throw new ProxyError('MODEL_WIRE_NOT_SUPPORTED', 400);
+          if (!claudeSlots(mapping.raw).some(slot => slot.name === clientModel)) throw new ProxyError('MODEL_NOT_FOUND', 404);
+          clientSlot = clientModel;
+          body.model = mapping.raw;
+        }
         if (!provider) {
           const prefixes = [...new Set([...knownProviders, 'github', 'm365'])]
             .sort((left, right) => right.length - left.length);
@@ -644,12 +668,29 @@ export async function startGateway({
           providerAccount = requestedAccount;
           if (providerKind(provider) === 'github') githubAccount = requestedAccount;
         }
-        if (claudeRoute && !/^claude-/i.test(body.model)) throw new ProxyError('CLAUDE_MODEL_REQUIRED', 400);
-        if (provider === 'm365' && claudeRoute && path.startsWith('/v1/messages')) {
-          const adapted = adaptDesktopCache(body);
-          body = adapted.body;
-          cacheTtlAdaptations = adapted.count;
+        let vision;
+        if (messagesOnly) {
+          if (!path.startsWith('/v1/messages')) throw new ProxyError('MODEL_WIRE_NOT_SUPPORTED', 400);
+          phase = 'catalog';
+          const meta = {};
+          const models = await providers.models(provider, controller.signal, requestedAccount, meta);
+          if (meta.catalogStale) throw new ProxyError('INCOMPLETE_MODEL_CATALOG', 503);
+          if (mapping) {
+            vision = mappedClaudeModel(models, mapping, meta.providerAccount)?.capabilities?.supports?.vision;
+          } else if (!models.some(item => item.id === model && supportsClaudeMessages(item))) {
+            throw new ProxyError('MODEL_WIRE_NOT_SUPPORTED', 400);
+          }
+          requestedAccount ??= meta.providerAccount;
+          providerAccount ??= requestedAccount;
         }
+        phase = 'body';
+        const protocol = dispatchProtocol(body, {
+          credential, provider, path, claudeRoute, mapped: Boolean(mapping), vision, id, clientModel, maximum,
+        });
+        ({ body, output, diagnostics: adaptation } = protocol);
+        const upstreamWire = adaptation?.upstreamWire ?? action;
+        if (adaptation?.upstreamWire) res.setHeader('X-Rockfox-Upstream-Wire', upstreamWire);
+        if (adaptation?.webSearchDisabled) res.setHeader('X-Rockfox-Disabled-Tools', 'web_search');
         phase = 'upstream';
         const metadata = {};
         const headers = requestedAccount
@@ -661,13 +702,13 @@ export async function startGateway({
               : {}),
           }
           : forwardedHeaders;
-        const upstream = await providers.send(provider, `${ROUTES[path]}${beta ? '?beta=true' : ''}`,
-          body, controller.signal, headers, metadata);
+        const endpoint = protocol.endpoint ?? `${ROUTES[path]}${beta ? '?beta=true' : ''}`;
+        const upstream = await providers.send(provider, endpoint, body, controller.signal, headers, metadata);
         if (metadata.providerAccount) providerAccount = metadata.providerAccount;
         if (metadata.githubAccount) githubAccount = metadata.githubAccount;
         status = upstream.status;
         if (!upstream.ok) {
-          rejection = await upstreamRejection(upstream);
+          rejection = await upstreamRejection(upstream, output ? body.tools : undefined);
           throw new ProxyError('UPSTREAM_REJECTED', status);
         }
         const isStream = stream;
@@ -678,26 +719,39 @@ export async function startGateway({
           } else await upstream.body?.cancel();
           throw new ProxyError('EXPECTED_EVENT_STREAM');
         }
+        let incomplete = false;
         if (!isStream) {
-          const value = await limitedJson(upstream, maximum);
+          let value = await limitedJson(upstream, maximum);
           if (provider === 'zhipu') assertZhipuResult(value);
           if (value?.error || value?.type === 'error' || ['failed', 'incomplete', 'cancelled'].includes(value?.status)) {
             throw new ProxyError('UPSTREAM_DOMAIN_FAILURE');
           }
-          usage = normalizeInferenceUsage(value, action);
+          usage = normalizeInferenceUsage(value, upstreamWire);
+          if (output) {
+            output.push(value);
+            ({ response: value, incomplete } = output.finish(usage));
+            if (Buffer.byteLength(JSON.stringify(value)) > maximum) throw new ProxyError('UPSTREAM_RESPONSE_TOO_LARGE');
+          }
           reply(res, status, value);
         } else {
           phase = 'stream';
+          if (output) adaptation.streamDone = false;
           res.writeHead(status, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache',
             'X-Accel-Buffering': 'no' });
           let buffer = '';
           let complete = false;
           let domainError = false;
-          const usageCapture = createStreamUsageCapture(action);
+          const usageCapture = createStreamUsageCapture(upstreamWire);
+          const writeEvents = async events => {
+            for (const event of events) {
+              controller.signal.throwIfAborted();
+              if (!res.write(event)) await once(res, 'drain', { signal: controller.signal });
+            }
+          };
           const reader = upstream.body.getReader();
-          const decoder = new TextDecoder();
+          const decoder = new TextDecoder('utf-8', { fatal: Boolean(output) });
           try {
-            while (true) {
+            read: while (true) {
               const chunk = await reader.read();
               if (chunk.done) break;
               controller.signal.throwIfAborted();
@@ -708,6 +762,19 @@ export async function startGateway({
               if (Buffer.byteLength(buffer) > maximum) throw new ProxyError('STREAM_EVENT_TOO_LARGE');
               for (const frame of frames) {
                 if (Buffer.byteLength(frame) > maximum) throw new ProxyError('STREAM_EVENT_TOO_LARGE');
+                if (output) {
+                  const data = output.readFrame(frame);
+                  if (data === '[DONE]') {
+                    complete = true;
+                    adaptation.streamDone = true;
+                    break read;
+                  }
+                  if (data) {
+                    usageCapture.observe(data);
+                    await writeEvents(output.push(data));
+                  }
+                  continue;
+                }
                 for (const line of frame.split(/\r?\n/)) {
                   if (line.startsWith('event:')) {
                     const event = line.slice(6).trim();
@@ -736,7 +803,7 @@ export async function startGateway({
                   }
                 }
               }
-              if (!res.write(chunk.value)) await once(res, 'drain', { signal: controller.signal });
+              if (!output && !res.write(chunk.value)) await once(res, 'drain', { signal: controller.signal });
             }
           } finally {
             await reader.cancel().catch(() => {});
@@ -747,7 +814,17 @@ export async function startGateway({
           const captured = usageCapture.snapshot();
           usage = captured.usage;
           firstTokenAt = captured.firstTokenAt;
+          if (output) {
+            const final = output.finish(usage);
+            incomplete = final.incomplete;
+            await writeEvents(final.events);
+          }
           res.end();
+        }
+        if (incomplete) {
+          code = 'UPSTREAM_INCOMPLETE';
+          outcome = 'partial';
+          return;
         }
       } else {
         throw new ProxyError('ROUTE_NOT_FOUND', 404);
@@ -762,8 +839,10 @@ export async function startGateway({
         : error instanceof ProxyError ? error.status : 502;
       outcome = timedOut ? 'timeout' : controller.signal.aborted ? 'cancelled' : bytes ? 'partial' : 'failure';
       const detail = !timedOut && !controller.signal.aborted && error instanceof ProxyError ? error.detail : undefined;
+      const failed = res.headersSent && !controller.signal.aborted && output?.failed(code);
       controller.abort();
-      if (res.headersSent) res.destroy();
+      if (failed && !res.destroyed && !res.writableEnded) res.end(failed);
+      else if (res.headersSent) res.destroy();
       else failure(res, status, code, id, rejection, detail);
     } finally {
       clearTimeout(deadline);
@@ -774,7 +853,9 @@ export async function startGateway({
         const terminal = { id, timestamp: new Date().toISOString(), requestSource, action, provider, outcome, phase, code,
           status: status ?? res.statusCode,
           ...(clientId && ['responses', 'messages', 'chat'].includes(action) ? { clientId } : {}),
-          durationMs: Date.now() - started, bytes, ...rejection,
+          durationMs: Date.now() - started, bytes, ...rejection, ...adaptation,
+          ...(output?.diagnostics),
+          ...(clientSlot && { clientSlot }),
           ...(model ? { model, wire: action, stream } : {}),
           ...(providerAccount ? { providerAccount } : {}),
           ...(githubAccount ? { githubAccount } : {}),
@@ -782,8 +863,7 @@ export async function startGateway({
           ...(Number.isFinite(firstTokenAt)
             ? { firstTokenMs: Math.max(0, firstTokenAt - started) }
             : {}),
-          ...(Number.isFinite(modelCount) ? { modelCount } : {}),
-          ...(cacheTtlAdaptations ? { cacheTtlAdaptations } : {}) };
+          ...(Number.isFinite(modelCount) ? { modelCount } : {}) };
         admin.record({ source: AUDIT_SOURCE, ...terminal });
         await audit(terminal);
       } catch {

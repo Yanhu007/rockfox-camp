@@ -53,7 +53,7 @@ export function createClientManager({
       && ((id === 'codex-cli' && supportsClient(entry(id), platform, arch))
         || (platform === 'darwin' && arch === 'arm64')
         || (platform === 'win32' && ['x64', 'arm64'].includes(arch)
-          && ['vscode', 'antigravity-app', 'antigravity-cli'].includes(id))
+          && ['claude', 'vscode', 'antigravity-app', 'antigravity-cli'].includes(id))
         || (id === 'antigravity-cli' && platform === 'linux' && arch === 'x64'))
       && (install !== installClient || (home === homedir() && process.platform === platform && process.arch === arch));
   }
@@ -210,6 +210,11 @@ export function createClientManager({
     };
     const phase = (name, code) => serial(async () => {
       if (!terminal.has(name)) signal.throwIfAborted();
+      if (name === 'installing' && release.interactive) {
+        const current = await inspect(job.client);
+        if (current.status !== 'missing') throw new ProxyError(current.code || 'CLIENT_STATE_CHANGED', 409);
+        signal.throwIfAborted();
+      }
       const now = Date.now();
       if (terminal.has(name)) liveProgress = null;
       else if (liveProgress?.jobId === job.id) {
@@ -223,13 +228,13 @@ export function createClientManager({
       await install({ entry: entry(job.client), plan: release, home, env, signal, phase, progress });
       await phase('inspecting');
       const result = await inspect(job.client);
-      if (result.status !== 'installed' || (result.version && result.version !== release.version)) {
+      if (result.status !== 'installed' || ((release.interactive || result.version) && result.version !== release.version)) {
         throw new ProxyError('CLIENT_INSTALL_NOT_VERIFIED', 409);
       }
-      if (result.running) throw new ProxyError('CLIENT_RESTART_CONFIRMATION_REQUIRED', 409);
+      if (result.running && !release.interactive) throw new ProxyError('CLIENT_RESTART_CONFIRMATION_REQUIRED', 409);
       if (!connect) return await phase('completed');
       await phase('configuring');
-      const { outcome, code } = await connect();
+      const { outcome, code } = await connect(result);
       liveProgress = null;
       await serial(() => persist({
         ...data, members: [...new Set([...data.members, job.client])],

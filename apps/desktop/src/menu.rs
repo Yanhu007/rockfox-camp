@@ -82,10 +82,13 @@ fn build_menu(app: &AppHandle, state: &Snapshot) -> tauri::Result<Menu<Wry>> {
     let mut menu = MenuBuilder::new(app)
         .text("camp.status", status)
         .separator()
-        .text("camp.open", "打开 Rockfox Camp");
+        .text("camp.open", format!("打开 {}", crate::app_title(app)));
+    let dev = crate::development(app);
     if state.status == "running" {
         if state.authorization_required {
             menu = menu.text("camp.connections", "有账户需要重新授权…");
+        } else if dev {
+            menu = menu.text("camp.connections", "供应商连接 · Agnes");
         }
         if let Some(job) = &state.job {
             menu = menu.text(format!("job:{}", job.id), &job.label);
@@ -113,9 +116,17 @@ fn build_menu(app: &AppHandle, state: &Snapshot) -> tauri::Result<Menu<Wry>> {
             .text("camp.add", "添加客户端…")
             .text("camp.usage", "用量与配额")
             .text("camp.diagnostics", "请求诊断")
+            .separator();
+        if !dev {
+            menu = menu.text("camp.browser", "在浏览器中打开");
+        }
+        menu = menu.text("camp.settings", "系统信息");
+    }
+    if dev {
+        return menu
             .separator()
-            .text("camp.browser", "在浏览器中打开")
-            .text("camp.settings", "系统信息");
+            .text("camp.quit", "退出 Rockfox Camp Dev")
+            .build();
     }
     menu.text("camp.updates", updates::label(app))
         .text("camp.preferences", "桌面设置…")

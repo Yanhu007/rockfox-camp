@@ -5,7 +5,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import { writePrivate, ProxyError } from './state.mjs';
 import { validateGithubAccount } from './githubAccounts.mjs';
-import { isAntigravityModelId, supportsCodexResponses, supportsWire, wireForEndpoint } from './capabilities.mjs';
+import { isAntigravityModelId, supportsClaudeMessages, supportsCodexResponses, supportsWire, wireForEndpoint } from './capabilities.mjs';
+import { claudeMapping, claudeSlots } from './packages/core/claude-mapping.mjs';
 import { isProviderId, validateProviderAccount } from './providerRegistry.mjs';
 import {
   catalogPageError,
@@ -162,28 +163,66 @@ export async function configureCodex({
   return { path, backup: saved, ...(catalogPath ? { catalogPath } : {}) };
 }
 
-function claudeExportPath(directory, provider, account) {
+export function claudeExportPath(directory, provider, account) {
   const suffix = account
     ? `-${account.toLowerCase().replace(/[^a-z0-9_]/g, '_')}`
     : '';
   return join(directory, `claude-${provider}${suffix}-gateway.json`);
 }
 
+export const CLAUDE_MODEL_LIMIT = 200;
+
+export function claudeInferenceModels(catalog = []) {
+  const eligible = catalog.filter(supportsClaudeMessages);
+  // Desktop hides unrecognized IDs during discovery. In a mixed catalog the explicit list
+  // replaces discovery, so it must include the other eligible models and exact account IDs too.
+  if (eligible.every(model => /^claude-/i.test(model.catalogModelId || model.id))) return null;
+  if (eligible.length > CLAUDE_MODEL_LIMIT) throw new ProxyError('CLAUDE_TOO_MANY_MODELS', 409);
+  const ids = eligible.map(model => model.id);
+  // Desktop probes the first ID on sign-in. Prefer Agnes's recommended Flash
+  // within that same account; never change the leading provider or retry a 403.
+  const first = eligible[0];
+  if ((first.provider || first.owned_by) === 'agnes') {
+    const flash = first.providerAccount ? `agnes/${first.providerAccount}/agnes-3.0-flash` : 'agnes-3.0-flash';
+    const index = ids.indexOf(flash);
+    if (index > 0) ids.unshift(...ids.splice(index, 1));
+  }
+  return ids;
+}
+
+function claudeProfile(endpoint, key, catalog, mapped = null) {
+  if (mapped) {
+    return {
+      inferenceProvider: 'gateway',
+      inferenceGatewayBaseUrl: endpoint,
+      inferenceGatewayApiKey: key,
+      inferenceGatewayAuthScheme: 'bearer',
+      modelDiscoveryEnabled: false,
+      toolSearchEnabled: false,
+      inferenceModels: claudeSlots(mapped.raw),
+    };
+  }
+  const inferenceModels = claudeInferenceModels(catalog);
+  return {
+    inferenceProvider: 'gateway',
+    inferenceGatewayBaseUrl: endpoint,
+    inferenceGatewayApiKey: key,
+    inferenceGatewayAuthScheme: 'bearer',
+    modelDiscoveryEnabled: !inferenceModels,
+    ...(inferenceModels && { inferenceModels }),
+  };
+}
+
 export async function exportClaude({
-  directory, key, url, provider, githubAccount, providerAccount,
+  directory, key, url, provider, githubAccount, providerAccount, catalog, model = null,
 }) {
   const account = selectedAccount(provider, providerAccount, githubAccount);
   const path = claudeExportPath(directory, provider, account);
+  const mapped = model ? claudeMapping(provider, account, model) : null;
+  const endpoint = mapped ? `${url}${mapped.path}` : scopedBase(url, provider, account, '/claude');
+  const profile = claudeProfile(endpoint, key, catalog, mapped);
   const saved = await backup(path);
-  await writePrivate(path, JSON.stringify({
-    inferenceProvider: 'gateway',
-    inferenceGatewayBaseUrl: provider === 'unified'
-      ? url
-      : scopedBase(url, provider, account, '/claude'),
-    inferenceGatewayApiKey: key,
-    inferenceGatewayAuthScheme: 'bearer',
-    modelDiscoveryEnabled: true,
-  }, null, 2));
+  await writePrivate(path, JSON.stringify(profile, null, 2));
   return { path, backup: saved };
 }
 
@@ -290,27 +329,27 @@ export async function planClientConfiguration({
     const metaHash = await fileContentHash(metaPath);
     const exportPath = claudeExportPath(directory, provider, account);
     const exportHash = await fileContentHash(exportPath);
-    const endpoint = provider === 'unified'
-      ? url
-      : scopedBase(url, provider, account, '/claude');
+    const mapped = model ? claudeMapping(provider, account, model) : null;
+    const endpoint = mapped ? `${url}${mapped.path}` : scopedBase(url, provider, account, '/claude');
     const profileName = account
       ? `Local Copilot (${provider}/${account})`
       : `Local Copilot (${provider})`;
-    const diffPreview = JSON.stringify({
-      inferenceProvider: 'gateway',
-      inferenceGatewayBaseUrl: endpoint,
-      inferenceGatewayApiKey: '<REDACTED>',
-      inferenceGatewayAuthScheme: 'bearer',
-      modelDiscoveryEnabled: true,
-    }, null, 2);
+    const profile = claudeProfile(endpoint, '<REDACTED>', catalog, mapped);
+    const diffPreview = JSON.stringify(profile, null, 2);
     return {
       client: 'claude',
       provider,
       providerAccount: account,
-      model: null,
+      model: mapped ? mapped.model : null,
       endpoint,
       canRestart: true,
-      compatibilityNote: '适用于 Claude Desktop / Claude-3p 独立配置库；通过 /v1/models 动态发现 Claude 模型，不固定单一模型 ID，写入前自动备份 _meta.json。',
+      ...(mapped ? { mappedModel: mapped.raw, mappedSlots: profile.inferenceModels }
+        : { explicitModelList: Boolean(profile.inferenceModels) }),
+      compatibilityNote: mapped
+        ? `Claude Desktop 兼容模式：将 Sonnet、Opus、Haiku 档位映射到真实模型 ${mapped.model}，经本机 Chat Completions 适配层调用上游。写入前自动备份。`
+        : profile.inferenceModels
+          ? '将所有兼容 Messages 的模型按真实 ID 写入 Claude Desktop 模型列表。目录变化后请重新配置，写入前自动备份。'
+          : 'Claude Desktop 通过 /v1/models 动态发现模型，写入前自动备份 _meta.json。',
       expectedHashes: { meta: metaHash, export: exportHash },
       targetFiles: [
         {
@@ -403,7 +442,7 @@ export function antigravitySelection({ provider, account = null, model }) {
     if (model !== null) {
       const parts = typeof model === 'string' ? model.split('/') : [];
       if (parts.length !== 3 || model.length > 200 || !isProviderId(parts[0])) {
-        throw new ProxyError('ANTIGRAVITY_GEMINI_MODEL_REQUIRED', 409);
+        throw new ProxyError('ANTIGRAVITY_CHAT_MODEL_REQUIRED', 409);
       }
       validateProviderAccount(parts[0], parts[1]);
       raw = parts[2];
@@ -413,7 +452,7 @@ export function antigravitySelection({ provider, account = null, model }) {
     validateProviderAccount(provider, account);
   }
   if (raw !== null && !isAntigravityModelId(raw)) {
-    throw new ProxyError('ANTIGRAVITY_GEMINI_MODEL_REQUIRED', 409);
+    throw new ProxyError('ANTIGRAVITY_CHAT_MODEL_REQUIRED', 409);
   }
   return { provider, account, model };
 }
@@ -518,7 +557,7 @@ async function restorePlan({
       client, backupId, targetRawPath: spec.targetPath, currentHash, backupHash,
       content: JSON.stringify(target),
       diffPreview: JSON.stringify(target, null, 2),
-      note: '仅恢复 Rockfox 保存的供应商、账户和 Gemini 选择，不重启客户端。下次启动时将重新检查模型目录。',
+      note: '仅恢复 Rockfox 保存的供应商、账户和模型选择，不重启客户端。下次启动时将重新检查模型目录。',
     };
   }
   const plan = client === 'codex' ? codexRestorePlan(current, backupContent)
@@ -565,7 +604,7 @@ export async function restoreClientBackup({
 
 export async function configureClaude({
   directory, key, url, provider, home = homedir(), platform = process.platform, env = process.env,
-  githubAccount, providerAccount,
+  githubAccount, providerAccount, catalog, model = null,
 }) {
   const account = selectedAccount(provider, providerAccount, githubAccount);
   const library = configureClaudePath(home, platform, env);
@@ -580,7 +619,7 @@ export async function configureClaude({
   }
   if (meta.hybridPointer) throw new ProxyError('CLAUDE_BOOTSTRAP_CONFIGURATION_PRESENT', 409);
   const exported = await exportClaude({
-    directory, key, url, provider, githubAccount, providerAccount,
+    directory, key, url, provider, githubAccount, providerAccount, catalog, model,
   });
   const id = randomUUID();
   const path = join(library, `${id}.json`);
@@ -665,7 +704,7 @@ function targetAffected(target, changedKeys) {
 export function supportsVSCodeModel(model, target) {
   return typeof model?.id === 'string'
     && (!model.isDefaultAlias || target.provider !== 'unified')
-    && (!target.claudeOnly || /^claude-/i.test(model.catalogModelId || model.id))
+    && (!target.claudeOnly || supportsClaudeMessages(model))
     && supportsWire(model, wireForEndpoint(target.endpoint));
 }
 
@@ -715,11 +754,13 @@ export async function inspectVSCodeTargetGroup({ home, platform, env, url }) {
   catch { return { path, exists: true, ready: false, groupName: null }; }
   const index = findVSCodeTargetGroupIndex(groups, url);
   if (index < 0) return { path, exists: true, ready: false, groupName: null };
+  const models = groups[index].models;
   return {
     path,
     hash: createHash('sha256').update(raw).digest('hex'),
     exists: true,
     ready: true,
+    conflict: Array.isArray(models) && models.some(item => item?.url && !parseGatewayTarget(item.url, url)),
     groupName: typeof groups[index].name === 'string' && groups[index].name.trim()
       ? groups[index].name.trim()
       : 'Rockfox Camp',
@@ -1160,6 +1201,9 @@ async function inspectClaudeSync({ url, home, platform, env }) {
     if (!meta?.appliedId) return { client: 'claude', updated: false, reason: 'not_configured' };
     const profile = JSON.parse(await readFile(join(library, `${meta.appliedId}.json`), 'utf8'));
     const target = parseGatewayTarget(profile?.inferenceGatewayBaseUrl, url);
+    if (target && Array.isArray(profile.inferenceModels)) {
+      return { client: 'claude', updated: false, dynamic: false, reason: 'explicit_models' };
+    }
     return target
       ? { client: 'claude', updated: false, dynamic: true, reason: 'dynamic_discovery' }
       : { client: 'claude', updated: false, reason: 'different_gateway' };

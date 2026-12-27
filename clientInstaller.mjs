@@ -2,7 +2,7 @@ import { execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { createWriteStream } from 'node:fs';
-import { chmod, link, lstat, mkdir, mkdtemp, open, rm, rmdir } from 'node:fs/promises';
+import { chmod, link, lstat, mkdir, mkdtemp, open, readFile, rename, rm, rmdir, symlink } from 'node:fs/promises';
 import { basename, join, win32 } from 'node:path';
 import { tmpdir } from 'node:os';
 import { promisify } from 'node:util';
@@ -43,7 +43,21 @@ const desktopReleases = {
   },
 };
 
+function claudeSetup(arch, sha256) {
+  const version = '20.3155.1';
+  return {
+    version, sha256, publisher: 'Anthropic, PBC',
+    // The official /setup/ download is ClaudeSetup-*.exe. Claude-*.exe is a separate legacy package.
+    url: `https://downloads.claude.ai/releases/win32/${arch}/${version}/ClaudeSetup-36341367c8cb1f07dc05a61b28902830e86018f4.exe`,
+    target: 'Claude Desktop (Windows)', interactive: true, args: [],
+  };
+}
+
 const windowsDesktopReleases = {
+  claude: {
+    x64: claudeSetup('x64', 'b8a831907061eb56228534e3b734491e277845ee7249179a14503bbb67aba20e'),
+    arm64: claudeSetup('arm64', '22022abb53eb2dd0a377d487a91ba75418e8ce33ec1a242e5b155c1ef0136cd1'),
+  },
   vscode: {
     x64: {
       version: '1.151.1',
@@ -82,46 +96,31 @@ const windowsDesktopReleases = {
   },
 };
 
+const codexCliVersion = '0.179.0';
 const codexCliReleases = {
   'darwin-arm64': {
-    version: '0.179.0',
-    url: 'https://github.com/openai/codex/releases/download/rust-v0.179.0/codex-aarch64-apple-darwin.tar.gz',
-    sha256: '284f2bc9c57035c21502ccbec64ffee0f3b10f869f84c639b2cfaf636c9bfb60',
-    member: 'codex-aarch64-apple-darwin',
-    target: '~/.local/bin/codex',
+    triple: 'aarch64-apple-darwin',
+    sha256: 'f5ddaf7d46079c0129c96a7f338aaa45720dc01ff0c27354c211e7beeecc9333',
   },
   'darwin-x64': {
-    version: '0.179.0',
-    url: 'https://github.com/openai/codex/releases/download/rust-v0.179.0/codex-x86_64-apple-darwin.tar.gz',
-    sha256: 'f5fc19594f8154963cb3f38eb9fd1f98c2f5288a6c7f2b3a6ae5b76aab0011ff',
-    member: 'codex-x86_64-apple-darwin',
-    target: '~/.local/bin/codex',
+    triple: 'x86_64-apple-darwin',
+    sha256: '5010d99ff76640592280ef1a9af4b784ea7dd035baddca03894bc32892c03f61',
   },
   'win32-x64': {
-    version: '0.179.0',
-    url: 'https://github.com/openai/codex/releases/download/rust-v0.179.0/codex-x86_64-pc-windows-msvc.exe',
-    sha256: 'a6820f2e507da17ca63f7d27b0ab1dae8481895f99f8f3192924c6c0fddd2213',
-    target: '%LOCALAPPDATA%\\codex\\bin\\codex.exe',
+    triple: 'x86_64-pc-windows-msvc',
+    sha256: '8de841b1c6a3615a95f573ea20825d8b1f7f3c545a8dc6ebc5c1e0fcb0c1cf16',
   },
   'win32-arm64': {
-    version: '0.179.0',
-    url: 'https://github.com/openai/codex/releases/download/rust-v0.179.0/codex-aarch64-pc-windows-msvc.exe',
-    sha256: '324271badd93dfeec8e27adf65f393e9d8a9b8def4bc6ffacfae9635f81dc10c',
-    target: '%LOCALAPPDATA%\\codex\\bin\\codex.exe',
+    triple: 'aarch64-pc-windows-msvc',
+    sha256: '0e5247554fdec87255c6c3d660e9f73ed5ed2d5728480d93fc808a7c3778ce6c',
   },
   'linux-x64': {
-    version: '0.179.0',
-    url: 'https://github.com/openai/codex/releases/download/rust-v0.179.0/codex-x86_64-unknown-linux-musl.tar.gz',
-    sha256: '8b465d21c85547983e2b4c789f5c05075b746fcff7cd67455b65481c78c93e74',
-    member: 'codex-x86_64-unknown-linux-musl',
-    target: '~/.local/bin/codex',
+    triple: 'x86_64-unknown-linux-musl',
+    sha256: '415bdd1152999b6d54c36986fb8f0b6fcf0ed6dfd1fdeab6f3137273cf1eb3cf',
   },
   'linux-arm64': {
-    version: '0.179.0',
-    url: 'https://github.com/openai/codex/releases/download/rust-v0.179.0/codex-aarch64-unknown-linux-musl.tar.gz',
-    sha256: '822d7addc8c196cb61a6e34a6f5f95bbd8a60932c348784e70d6535582097a04',
-    member: 'codex-aarch64-unknown-linux-musl',
-    target: '~/.local/bin/codex',
+    triple: 'aarch64-unknown-linux-musl',
+    sha256: '2e03124a73bd05e332fca1d82beccdcdc05890ec3629fba919aa4044bec7d179',
   },
 };
 
@@ -131,8 +130,11 @@ export function resolveClientRelease(entry, platform = process.platform, arch = 
     const key = `${platform}-${arch}`;
     const release = codexCliReleases[key];
     if (!release) throw new ProxyError('CLIENT_MANUAL_INSTALL_REQUIRED', 409);
-    const { member: _member, ...publicRelease } = release;
-    const plan = { client: entry.id, platform: key, ...publicRelease };
+    const plan = {
+      client: entry.id, platform: key, version: codexCliVersion, sha256: release.sha256,
+      url: `https://github.com/openai/codex/releases/download/rust-v${codexCliVersion}/codex-package-${release.triple}.tar.gz`,
+      target: platform === 'win32' ? '%LOCALAPPDATA%\\codex\\bin\\codex.exe' : '~/.local/bin/codex',
+    };
     return { ...plan, revision: createHash('sha256').update(JSON.stringify(plan)).digest('hex') };
   }
   if (platform === 'win32') {
@@ -214,12 +216,13 @@ async function saveStream(stream, path, limit, signal, hash, onProgress) {
   if (onProgress) onProgress(bytes);
 }
 
-async function verifyLinuxAgy(binary) {
+async function verifyLinuxBinary(binary, arch) {
   const file = await open(binary, 'r');
   try {
     const header = Buffer.alloc(20);
     await file.read(header);
-    if (header.readUInt32BE() !== 0x7f454c46 || header[4] !== 2 || header[5] !== 1 || header.readUInt16LE(18) !== 62) {
+    if (header.readUInt32BE() !== 0x7f454c46 || header[4] !== 2 || header[5] !== 1
+      || header.readUInt16LE(18) !== (arch === 'arm64' ? 183 : 62)) {
       throw new ProxyError('CLIENT_ARCHIVE_INVALID', 502);
     }
   } finally {
@@ -283,7 +286,7 @@ export async function installAgy({ plan, home, env, signal, phase, progress }, f
     await chmod(binary, 0o700);
     if (plan.platform === 'linux-x64') {
       if (plan.sha512 !== linuxPin) throw new ProxyError('CLIENT_CHECKSUM_FAILED', 502);
-      await verifyLinuxAgy(binary);
+      await verifyLinuxBinary(binary, 'x64');
     } else {
       try { await verify(binary); }
       catch { throw new ProxyError('CLIENT_SIGNATURE_FAILED', 502); }
@@ -316,7 +319,7 @@ async function unpackDesktop(archive, stage, entry, signal) {
   }
 }
 
-async function verifyWindowsInstaller(file, publisher) {
+async function verifyWindowsPublisher(file, publisher) {
   const result = JSON.parse(await runPowerShell(`
     $sig = Get-AuthenticodeSignature -LiteralPath $env:ROCKFOX_INSTALLER
     @{ valid = ($sig.Status -eq 'Valid'); publisher = if ($sig.SignerCertificate) {
@@ -334,7 +337,7 @@ export async function withVerifiedWindowsInstaller({ entry, plan: expectedPlan, 
   const plan = resolveClientRelease(entry, 'win32', process.arch);
   if (plan.revision !== expectedPlan.revision) throw new ProxyError('CLIENT_RELEASE_CHANGED', 409);
   const stage = await mkdtemp(join(tmpdir(), 'rockfox-win-install-'));
-  const installer = join(stage, 'installer.exe');
+  const installer = join(stage, entry.id === 'claude' ? 'ClaudeSetup.exe' : 'installer.exe');
   try {
     await phase('downloading');
     const hash = createHash('sha256');
@@ -344,7 +347,7 @@ export async function withVerifiedWindowsInstaller({ entry, plan: expectedPlan, 
     await saveStream(response.body, installer, 4 * maxBytes, signal, hash, bytes => progress?.({ bytes, totalBytes }));
     await phase('verifying');
     if (hash.digest('hex') !== plan.sha256) throw new ProxyError('CLIENT_CHECKSUM_FAILED', 502);
-    await verifyWindowsInstaller(installer, release.publisher);
+    await verifyWindowsPublisher(installer, release.publisher);
     signal.throwIfAborted();
     await useInstaller(installer, release.args);
   } finally {
@@ -356,10 +359,13 @@ async function downloadGitHubRelease(url, signal) {
   const allowed = new Set(['github.com', 'objects.githubusercontent.com', 'release-assets.githubusercontent.com']);
   let current = url;
   for (let i = 0; i < 4; i++) {
-    const host = new URL(current).hostname;
-    if (!allowed.has(host)) throw new ProxyError('CLIENT_DOWNLOAD_FAILED', 502);
+    const target = new URL(current);
+    if (target.protocol !== 'https:' || target.username || target.password || !allowed.has(target.host)) {
+      throw new ProxyError('CLIENT_DOWNLOAD_FAILED', 502);
+    }
     const response = await fetch(current, { redirect: 'manual', signal });
     if ([301, 302, 303, 307, 308].includes(response.status)) {
+      await response.body?.cancel();
       const next = response.headers.get('location');
       if (!next) throw new ProxyError('CLIENT_DOWNLOAD_FAILED', 502);
       current = new URL(next, current).toString();
@@ -371,66 +377,92 @@ async function downloadGitHubRelease(url, signal) {
   throw new ProxyError('CLIENT_DOWNLOAD_FAILED', 502);
 }
 
+async function unpackCodexPackage(archive, root, triple, signal) {
+  const windows = process.platform === 'win32';
+  const systemRoot = process.env.SystemRoot || 'C:\\Windows';
+  const tar = windows ? join(systemRoot, 'System32', 'tar.exe') : '/usr/bin/tar';
+  const suffix = windows ? '.exe' : '';
+  const binaries = ['codex', 'codex-exec-server', 'codex-code-mode-host'].map(name => `bin/${name}${suffix}`);
+  try {
+    // Only the pinned archive is unpacked. The daemon locates helpers relative to this manifest.
+    await execute(tar, ['-xzf', archive, '-C', root, '--no-same-owner', '--no-same-permissions',
+      'bin', 'codex-package.json', 'codex-path', 'codex-resources'], {
+      env: windows ? { SystemRoot: systemRoot, PATH: join(systemRoot, 'System32') } : { PATH: '/usr/bin:/bin' },
+      windowsHide: true, timeout: 120000, signal,
+    });
+    const manifest = JSON.parse(await readFile(join(root, 'codex-package.json'), 'utf8'));
+    if (manifest.layoutVersion !== 1 || manifest.variant !== 'codex' || manifest.version !== codexCliVersion
+      || manifest.target !== triple || manifest.entrypoint !== binaries[0] || manifest.execServer !== binaries[1]
+      || manifest.resourcesDir !== 'codex-resources' || manifest.pathDir !== 'codex-path') {
+      throw new ProxyError('CLIENT_ARCHIVE_INVALID', 502);
+    }
+    for (const file of [...binaries, `codex-path/rg${suffix}`, `codex-resources/voice/bin/codex-voice-host${suffix}`,
+      ...(windows ? ['codex-resources/codex-command-runner.exe', 'codex-resources/codex-windows-sandbox-setup.exe'] : [])]) {
+      const info = await lstat(join(root, file));
+      if (!info.isFile() || !info.size || (!windows && !(info.mode & 0o100))) {
+        throw new ProxyError('CLIENT_ARCHIVE_INVALID', 502);
+      }
+    }
+  } catch (error) {
+    signal.throwIfAborted();
+    if (error instanceof ProxyError) throw error;
+    throw new ProxyError('CLIENT_ARCHIVE_INVALID', 502);
+  }
+  for (const file of binaries) {
+    signal.throwIfAborted();
+    const path = join(root, file);
+    if (windows) await verifyWindowsPublisher(path, 'OpenAI OpCo, LLC');
+    else if (process.platform === 'linux') await verifyLinuxBinary(path, process.arch);
+    else {
+      try {
+        await execute('/usr/bin/codesign', ['--verify', '--strict', '-R',
+          '=anchor apple generic and certificate leaf[subject.OU] = "2DC432GLL2"', path], { signal, timeout: 30000 });
+      } catch {
+        signal.throwIfAborted();
+        throw new ProxyError('CLIENT_SIGNATURE_FAILED', 502);
+      }
+    }
+  }
+}
+
 async function installCodexCli({ entry, plan: expectedPlan, home, env, signal, phase, progress }) {
   const key = `${process.platform}-${process.arch}`;
   const release = codexCliReleases[key];
   if (!release) throw new ProxyError('CLIENT_RELEASE_INVALID', 409);
   const plan = resolveClientRelease(entry, process.platform, process.arch);
   if (plan.revision !== expectedPlan.revision) throw new ProxyError('CLIENT_RELEASE_CHANGED', 409);
-  if (process.platform === 'win32') {
-    const local = env.LOCALAPPDATA || win32.join(home, 'AppData', 'Local');
-    const bin = win32.join(local, 'codex', 'bin');
-    await mkdir(bin, { recursive: true });
-    const temp = await mkdtemp(win32.join(bin, '.rockfox-'));
-    const binary = win32.join(temp, 'codex.exe');
-    try {
-      await phase('downloading');
-      const response = await downloadGitHubRelease(plan.url, signal);
-      const totalBytes = contentLength(response);
-      progress?.({ bytes: 0, totalBytes });
-      const hash = createHash('sha256');
-      await saveStream(response.body, binary, 4 * maxBytes, signal, hash, bytes => progress?.({ bytes, totalBytes }));
-      await phase('verifying');
-      if (hash.digest('hex') !== plan.sha256) throw new ProxyError('CLIENT_CHECKSUM_FAILED', 502);
-      signal.throwIfAborted();
-      await phase('installing');
-      if (await findCodexCli(home, env, 'win32')) throw new ProxyError('CLIENT_ALREADY_INSTALLED', 409);
-      await link(binary, win32.join(bin, 'codex.exe'));
-    } finally {
-      await rm(temp, { recursive: true, force: true });
-    }
-    return;
-  }
-  const bin = join(home, '.local', 'bin');
-  await mkdir(bin, { recursive: true, mode: 0o700 });
-  const temp = await mkdtemp(join(bin, '.rockfox-'));
-  const archive = join(temp, 'codex.tar.gz');
-  const binary = join(temp, 'codex');
+  const windows = process.platform === 'win32';
+  const parent = windows ? env.LOCALAPPDATA || join(home, 'AppData', 'Local') : join(home, '.local', 'lib');
+  await mkdir(parent, { recursive: true, mode: 0o700 });
+  const root = await mkdtemp(join(parent, `rockfox-codex-${plan.version}-`));
+  const archive = join(root, 'codex.tar.gz');
+  let published = false;
   try {
     await phase('downloading');
     const response = await downloadGitHubRelease(plan.url, signal);
     const totalBytes = contentLength(response);
     progress?.({ bytes: 0, totalBytes });
     const hash = createHash('sha256');
-    await saveStream(response.body, archive, 4 * maxBytes, signal, hash, bytes => progress?.({ bytes, totalBytes }));
+    await saveStream(response.body, archive, maxBytes, signal, hash, bytes => progress?.({ bytes, totalBytes }));
     await phase('verifying');
     if (hash.digest('hex') !== plan.sha256) throw new ProxyError('CLIENT_CHECKSUM_FAILED', 502);
-    const tar = spawn('/usr/bin/tar', ['-xOzf', archive, release.member], {
-      signal, env: { PATH: '/usr/bin:/bin' }, stdio: ['ignore', 'pipe', 'ignore'],
-    });
-    try {
-      const [[code]] = await Promise.all([once(tar, 'close'), saveStream(tar.stdout, binary, 4 * maxBytes, signal)]);
-      if (code !== 0) throw new ProxyError('CLIENT_ARCHIVE_INVALID', 502);
-    } finally {
-      if (tar.exitCode === null && !tar.signalCode) tar.kill();
-    }
-    await chmod(binary, 0o700);
+    await unpackCodexPackage(archive, root, release.triple, signal);
+    await rm(archive);
     signal.throwIfAborted();
     await phase('installing');
     if (await findCodexCli(home, env, process.platform)) throw new ProxyError('CLIENT_ALREADY_INSTALLED', 409);
-    await link(binary, join(bin, 'codex'));
+    signal.throwIfAborted();
+    if (windows) {
+      await rename(root, join(parent, 'codex'));
+    } else {
+      const bin = join(home, '.local', 'bin');
+      await mkdir(bin, { recursive: true, mode: 0o700 });
+      // Codex resolves the symlink to locate the package. A hard link loses that information.
+      await symlink(join(root, 'bin', 'codex'), join(bin, 'codex'));
+    }
+    published = true;
   } finally {
-    await rm(temp, { recursive: true, force: true });
+    if (!published) await rm(root, { recursive: true, force: true });
   }
 }
 
@@ -449,7 +481,9 @@ export async function installClient(options, applicationDir = '/Applications') {
   if (process.platform === 'win32' && windowsDesktopReleases[entry.id]?.[process.arch]) {
     return withVerifiedWindowsInstaller(options, async (installer, args) => {
       await phase('installing');
-      await execute(installer, args, { signal, timeout: 300000, windowsHide: true });
+      // Claude Setup handles the native authorization and the option to install without Cowork.
+      const interactive = windowsDesktopReleases[entry.id][process.arch].interactive;
+      await execute(installer, args, { signal, timeout: 300000, windowsHide: !interactive });
     });
   }
   if (process.platform !== 'darwin' || process.arch !== 'arm64' || entry.installer !== 'mac-app') {

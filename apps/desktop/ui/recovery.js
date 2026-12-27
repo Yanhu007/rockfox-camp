@@ -4,6 +4,7 @@ const heading = document.querySelector('h1');
 const detail = document.querySelector('#detail');
 let previousPlan;
 const notices = {
+  DEV_SERVER_REQUIRED: ['开发服务已断开', '请退出 Rockfox Camp Dev，在项目目录重新运行 npm run dev:desktop。'],
   SERVER_NOT_RUNNING: ['本机服务已停止', '启动后即可使用工作台。模型目录变化时，Camp 会同步已接入的 Codex 和 VS Code 模型配置。退出桌面应用不会停止服务。'],
   SERVER_BUSY: ['本机服务正在忙', '请等请求、授权、安装或同步任务结束后再试。不会强制关闭服务。'],
   SERVER_PORT_IN_USE: ['服务端口已被占用', '无法确认占用者是受管的旧版 Camp。请先核对并正常退出占用端口的程序，再启动 Camp。不会强制退出或更换端口。'],

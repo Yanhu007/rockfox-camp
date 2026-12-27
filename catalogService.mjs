@@ -170,7 +170,7 @@ export function createCatalogService({
       }
       return result;
     },
-    async getOrFetch({ provider, account, force = false, preview = false, signal, metadata = {}, fetcher }) {
+    async getOrFetch({ provider, account, force = false, preview = false, signal, metadata = {}, fetcher, replacePending = false }) {
       await ensureLoaded();
       const key = catalogKey(provider, account);
       if (!force) {
@@ -197,7 +197,7 @@ export function createCatalogService({
           }
         }
       }
-      if (inFlight.has(key)) {
+      if (!replacePending && inFlight.has(key)) {
         const shared = await waitWithSignal(inFlight.get(key), signal);
         metadata.catalogSource = shared.source;
         metadata.catalogStale = shared.stale;

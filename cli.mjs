@@ -14,7 +14,8 @@ import {
   scopedBase,
 } from './clients.mjs';
 import { restartClientApp } from './clientApps.mjs';
-import { smokeRequestSpec, supportsClaudeMessages, supportsCodexResponses, validateSmokePayload } from './capabilities.mjs';
+import { smokeRequestSpec, supportsClaudeDesktop, supportsClaudeMapping, supportsClaudeMessages, supportsCodexResponses, validateSmokePayload } from './capabilities.mjs';
+import { claudeMapping } from './packages/core/claude-mapping.mjs';
 import { PROVIDER_IDS, providerDefinition } from './providerRegistry.mjs';
 import { antigravityControl, launchAntigravity } from './antigravity.mjs';
 import { isManagementCommand, managementHelp, runManagement } from './apps/cli/index.mjs';
@@ -49,7 +50,7 @@ Existing commands:
   serve                Run the loopback-only gateway
   models               Query the selected provider through the gateway
   smoke                Run a small nonstreaming request (--model required)
-  antigravity          Launch Gemini via unified Gateway by default; --provider ID --account ACCOUNT to scope
+  antigravity          Launch with Chat Completions via unified Gateway; --provider ID --account ACCOUNT to scope
   rotate-antigravity   Replace the local TLS identity and revoke all Antigravity grants (--confirm)
   configure-codex      Back up Codex config and add/select a local provider
   configure-claude     Add/select a separate local Claude third-party profile
@@ -59,7 +60,7 @@ Options:
   --port 18189         Local port
   --client app|cli     Antigravity App (macOS) or agy (pass agy arguments after --)
   --provider github    ${PROVIDER_IDS.join(', ')}, github legacy alias, or unified
-  --model MODEL        Exact live model ID for smoke/configure-codex; optional Gemini pin for antigravity
+  --model MODEL        Exact live model ID for smoke/configure-codex; optional Chat model pin for antigravity
   --wire responses     responses, messages, or chat (smoke)
   --account ACCOUNT    Exact Provider account login or local account ID
 
@@ -179,42 +180,44 @@ GitHub authentication: existing gh keychain login; injected tokens are ignored.`
     });
     const restart = await restartClientApp('codex');
     console.log(JSON.stringify({ ...codexResult, restarted: Boolean(restart.restarted) }));
-  } else if (command === 'export-claude') {
+  } else if (command === 'export-claude' || command === 'configure-claude') {
     if (provider === 'm365') assertM365Supported();
     const catalog = await fetchCompleteCatalog({
       url, key: state.key, provider, account: values.account || null, source: null, timeoutMs: 120_000,
     });
     if (!catalog.complete) {
-      throw new ProxyError('INCOMPLETE_MODEL_CATALOG', 503, `Catalog is incomplete (${catalog.reason}); export aborted.`);
+      throw new ProxyError('INCOMPLETE_MODEL_CATALOG', 503,
+        `Catalog is incomplete (${catalog.reason}); ${command === 'export-claude' ? 'export aborted' : 'existing client files were not modified'}.`);
     }
-    const hasClaude = catalog.models.some(item =>
-      (!item.isDefaultAlias || provider !== 'unified')
-      && supportsClaudeMessages(item));
-    if (!hasClaude) throw new ProxyError('LIVE_CLAUDE_MESSAGES_MODEL_REQUIRED', 400);
-    console.log(JSON.stringify(await exportClaude({
-      ...state, key: clientKey(state.key, 'claude'), url, provider,
+    const candidates = catalog.models.filter(item => !item.isDefaultAlias || provider !== 'unified');
+    const native = candidates.filter(item => (provider === 'unified' ? item.provider : provider) !== 'agnes' && supportsClaudeMessages(item));
+    const mapped = candidates.filter(item => supportsClaudeMapping(item, provider));
+    let mappedModel = null;
+    if (values.model) {
+      if (mapped.some(item => item.id === values.model)) mappedModel = values.model;
+      else if (!native.some(item => item.id === values.model)) throw new ProxyError('LIVE_CLAUDE_MESSAGES_MODEL_REQUIRED', 400);
+    } else if (provider === 'agnes' || !native.length) {
+      if (!mapped.length) throw new ProxyError('LIVE_CLAUDE_MESSAGES_MODEL_REQUIRED', 400);
+      const first = mapped[0];
+      const flash = first.providerAccount ? `agnes/${first.providerAccount}/agnes-3.0-flash` : 'agnes-3.0-flash';
+      mappedModel = (mapped.find(item => item.id === flash) || first).id;
+    } else if (!candidates.some(item => supportsClaudeDesktop(item, provider))) {
+      throw new ProxyError('LIVE_CLAUDE_MESSAGES_MODEL_REQUIRED', 400);
+    }
+    const scope = mappedModel ? claudeMapping(provider, values.account || null, mappedModel).path : '';
+    const options = {
+      ...state, key: clientKey(state.key, 'claude', scope), url, provider, model: mappedModel,
+      catalog: mappedModel ? catalog.models : native,
       githubAccount: provider === 'github' ? values.account : undefined,
       providerAccount: provider !== 'github' ? values.account : undefined,
-    })));
-  } else if (command === 'configure-claude') {
-    if (provider === 'm365') assertM365Supported();
-    const catalog = await fetchCompleteCatalog({
-      url, key: state.key, provider, account: values.account || null, source: null, timeoutMs: 120_000,
-    });
-    if (!catalog.complete) {
-      throw new ProxyError('INCOMPLETE_MODEL_CATALOG', 503, `Catalog is incomplete (${catalog.reason}); existing client files were not modified.`);
+    };
+    if (command === 'export-claude') {
+      console.log(JSON.stringify(await exportClaude(options)));
+    } else {
+      const claudeResult = await configureClaude(options);
+      const restart = await restartClientApp('claude');
+      console.log(JSON.stringify({ ...claudeResult, restarted: Boolean(restart.restarted) }));
     }
-    const hasClaude = catalog.models.some(item =>
-      (!item.isDefaultAlias || provider !== 'unified')
-      && supportsClaudeMessages(item));
-    if (!hasClaude) throw new ProxyError('LIVE_CLAUDE_MESSAGES_MODEL_REQUIRED', 400);
-    const claudeResult = await configureClaude({
-      ...state, key: clientKey(state.key, 'claude'), url, provider,
-      githubAccount: provider === 'github' ? values.account : undefined,
-      providerAccount: provider !== 'github' ? values.account : undefined,
-    });
-    const restart = await restartClientApp('claude');
-    console.log(JSON.stringify({ ...claudeResult, restarted: Boolean(restart.restarted) }));
   }
 }
 

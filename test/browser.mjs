@@ -24,6 +24,8 @@ const includes = name => scope === 'full' || scope === name;
 const [pkg] = positionals;
 const entry = pkg ? pathToFileURL(join(pkg, 'server.mjs')) : new URL('../server.mjs', import.meta.url);
 const { startGateway } = await import(entry);
+const { createProviders } = await import(new URL('./providers.mjs', entry));
+const { clientKey } = await import(new URL('./clientIdentity.mjs', entry));
 const { ProxyError } = await import(new URL('./state.mjs', entry));
 const root = await mkdtemp(join(tmpdir(), 'rockfox-browser-'));
 const directory = join(root, 'state');
@@ -341,7 +343,7 @@ async function check(browser, viewport) {
         page.off('request', inspectRequest);
         await add.click();
         await page.locator('.hub-option[data-client="antigravity-cli"]').click();
-        await page.getByRole('heading', { name: '选择 Gemini 模型' }).waitFor();
+        await page.getByRole('heading', { name: '选择 Chat Completions 模型' }).waitFor();
         assert.equal(await page.locator('#hubModel optgroup option').count(), 34);
         assert.equal(await page.locator('[data-action="hub-connect"]').count(), 0);
         const chosen = 'github-personal/bob/gemini-extra-15';
@@ -376,7 +378,7 @@ async function check(browser, viewport) {
           await add.click();
           await page.locator(`.hub-option[data-client="${id}"]`).click();
           if (id === 'claude') {
-            await page.getByRole('heading', { name: '当前没有可用的 Claude 模型' }).waitFor();
+            await page.getByRole('heading', { name: '当前没有可用的 Messages 模型' }).waitFor();
             await page.locator('[data-action="hub-accounts"]').waitFor();
             hasClaude = true;
             await page.locator('[data-action="hub-refresh-models"]').click();
@@ -846,6 +848,252 @@ async function checkZhipuAccount(browser) {
   }
 }
 
+async function checkDevClients(page, home, url, claude) {
+  const config = join(home, '.codex', 'config.toml');
+  const editor = join(home, 'AppData', 'Roaming', 'Code', 'User');
+  const file = join(editor, 'chatLanguageModels.json');
+  const previous = `model_provider = "copilot_local_github_personal"
+[model_providers.copilot_local_github_personal]
+base_url = "http://127.0.0.1:1/providers/github-personal/accounts/fixture/v1"
+`;
+  await mkdir(join(home, '.codex'), { recursive: true });
+  await mkdir(editor, { recursive: true });
+  await writeFile(config, previous);
+  await writeFile(file, JSON.stringify([{ name: 'Rockfox Camp', vendor: 'customendpoint', apiKey: 'secret://original',
+    models: [{ id: 'original', url: 'http://127.0.0.1:1/v1/responses' }] }]));
+  await page.goto(`${url}/admin#models`);
+  await page.locator('[data-action="open-model"][data-provider="agnes"]').first().click();
+  await page.locator('[data-action="configure-from-model"][data-client="claude"]').waitFor();
+  await page.locator('[data-action="configure-from-model"][data-client="codex"]').click();
+  await page.locator('#hubReplace').waitFor();
+  assert.equal(await readFile(config, 'utf8'), previous);
+  await page.keyboard.press('Escape');
+
+  await page.goto(`${url}/admin#clients`);
+  await page.getByText(/Dev 与正式版共用本机客户端配置/).waitFor();
+  const add = page.getByRole('button', { name: '添加客户端' });
+  const connect = page.locator('[data-action="hub-connect"]');
+  await add.click();
+  for (const id of ['antigravity-app', 'antigravity-cli', 'claude']) {
+    await page.locator(`.hub-option[data-client="${id}"]`).click();
+    await connect.waitFor();
+    assert.equal(await page.locator('#hubRoute').inputValue(), '0');
+    const steps = await page.locator('.hub-steps').innerText();
+    if (id !== 'claude') {
+      assert.match(steps, /1 个兼容的 Chat Completions 模型/);
+      assert.match(await page.locator('#hubModel option').last().getAttribute('value'), /^agnes\/[^/]+\/agnes-3\.0-pro$/);
+      await page.keyboard.press('Escape');
+      continue;
+    }
+    assert.match(steps, /自动下载并打开官方安装程序/);
+    assert.match(steps, /兼容映射 → agnes\/[^/]+\/agnes-3\.0-pro/);
+    await page.getByText(/计为 1 个真实模型/).waitFor();
+    await page.getByText('高级配置', { exact: true }).click();
+    await page.locator('#hubLaunch').uncheck();
+    await page.getByText('仅保存配置', { exact: true }).waitFor();
+    await connect.click();
+    await page.getByRole('heading', { name: '客户端配置完成' }).waitFor();
+    await page.getByText('已安装并复检', { exact: true }).waitFor();
+    await page.getByRole('button', { name: '完成', exact: true }).click();
+  }
+  const library = join(home, 'AppData', 'Local', 'Claude-3p', 'configLibrary');
+  const { appliedId } = JSON.parse(await readFile(join(library, '_meta.json'), 'utf8'));
+  const profilePath = join(library, `${appliedId}.json`);
+  const profile = JSON.parse(await readFile(profilePath, 'utf8'));
+  profile.inferenceGatewayApiKey = `__sealed__:v1:${Buffer.alloc(360, 42).toString('base64')}`;
+  await writeFile(profilePath, JSON.stringify(profile));
+  claude.pid = 42;
+  await page.locator('[data-action="hub-refresh"]').click();
+  const desktop = page.locator('.client-quick-row[data-client="claude"]');
+  await desktop.getByRole('button', { name: '打开', exact: true }).click();
+  await page.getByText('已打开应用', { exact: true }).waitFor();
+  assert.doesNotMatch(await desktop.innerText(), /未使用专用密钥|需检查/);
+  assert.deepEqual(claude.actions, ['open']);
+  await desktop.locator('summary').click();
+  await desktop.getByRole('button', { name: '重启', exact: true }).click();
+  await page.getByRole('button', { name: '取消', exact: true }).click();
+  assert.deepEqual(claude.actions, ['open']);
+  await desktop.locator('summary').click();
+  await desktop.getByRole('button', { name: '重启', exact: true }).click();
+  await page.getByRole('button', { name: '确认重启', exact: true }).click();
+  await page.getByText('客户端已重启', { exact: true }).waitFor();
+  assert.deepEqual(claude.actions, ['open', 'restart']);
+  assert.equal(JSON.parse(await readFile(profilePath, 'utf8')).inferenceGatewayApiKey, profile.inferenceGatewayApiKey);
+  await add.click();
+  await page.locator('.hub-option[data-client="codex-cli"]').click();
+  await connect.waitFor();
+  assert.equal(await page.locator('#hubRoute').inputValue(), '0');
+  assert(await connect.isDisabled());
+  await page.getByText('高级配置', { exact: true }).click();
+  await page.locator('#hubLaunch').uncheck();
+  await page.getByText('仅保存配置', { exact: true }).waitFor();
+  await page.getByLabel(/确认切换到 Rockfox Camp Dev/).check();
+  await connect.click();
+  await page.getByRole('heading', { name: '客户端配置完成' }).waitFor();
+  await page.getByRole('button', { name: '完成', exact: true }).click();
+  assert((await readFile(config, 'utf8')).includes(`base_url = "${url}/v1"`));
+  await add.click();
+  await page.locator('.hub-option[data-client="vscode"]').click();
+  const apply = page.locator('[data-action="hub-vscode-apply"]');
+  await page.getByText('1. 在 VS Code 更新模型组密钥').waitFor();
+  assert(await apply.isDisabled());
+  await page.getByLabel(/我已更新 VS Code 密钥/).check();
+  await apply.click();
+  await page.locator('.client-quick-row[data-client="vscode"]').waitFor();
+  const [group] = JSON.parse(await readFile(file, 'utf8'));
+  assert.equal(group.apiKey, 'secret://original');
+  assert.equal(group.models[0].url, `${url}/v1/responses`);
+}
+
+async function checkAgnes(browser, viewport) {
+  const platform = viewport.width === 390 ? 'win32' : 'darwin';
+  const development = platform === 'win32';
+  const home = await mkdtemp(join(root, 'agnes-'));
+  const directory = join(home, 'state');
+  await mkdir(directory);
+  let saved;
+  const models = createProviders(directory, {
+    platform, enabledProviders: development ? ['agnes'] : undefined,
+    run: async () => { throw Object.assign(new Error('no gh'), { code: 'ENOENT' }); },
+    agnesCredentials: {
+      getPassword: async () => saved,
+      setPassword: async (_service, _id, key) => { saved = key; },
+      deletePassword: async () => { saved = undefined; },
+    },
+    fetch: async (url, { method, headers, body }) => {
+      if (method === 'POST') {
+        assert.equal(url, 'https://apihub.agnes-ai.com/v1/chat/completions');
+        assert.equal(headers.Authorization, 'Bearer fixture-rotated');
+        const chat = JSON.parse(body);
+        assert.equal(chat.tools, undefined);
+        assert.equal(chat.stream, true);
+        return new Response('data: {"choices":[{"delta":{"content":"PRIVATE_TEXT"},"finish_reason":"stop"}]}\n\n'
+          + 'data: {"choices":[{"delta":{}}],"usage":{"prompt_tokens":4,"completion_tokens":2}}\n\n'
+          + 'data: [DONE]\n\n', { headers: { 'Content-Type': 'text/event-stream' } });
+      }
+      assert.equal(url, 'https://apihub.agnes-ai.com/v1/models');
+      assert.equal(method, 'GET');
+      if (headers.Authorization === 'Bearer rejected') return new Response('private upstream detail', { status: 401 });
+      const id = headers.Authorization === 'Bearer fixture-rotated' ? 'agnes-3.0-pro' : 'agnes-3.0-flash';
+      return Response.json({ data: [{ id }] });
+    },
+  });
+  let claudeVersion;
+  const claude = { pid: null, actions: [] };
+  const local = await startGateway({ port: 0, key: 'fixture', directory, home, platform, env: {},
+    providers: models, development, audit: async () => {},
+    antigravityLauncher: {
+      inspect: async () => ({ running: false }),
+      launch: async () => assert.fail('Preview must not launch Antigravity'),
+    },
+    clientHubOptions: {
+      arch: 'x64',
+      detect: async ({ id }) => id === 'claude' && development
+        ? { status: claudeVersion ? 'installed' : 'missing', version: claudeVersion,
+          running: !!claude.pid, pid: claude.pid, startedAt: claude.pid }
+        : { status: 'installed', running: false },
+      open: async (entry, { running }) => {
+        assert.equal(entry.id, 'claude');
+        assert(running);
+        claude.actions.push('open');
+      },
+      restart: async (id, { allowQuit, expected }) => {
+        assert.equal(id, 'claude');
+        assert.equal(expected.pid, claude.pid);
+        assert(allowQuit);
+        claude.actions.push('restart');
+        claude.pid++;
+        return { restarted: true };
+      },
+      install: async ({ entry, plan, phase }) => {
+        assert.equal(entry.id, 'claude');
+        assert(!claudeVersion);
+        await phase('verifying');
+        await phase('installing');
+        claudeVersion = plan.version;
+      },
+      openSession: async () => assert.fail('Save only must not launch a session'),
+    },
+  });
+  const page = await browser.newPage({ viewport });
+  try {
+    await page.goto(`${local.url}/admin#connections`);
+    if (development) {
+      await page.getByText(/Dev 测试环境/).waitFor();
+      assert.match(await page.title(), /Rockfox Camp Dev/);
+      assert.deepEqual(await page.locator('#addAccountProvider option:enabled').evaluateAll(options => options.map(o => o.value)), ['agnes']);
+    }
+    await page.locator('#addAccountProvider').selectOption('agnes');
+    const field = page.getByLabel('Agnes API Key', { exact: true });
+    await field.waitFor();
+    assert.equal(await field.getAttribute('type'), 'password');
+    assert.equal(await page.locator('#apiKeyLogin a').getAttribute('href'), 'https://platform.agnes-ai.com/');
+    await field.fill('rejected');
+    await page.getByRole('button', { name: '验证并保存' }).click();
+    await page.locator('#apiKeyLogin [role="alert"]').filter({ hasText: /拒绝了认证/ }).waitFor();
+    assert.equal(await field.inputValue(), '');
+    assert.equal(saved, undefined);
+    assert(!(await page.content()).includes('private upstream detail'));
+    await field.fill('fixture-agnes-key');
+    await field.press('Enter');
+    const row = page.locator('.connection-row').filter({ hasText: 'Agnes' });
+    const checkModels = async id => {
+      await row.getByText('目录 1 个模型').waitFor();
+      await row.getByRole('button', { name: '测试推理' }).click();
+      assert.equal(await page.locator('#smokeModel').inputValue(), id);
+      assert.equal(await page.locator('#smokeProvider').inputValue(), 'agnes');
+      await page.keyboard.press('Escape');
+    };
+    await checkModels('agnes-3.0-flash');
+    assert.equal(saved, 'fixture-agnes-key');
+    assert(!(await page.content()).includes(saved));
+    await row.locator('summary').click();
+    await row.getByText('更新认证').click();
+    await field.waitFor();
+    assert.equal(await field.inputValue(), '');
+    await field.fill('fixture-rotated');
+    await page.getByRole('button', { name: '验证并保存' }).click();
+    await field.waitFor({ state: 'detached' });
+    await checkModels('agnes-3.0-pro');
+    assert.equal(saved, 'fixture-rotated');
+    const reply = await fetch(`${local.url}/providers/agnes/v1/responses`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'x-api-key': clientKey('fixture', 'codex') },
+      body: JSON.stringify({ model: 'agnes-3.0-pro', input: 'PRIVATE_PROMPT', stream: true, tools: [{ type: 'web_search' }] }),
+    });
+    assert.match(await reply.text(), /event: response\.completed/);
+    await page.goto(`${local.url}/admin#diagnostics`);
+    await page.locator('#diagnosticOutcome').selectOption('all');
+    await page.locator(`[data-record-id="${reply.headers.get('x-request-id')}"]`).click();
+    const detail = await page.locator('#drawerBody').textContent();
+    assert.match(detail, /Chat Completions（由 Camp 转换）/);
+    assert.match(detail, /内置网页搜索.*已停用/s);
+    assert.match(detail, /上游结束原因stop/);
+    assert.match(detail, /结束标记 \[DONE\]已收到/);
+    assert.match(detail, /流末尾数据类型empty-delta/);
+    assert.doesNotMatch(detail, /PRIVATE_|fixture-rotated/);
+    await page.keyboard.press('Escape');
+    if (development) {
+      await checkDevClients(page, home, local.url, claude);
+    }
+    await page.goto(`${local.url}/admin#connections`);
+    await row.locator('summary').click();
+    await row.getByText('删除账户').click();
+    assert.match(await page.locator('#drawerBody').textContent(), /不会在 Agnes 平台撤销/);
+    await page.getByRole('button', { name: '确认删除账户' }).click();
+    await row.waitFor({ state: 'detached' });
+    assert.equal(saved, undefined);
+    if (development) {
+      await page.goto(`${local.url}/admin#settings`);
+      await page.locator('#serviceHeading').waitFor();
+      assert.equal(await page.locator('#systemCommands, #loginStartup').count(), 0);
+    }
+  } finally {
+    await page.close();
+    await local.close();
+    models.close();
+  }
+}
+
 async function checkWindows(browser) {
   const engine = browser.browserType().name();
   const state = join(root, `windows '${engine} state`);
@@ -988,6 +1236,7 @@ try {
       if (scope !== 'windows') {
         for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 }]) {
           await check(browser, viewport);
+          if (includes('connections')) await checkAgnes(browser, viewport);
         }
       }
       if (includes('windows')) await checkWindows(browser);

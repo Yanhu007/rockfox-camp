@@ -9,6 +9,7 @@ import {
   createProviderAccountManager,
   validateGithubAccount,
 } from './githubAccounts.mjs';
+import { createAgnesAccounts } from './agnesAccounts.mjs';
 import {
   GITHUB_PROVIDER_IDS,
   isProviderId,
@@ -50,8 +51,92 @@ function definition(provider) {
     : providerDefinition(provider);
 }
 
+const AGNES_TEXT = ['/chat/completions', '/responses', '/v1/messages'];
+const AGNES_IMAGE = '/v1/images/generations';
+const AGNES_DECISION = '/v1/systemone';
+const AGNES_ENDPOINTS = new Set([...AGNES_TEXT, AGNES_IMAGE, AGNES_DECISION]);
+const AGNES_TEXT_LIMITS = new Map([
+  ['agnes-3.0-flash', { max_context_window_tokens: 524_288, max_output_tokens: 65_536 }],
+  ['agnes-3.0-pro', { max_context_window_tokens: 1_000_000, max_output_tokens: 262_144 }],
+  ['agnes-2.5-pro', { max_context_window_tokens: 1_000_000, max_output_tokens: 65_536 }],
+  ['agnes-2.5-pro-beta', { max_context_window_tokens: 1_000_000, max_output_tokens: 65_536 }],
+  ['agnes-2.5-pro-theta', {}],
+]);
+
+// OpenAI-style listings may contain only IDs. Enrich only returned, documented models.
+function agnesModels(catalog) {
+  if (catalog.error || catalog.success === false || catalog.has_more || catalog.partial) {
+    throw new ProxyError('INVALID_MODEL_CATALOG');
+  }
+  const seen = new Set();
+  return catalog.data.map(model => {
+    const id = model?.id;
+    if (typeof id !== 'string' || !id || id !== id.trim() || seen.has(id)
+      || (model.supported_endpoints != null && !Array.isArray(model.supported_endpoints))) {
+      throw new ProxyError('INVALID_MODEL_CATALOG');
+    }
+    seen.add(id);
+    const limits = AGNES_TEXT_LIMITS.get(id);
+    const documented = limits ? AGNES_TEXT
+      : /^agnes-image-2\.(?:0|1|5)-flash$/.test(id) ? [AGNES_IMAGE]
+        : id === 'agnes-sys1-1.0' ? [AGNES_DECISION] : [];
+    const endpoints = (model.supported_endpoints ?? documented)
+      .map(ep => ep === '/v1/responses' ? '/responses' : ep === '/v1/chat/completions' ? '/chat/completions' : ep)
+      .filter(ep => AGNES_ENDPOINTS.has(ep));
+    const supports = {};
+    for (const feature of ['streaming', 'tool_calls', 'vision']) {
+      const advertised = model.capabilities?.supports?.[feature];
+      if (typeof advertised === 'boolean') supports[feature] = advertised;
+      else if (limits) supports[feature] = true;
+    }
+    const type = model.capabilities?.type;
+    return {
+      id, supported_endpoints: [...new Set(endpoints)],
+      ...(Number.isFinite(model.created) && { created: model.created }),
+      ...(model.model_picker_enabled === false && { model_picker_enabled: false }),
+      ...(model.policy?.state != null && model.policy.state !== 'enabled' && { policy: { state: 'disabled' } }),
+      ...((limits || type || Object.keys(supports).length) && { capabilities: {
+        ...(limits && { type: 'chat', limits: { ...limits } }),
+        ...(type && { type: ['chat', 'embeddings', 'image', 'decisions'].includes(type) ? type : 'other' }),
+        supports,
+      } }),
+    };
+  });
+}
+
+async function readCatalog(response, provider) {
+  if (!response.ok) {
+    if (response.status === 403 && provider.id !== 'agnes') {
+      const text = await limitedText(response, 2 * 1024);
+      if (/not authorized to use this Copilot feature/i.test(text)) {
+        throw new ProxyError(
+          'COPILOT_FEATURE_NOT_AUTHORIZED',
+          403,
+          'The selected account is authenticated, but organization policy disabled this Copilot feature.',
+        );
+      }
+    }
+    await response.body?.cancel();
+    throw new ProxyError(`CATALOG_HTTP_${response.status}`, response.status);
+  }
+  const catalog = await limitedJson(response, 8 * 1024 * 1024);
+  if (!Array.isArray(catalog?.data)) throw new ProxyError('INVALID_MODEL_CATALOG');
+  const models = provider.id === 'agnes' ? agnesModels(catalog)
+    : catalog.data.filter(model => typeof model?.id === 'string');
+  return models.map(model => ({
+    ...model, object: 'model', type: 'model',
+    display_name: model.display_name || model.name || model.id,
+    created_at: model.created_at || '1970-01-01T00:00:00Z',
+    created: model.created || 0, owned_by: provider.id,
+  }));
+}
+
 export function createProviders(directory, options = {}) {
   const platform = options.platform || process.platform;
+  const allowed = options.enabledProviders && new Set(options.enabledProviders);
+  const requireEnabled = provider => {
+    if (allowed && !allowed.has(provider)) throw new ProxyError('INVALID_PROVIDER', 400);
+  };
   const lifetime = new AbortController();
   let validating = false;
   const legacyGithub = options.githubAccounts || null;
@@ -89,17 +174,72 @@ export function createProviders(directory, options = {}) {
   const zhipu = createZhipuAccounts(directory);
   let lastLegacyGithubLoginProvider = 'github-personal';
 
+  const sendUpstream = (provider, token, endpoint, body, signal, clientHeaders = {}) => {
+    signal.throwIfAborted();
+    const messages = endpoint.startsWith('/v1/messages');
+    const agnes = provider.id === 'agnes';
+    const zhipuProvider = provider.id === 'zhipu';
+    if (agnes && endpoint !== '/models' && !AGNES_ENDPOINTS.has(endpoint.split('?')[0])) {
+      throw new ProxyError('MODEL_WIRE_NOT_SUPPORTED', 409);
+    }
+    const id = randomUUID();
+    const headers = {
+      ...(agnes && messages ? { 'x-api-key': token } : { Authorization: `Bearer ${token}` }),
+      Accept: (agnes || zhipuProvider) && body?.stream === true ? 'text/event-stream' : 'application/json',
+      'Content-Type': 'application/json',
+      ...(provider.kind === 'github' && {
+        'User-Agent': 'GitHubCopilotChat/0.26.7', 'Editor-Version': 'vscode/1.99.3',
+        'Editor-Plugin-Version': 'copilot-chat/0.26.7',
+        'Copilot-Integration-Id': 'copilot-developer-app', 'X-Request-Id': id,
+      }),
+      ...(provider.kind === 'm365' && {
+        'X-ClientType': 'GitHub', 'X-ClientVersion': '1.0.98',
+        'X-Llm-Api-Version': '2026-09-28', 'X-ClientScenario': 'Code',
+        'X-ClientFeature': 'LlmApiProxy', 'X-ConversationId': randomUUID(),
+        'X-ClientCorrelationId': id, 'X-ClientCallId': id,
+      }),
+      ...(zhipuProvider && clientHeaders['user-agent'] && { 'User-Agent': clientHeaders['user-agent'] }),
+    };
+    if (messages) {
+      headers['anthropic-version'] = clientHeaders['anthropic-version'] || '2023-06-01';
+      if (clientHeaders['anthropic-beta']) headers['anthropic-beta'] = clientHeaders['anthropic-beta'];
+    }
+    const url = zhipuProvider ? zhipuUrl(endpoint)
+      : `${provider.copilotApiOrigin}${agnes ? endpoint.replace(/^\/v1\//, '/') : endpoint}`;
+    return request(url, {
+      method: body ? 'POST' : 'GET', headers, redirect: 'error',
+      body: body ? JSON.stringify(body) : undefined, signal,
+    });
+  };
+
+  const agnesAccounts = createAgnesAccounts(directory, {
+    platform, credentials: options.agnesCredentials,
+    async verify(key, signal) {
+      const provider = definition('agnes');
+      return readCatalog(await sendUpstream(provider, key, '/models', undefined, signal), provider);
+    },
+    async onVerified(account, models) {
+      if (!cacheEnabled) return;
+      // A refresh started with the old key must not replace the newly verified catalog.
+      await catalogService.getOrFetch({
+        provider: 'agnes', account, force: true, replacePending: true, fetcher: () => models,
+      });
+    },
+  });
+
   const canonicalProvider = async (provider, account, signal) => {
+    requireEnabled(provider);
     if (provider !== 'github') return provider;
     if (legacyGithub || injectedTokens) return 'github';
     return githubAccounts.legacyProvider(account, signal);
   };
 
-  const providerIds = () => legacyGithub || injectedTokens
-    ? ['github', 'm365']
+  const providerIds = () => allowed ? [...allowed] : legacyGithub || injectedTokens
+    ? ['github', 'm365', ...(injectedTokens?.agnes ? ['agnes'] : [])]
     : [...PROVIDER_DEFINITIONS.map(provider => provider.id)];
 
   const accountState = async (provider, signal, force = false) => {
+    requireEnabled(provider);
     if (provider === 'zhipu') {
       const base = {
         providerId: provider, ...publicProviderDefinition(provider),
@@ -112,6 +252,7 @@ export function createProviders(directory, options = {}) {
         return { ...base, defaultAccount: null, accounts: [], hostError: error.code };
       }
     }
+    if (provider === 'agnes') return agnesAccounts.accounts();
     if (provider === 'm365') {
       assertM365Supported(platform);
       const current = await readM365Accounts(directory);
@@ -162,7 +303,7 @@ export function createProviders(directory, options = {}) {
         values.push({ ...await accountState(provider, signal, force), supported: true, error: null });
       } catch (error) {
         if (error instanceof ProxyError
-          && ['GITHUB_LOGIN_REQUIRED', 'M365_LOGIN_REQUIRED'].includes(error.code)) {
+          && ['GITHUB_LOGIN_REQUIRED', 'M365_LOGIN_REQUIRED', 'INVALID_AGNES_ACCOUNTS'].includes(error.code)) {
           values.push({
             providerId: provider,
             ...publicProviderDefinition(provider === 'github' ? 'github-personal' : provider),
@@ -192,6 +333,9 @@ export function createProviders(directory, options = {}) {
       account = await githubAccounts.resolve(actual, requested, signal);
     } else if (actual === 'zhipu') {
       account = (await zhipu.resolve(requested)).id;
+    } else if (actual === 'agnes') {
+      account = injectedTokens?.agnes ? (requested ? validateProviderAccount(actual, requested) : null)
+        : await agnesAccounts.resolve(requested);
     } else if (actual === 'm365') {
       if (injectedTokens) {
         account = requested || null;
@@ -206,10 +350,10 @@ export function createProviders(directory, options = {}) {
   };
 
   const tokenFor = async (provider, signal, account) => {
+    if (provider === 'agnes' && !injectedTokens?.agnes) return agnesAccounts.token(account);
     if (injectedTokens) {
-      const owner = provider === 'm365' ? 'm365' : 'github';
       const token = await injectedTokens[provider]?.(signal, account, provider)
-        ?? await injectedTokens[owner]?.(signal, account, provider);
+        ?? (GITHUB_PROVIDER_IDS.includes(provider) ? await injectedTokens.github?.(signal, account, provider) : null);
       if (typeof token !== 'string' || !token) throw new ProxyError('INVALID_PROVIDER_TOKEN', 503);
       return token;
     }
@@ -289,6 +433,7 @@ export function createProviders(directory, options = {}) {
         : publicProviderDefinition(provider));
     },
     isSupported(provider) {
+      if (allowed && !allowed.has(provider)) return false;
       if (provider === 'github') return true;
       if (!isProviderId(provider)) return false;
       return provider !== 'm365' || isM365Supported(platform);
@@ -304,7 +449,9 @@ export function createProviders(directory, options = {}) {
       return resolveAccount(provider, requested, signal);
     },
     async setProviderDefaultAccount(provider, account, signal) {
+      requireEnabled(provider);
       if (provider === 'zhipu') return zhipu.setDefault(validateProviderAccount(provider, account), signal);
+      if (provider === 'agnes') return agnesAccounts.setDefault(validateProviderAccount(provider, account));
       if (provider === 'm365') {
         assertM365Supported(platform);
         if (injectedTokens) throw new ProxyError('M365_ACCOUNT_MANAGER_UNAVAILABLE', 503);
@@ -318,31 +465,30 @@ export function createProviders(directory, options = {}) {
       return githubAccounts.setDefault(actual, account, signal);
     },
     async assignProviderAccount(provider, account, signal) {
+      requireEnabled(provider);
+      if (!GITHUB_PROVIDER_IDS.includes(provider)) throw new ProxyError('GITHUB_PROVIDER_REQUIRED', 400);
       if (injectedTokens || legacyGithub) {
         throw new ProxyError('GITHUB_ACCOUNT_MANAGER_UNAVAILABLE', 503);
       }
       return githubAccounts.assign(provider, account, signal);
     },
     async providerForGithubAccount(account, signal) {
+      requireEnabled('github');
       if (legacyGithub || injectedTokens) return 'github';
       return githubAccounts.locate(account, signal);
     },
     async legacyGithubProvider(account, signal) {
-      if (legacyGithub || injectedTokens) return 'github';
-      return githubAccounts.legacyProvider(account, signal);
+      return canonicalProvider('github', account, signal);
     },
     async githubAccount(requested, signal) {
       if (injectedTokens) return requested ? validateGithubAccount(requested) : null;
       return (await resolveAccount('github', requested, signal)).account;
     },
     async githubAccountList(signal, force = false) {
-      return accountState(
-        legacyGithub || injectedTokens ? 'github' : await githubAccounts.legacyProvider(),
-        signal,
-        force,
-      );
+      return accountState(await canonicalProvider('github', undefined, signal), signal, force);
     },
     async setGithubDefaultAccount(account, signal) {
+      requireEnabled('github');
       if (injectedTokens) throw new ProxyError('GITHUB_ACCOUNT_MANAGER_UNAVAILABLE', 503);
       const provider = legacyGithub
         ? 'github'
@@ -357,6 +503,7 @@ export function createProviders(directory, options = {}) {
       return tokenFor(resolved.provider, signal, resolved.account);
     },
     async startProviderLogin(provider, signal, options = {}) {
+      requireEnabled(provider);
       if (provider === 'zhipu') {
         const account = await zhipu.save(options, signal);
         removedAccounts.delete(`${provider}:${account}`);
@@ -365,6 +512,10 @@ export function createProviders(directory, options = {}) {
           addedAccounts: options.account ? [] : [account], updatedAccount: options.account ? account : null,
         };
       }
+      if (provider === 'agnes') {
+        return agnesAccounts.login(options, signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal);
+      }
+      if (options.apiKey !== undefined) throw new ProxyError('INVALID_OPERATION_INPUT', 400);
       if (provider === 'm365') return startM365Login(options?.account);
       if (injectedTokens || legacyGithub) throw new ProxyError('GITHUB_ACCOUNT_MANAGER_UNAVAILABLE', 503);
       return githubAccounts.startLogin(provider, signal, options);
@@ -373,9 +524,12 @@ export function createProviders(directory, options = {}) {
       return removedAccounts.has(`${provider}:${account.toLowerCase()}`);
     },
     async removeProviderAccount(provider, account, signal) {
+      requireEnabled(provider);
       let removed;
       if (provider === 'zhipu') {
         removed = await zhipu.remove(validateProviderAccount(provider, account), signal);
+      } else if (provider === 'agnes') {
+        removed = await agnesAccounts.remove(validateProviderAccount(provider, account));
       } else if (provider === 'm365') {
         assertM365Supported(platform);
         removed = await removeM365Account(directory, validateProviderAccount('m365', account));
@@ -389,18 +543,18 @@ export function createProviders(directory, options = {}) {
     },
     providerLoginStatus(provider) {
       if (provider === 'zhipu') return null;
+      if (provider === 'agnes') return agnesAccounts.status();
       if (provider === 'm365') return publicM365Flow();
       return githubAccounts.loginStatus(provider);
     },
     cancelProviderLogin(provider) {
       if (provider === 'zhipu') return null;
+      if (provider === 'agnes') return agnesAccounts.cancel();
       if (provider === 'm365') return cancelM365Login();
       return githubAccounts.cancelLogin(provider);
     },
     async startGithubLogin(signal) {
-      const provider = legacyGithub || injectedTokens
-        ? 'github'
-        : await githubAccounts.legacyProvider(undefined, signal);
+      const provider = await canonicalProvider('github', undefined, signal);
       if (provider !== 'github') lastLegacyGithubLoginProvider = provider;
       return this.startProviderLogin(provider, signal);
     },
@@ -414,6 +568,7 @@ export function createProviders(directory, options = {}) {
     close() {
       catalogService.stop();
       lifetime.abort();
+      agnesAccounts.cancel();
       cancelM365Login();
       githubAccounts.close?.();
     },
@@ -532,128 +687,41 @@ export function createProviders(directory, options = {}) {
         if (resolved.provider === 'github') validateGithubAccount(accountHeader);
         else validateProviderAccount(resolved.provider, accountHeader);
       }
-      const url = credential ? zhipuUrl(endpoint) : `${providerInfo.copilotApiOrigin}${endpoint}`;
       const token = credential ? credential.apiKey : await tokenFor(resolved.provider, signal, resolved.account);
-      signal.throwIfAborted();
       metadata.providerId = resolved.provider;
       metadata.providerAccount = resolved.account || null;
       if (providerInfo.kind === 'github' || resolved.provider === 'github') {
         metadata.githubAccount = resolved.account || null;
       }
-      const id = randomUUID();
-      const headers = {
-        Authorization: `Bearer ${token}`,
-        Accept: credential && body?.stream === true ? 'text/event-stream' : 'application/json',
-        'Content-Type': 'application/json',
-        ...(providerInfo.kind === 'github' ? {
-          'User-Agent': 'GitHubCopilotChat/0.26.7', 'Editor-Version': 'vscode/1.99.3',
-          'Editor-Plugin-Version': 'copilot-chat/0.26.7',
-          'Copilot-Integration-Id': 'copilot-developer-app', 'X-Request-Id': id,
-        } : providerInfo.kind === 'm365' ? {
-          'X-ClientType': 'GitHub', 'X-ClientVersion': '1.0.98',
-          'X-Llm-Api-Version': '2026-09-28', 'X-ClientScenario': 'Code',
-          'X-ClientFeature': 'LlmApiProxy', 'X-ConversationId': randomUUID(),
-          'X-ClientCorrelationId': id, 'X-ClientCallId': id,
-        } : clientHeaders['user-agent'] ? { 'User-Agent': clientHeaders['user-agent'] } : {}),
-      };
-      if (endpoint.startsWith('/v1/messages')) {
-        headers['anthropic-version'] = clientHeaders['anthropic-version'] || '2023-06-01';
-        if (clientHeaders['anthropic-beta']) headers['anthropic-beta'] = clientHeaders['anthropic-beta'];
-      }
-      return request(url, {
-        method: body ? 'POST' : 'GET', headers, redirect: 'error',
-        body: body ? JSON.stringify(body) : undefined, signal,
-      });
+      return sendUpstream(providerInfo, token, endpoint, body, signal, clientHeaders);
     },
     async models(provider, signal, account, metadata = {}, { force = false } = {}) {
       const candidate = await canonicalProvider(provider, account, signal);
       const providerInfo = definition(candidate);
-      if (cacheEnabled || candidate === 'zhipu') {
-        const resolved = await resolveAccount(candidate, account, signal);
-        if (resolved.account) removedAccounts.delete(`${resolved.provider}:${resolved.account.toLowerCase()}`);
-        metadata.providerId = resolved.provider;
-        metadata.providerAccount = resolved.account || null;
-        if (providerInfo.kind === 'github' || resolved.provider === 'github') {
-          metadata.githubAccount = resolved.account || null;
-        }
-        if (!cacheEnabled) {
-          metadata.catalogSource = 'preset';
-          return zhipuModels();
-        }
-        const models = await catalogService.getOrFetch({
-          provider: resolved.provider,
-          account: resolved.account,
-          preview: validating,
-          force,
-          signal,
-          metadata,
-          fetcher: async sharedSignal => {
-            if (candidate === 'zhipu') return zhipuModels();
-            const headers = resolved.account
-              ? {
-                'x-rockfox-provider-account': resolved.account,
-                ...(providerInfo.kind === 'github' ? { 'x-rockfox-github-account': resolved.account } : {}),
-              }
-              : {};
-            const response = await this.send(
-              resolved.provider, '/models', undefined, sharedSignal, headers, metadata,
-            );
-            if (!response.ok) {
-              if (response.status === 403) {
-                const text = await limitedText(response, 2 * 1024);
-                if (/not authorized to use this Copilot feature/i.test(text)) {
-                  throw new ProxyError(
-                    'COPILOT_FEATURE_NOT_AUTHORIZED',
-                    403,
-                    'The selected account is authenticated, but organization policy disabled this Copilot feature.',
-                  );
-                }
-              }
-              await response.body?.cancel();
-              throw new ProxyError(`CATALOG_HTTP_${response.status}`, response.status);
-            }
-            const catalog = await limitedJson(response, 8 * 1024 * 1024);
-            if (!Array.isArray(catalog?.data)) throw new ProxyError('INVALID_MODEL_CATALOG');
-            return catalog.data.filter(model => typeof model?.id === 'string').map(model => ({
-              ...model, object: 'model', type: 'model',
-              display_name: model.display_name || model.name || model.id,
-              created_at: model.created_at || '1970-01-01T00:00:00Z',
-              created: model.created || 0, owned_by: providerInfo.id,
-            }));
-          },
-        });
-        if (candidate === 'zhipu' && !metadata.catalogStale) metadata.catalogSource = 'preset';
-        return models;
+      const fetchModels = async (selected, requestSignal) => {
+        if (candidate === 'zhipu') return zhipuModels();
+        const headers = selected ? {
+          'x-rockfox-provider-account': selected,
+          ...(providerInfo.kind === 'github' && { 'x-rockfox-github-account': selected }),
+        } : {};
+        return readCatalog(await this.send(candidate, '/models', undefined, requestSignal, headers, metadata), providerInfo);
+      };
+      if (!cacheEnabled && candidate !== 'zhipu') return fetchModels(account, signal);
+      const resolved = await resolveAccount(candidate, account, signal);
+      if (resolved.account) removedAccounts.delete(`${resolved.provider}:${resolved.account.toLowerCase()}`);
+      metadata.providerId = resolved.provider;
+      metadata.providerAccount = resolved.account || null;
+      if (providerInfo.kind === 'github') metadata.githubAccount = resolved.account || null;
+      if (!cacheEnabled) {
+        metadata.catalogSource = 'preset';
+        return zhipuModels();
       }
-      const headers = account
-        ? {
-          'x-rockfox-provider-account': account,
-          ...(providerInfo.kind === 'github' ? { 'x-rockfox-github-account': account } : {}),
-        }
-        : {};
-      const response = await this.send(provider, '/models', undefined, signal, headers, metadata);
-      if (!response.ok) {
-        if (response.status === 403) {
-          const text = await limitedText(response, 2 * 1024);
-          if (/not authorized to use this Copilot feature/i.test(text)) {
-            throw new ProxyError(
-              'COPILOT_FEATURE_NOT_AUTHORIZED',
-              403,
-              'The selected account is authenticated, but organization policy disabled this Copilot feature.',
-            );
-          }
-        }
-        await response.body?.cancel();
-        throw new ProxyError(`CATALOG_HTTP_${response.status}`, response.status);
-      }
-      const catalog = await limitedJson(response, 8 * 1024 * 1024);
-      if (!Array.isArray(catalog?.data)) throw new ProxyError('INVALID_MODEL_CATALOG');
-      return catalog.data.filter(model => typeof model?.id === 'string').map(model => ({
-        ...model, object: 'model', type: 'model',
-        display_name: model.display_name || model.name || model.id,
-        created_at: model.created_at || '1970-01-01T00:00:00Z',
-        created: model.created || 0, owned_by: providerInfo.id,
-      }));
+      const models = await catalogService.getOrFetch({
+        ...resolved, preview: validating, force, signal, metadata,
+        fetcher: sharedSignal => fetchModels(resolved.account, sharedSignal),
+      });
+      if (candidate === 'zhipu' && !metadata.catalogStale) metadata.catalogSource = 'preset';
+      return models;
     },
   };
 }

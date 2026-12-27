@@ -71,31 +71,80 @@ async function inspectWindows(id, path) {
     startedAt: result.unknown ? null : result.startedAt, capabilities: { open: noWindow, restart: noWindow } };
 }
 
-const storeCodexProbe = `
-  function Get-StoreCodex {
+const windowsPackages = {
+  codex: { name: 'OpenAI.Codex', family: 'OpenAI.Codex_2p2nqsd0c76g0', entry: 'App' },
+  claude: { name: 'Claude', family: 'Claude_pzs8sxrjxfjjc', entry: 'Claude' },
+};
+
+function packageClient(appId) {
+  const id = Object.keys(windowsPackages).find(key => {
+    const { family, entry } = windowsPackages[key];
+    return appId === `${family}!${entry}`;
+  });
+  if (!id) throw new ProxyError('CLIENT_IDENTITY_MISMATCH', 409);
+  return id;
+}
+
+// Both Claude profiles run the same signed executable with no profile argument.
+// Electron's child processes identify their owner's data directory.
+const claudeProfileProbe = String.raw`
+  function Get-CampClaudeProfile($parent, $processes) {
+    $thirdParty = Join-Path $env:LOCALAPPDATA 'Claude-3p'
+    $personal = Join-Path (Join-Path $env:LOCALAPPDATA 'Claude-Data') '${windowsPackages.claude.family}'
+    $gateway = $false
+    $regular = $false
+    foreach ($child in $processes) {
+      if ($child.ParentProcessId -ne $parent.ProcessId -or $child.CreationDate -lt $parent.CreationDate -or
+          $child.ExecutablePath -ne $parent.ExecutablePath -or $child.CommandLine -notmatch '(?:\s|")--type=') { continue }
+      if ($child.CommandLine -match '(?:^|\s)(?:"--user-data-dir=([^"]+)"|--user-data-dir="([^"]+)"|--user-data-dir=([^\s"]+))(?=\s|$)') {
+        $dir = ($Matches[1] + $Matches[2] + $Matches[3]).TrimEnd('\')
+        if ($dir -eq $thirdParty) { $gateway = $true }
+        if ($dir -eq $personal) { $regular = $true }
+      }
+    }
+    if ($gateway -eq $regular) { return 'unknown' }
+    if ($gateway) { return 'gateway' }
+    return 'personal'
+  }
+`;
+
+function windowsPackageProbe(id) {
+  if (!Object.hasOwn(windowsPackages, id)) throw new ProxyError('INVALID_CLIENT', 400);
+  const { name, family, entry } = windowsPackages[id];
+  const exe = windowsApps[id][1];
+  return `
+  ${id === 'claude' ? claudeProfileProbe : ''}
+  function Get-CampPackage {
     $nowMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
-    $cached = $script:RockfoxStoreCodexMeta
+    $cached = $script:RockfoxPackage_${id}
     if ($cached -and ($nowMs - $cached.at) -lt 60000 -and (Test-Path -LiteralPath $cached.path)) {
       $path = $cached.path
       $version = $cached.version
       $appId = $cached.appId
     } else {
-      $app = Get-AppxPackage -Name 'OpenAI.Codex' | Sort-Object Version -Descending | Select-Object -First 1
-      if (!$app) { $script:RockfoxStoreCodexMeta = $null; return }
-      if ($app.PackageFamilyName -ne 'OpenAI.Codex_2p2nqsd0c76g0' -or $app.SignatureKind -ne 'Store') {
+      $app = Get-AppxPackage -Name '${name}' | Sort-Object Version -Descending | Select-Object -First 1
+      if (!$app) { $script:RockfoxPackage_${id} = $null; return }
+      if ($app.PackageFamilyName -ne '${family}' -or $app.IsDevelopmentMode -or
+          ${id === 'codex' ? "$app.SignatureKind -ne 'Store'" : "$app.SignatureKind -eq 'None'"}) {
         return @{ store = $false }
       }
       if ($app.Status -ne 'Ok' -or !$app.InstallLocation) {
         return @{ store = $true; unavailable = $true; version = $app.Version.ToString() }
       }
       $manifest = Get-AppxPackageManifest -Package $app.PackageFullName
-      $entry = @($manifest.Package.Applications.Application | Where-Object Id -eq 'App')
-      if ($entry.Count -ne 1 -or $entry[0].Executable -notmatch '^app[/\\\\]ChatGPT\\.exe$' -or
+      $entry = @($manifest.Package.Applications.Application | Where-Object Id -eq '${entry}')
+      if ($entry.Count -ne 1 -or $entry[0].Executable.Replace('/', '\\') -ne 'app\\${exe}' -or
           $entry[0].EntryPoint -ne 'Windows.FullTrustApplication') { return @{ store = $false } }
-      $path = Join-Path $app.InstallLocation 'app\\ChatGPT.exe'
+      $path = Join-Path $app.InstallLocation 'app\\${exe}'
+      ${id === 'claude' ? `
+      $signature = Get-AuthenticodeSignature -LiteralPath $path
+      if ($signature.Status -ne 'Valid' -or !$signature.SignerCertificate -or
+          $signature.SignerCertificate.GetNameInfo('SimpleName', $false) -ne 'Anthropic, PBC') {
+        return @{ store = $false }
+      }` : ''}
       $version = $app.Version.ToString()
       $appId = $app.PackageFamilyName + '!' + $entry[0].Id
-      $script:RockfoxStoreCodexMeta = @{ at = $nowMs; path = $path; version = $version; appId = $appId }
+      $script:RockfoxPackage_${id} = @{ at = $nowMs; path = $path; version = $version; appId = $appId }
     }
     $state = @{ store = $true; path = $path; version = $version;
                 appId = $appId; running = $false; window = $false }
@@ -103,9 +152,10 @@ const storeCodexProbe = `
     $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
     $main = @()
     $uncertain = $false
-    foreach ($candidate in Get-CimInstance Win32_Process -Filter "Name='ChatGPT.exe' AND SessionId=$session") {
+    $processes = @(Get-CimInstance Win32_Process -Filter "Name='${exe}' AND SessionId=$session")
+    foreach ($candidate in $processes) {
       if (!$candidate.ExecutablePath -or
-          ($candidate.ExecutablePath -ne $path -and $candidate.ExecutablePath -like '*\\OpenAI.Codex_*\\app\\ChatGPT.exe')) {
+          ($candidate.ExecutablePath -ne $path -and $candidate.ExecutablePath -like '*\\${name}_*\\app\\${exe}')) {
         $uncertain = $true
         continue
       }
@@ -121,6 +171,10 @@ const storeCodexProbe = `
         $uncertain = $true
         continue
       }
+      ${id === 'claude' ? `
+      $kind = Get-CampClaudeProfile $candidate $processes
+      if ($kind -eq 'personal') { continue }
+      if ($kind -ne 'gateway') { $uncertain = $true; continue }` : ''}
       $main += $p
     }
     if ($uncertain -or $main.Count -gt 1) { $state.running = $null }
@@ -133,6 +187,7 @@ const storeCodexProbe = `
     return $state
   }
 `;
+}
 
 const storeCodexFileMenu = `
   function Get-StoreCodexFileMenu($process) {
@@ -150,15 +205,15 @@ const storeCodexFileMenu = `
   }
 `;
 
-export async function inspectStoreCodex(run = runPowerShell) {
-  const result = await run(`${storeCodexProbe}
+export async function inspectWindowsPackage(id, run = runPowerShell) {
+  const result = await run(`${windowsPackageProbe(id)}
     ${storeCodexFileMenu}
-    $state = Get-StoreCodex
+    $state = Get-CampPackage
     if ($state) {
       if ($state.store -and !$state.unavailable) {
         $state.registered = if ($env:ROCKFOX_KNOWN_APP_IDS -and ($env:ROCKFOX_KNOWN_APP_IDS -split ';' -contains $state.appId)) { $true }
           else { @(Get-StartApps | Where-Object AppID -eq $state.appId).Count -eq 1 }
-        if ($state.window) {
+        if ($state.window -and '${id}' -eq 'codex') {
           $state.quitReady = $false
           $p = Get-Process -Id $state.pid -ErrorAction SilentlyContinue
           if ($p -and $p.Path -eq $state.path -and
@@ -176,29 +231,32 @@ export async function inspectStoreCodex(run = runPowerShell) {
   const app = JSON.parse(result);
   if (!app.store || !/^\d+(?:\.\d+){3}$/.test(app.version)) throw new ProxyError('CLIENT_IDENTITY_MISMATCH', 409);
   if (app.unavailable) return { status: 'installed', version: app.version, running: null, code: 'CLIENT_ACTIVATION_UNAVAILABLE' };
-  if (app.registered && app.appId) verifiedStoreAppIds.add(app.appId);
-  const { path, version, appId, running, pid, startedAt } = app;
+  if (packageClient(app.appId) !== id) throw new ProxyError('CLIENT_IDENTITY_MISMATCH', 409);
+  if (app.registered) verifiedStoreAppIds.add(app.appId);
+  const { path, appId, running, pid, startedAt } = app;
+  const version = id === 'claude' ? app.version.replace(/\.0$/, '') : app.version;
   return { status: 'installed', path, version, appId, running, pid, startedAt, window: Boolean(app.window),
     capabilities: {
       start: app.registered ? null : 'CLIENT_ACTIVATION_UNAVAILABLE',
       open: running && !app.window && !app.registered ? 'CLIENT_WINDOW_UNAVAILABLE' : null,
-      restart: running ? !app.window ? 'CLIENT_WINDOW_UNAVAILABLE'
-        : !app.quitReady ? 'CLIENT_STORE_QUIT_UNAVAILABLE' : null : null,
+      restart: running ? !app.window && (id !== 'claude' || !app.registered) ? 'CLIENT_WINDOW_UNAVAILABLE'
+        : id === 'codex' && !app.quitReady ? 'CLIENT_STORE_QUIT_UNAVAILABLE' : null : null,
     } };
 }
 
-async function activateStoreCodex(app, run, expectRunning = false) {
-  if (run === runPowerShell && /^[A-Za-z0-9._-]+![A-Za-z0-9._-]+$/.test(app.appId)) {
+async function activateWindowsPackage(app, run, expectRunning = false) {
+  const id = packageClient(app.appId);
+  if (run === runPowerShell) {
     const child = spawn('explorer.exe', [`shell:AppsFolder\\${app.appId}`], {
       detached: true, stdio: 'ignore', shell: false, windowsHide: true,
     });
     await once(child, 'spawn');
     child.unref();
-    if (expectRunning) return;
-    await verifyDesktopStarted(() => inspectStoreCodex(run), app);
+    if (expectRunning || id === 'claude') return;
+    await verifyDesktopStarted(() => inspectWindowsPackage(id, run), app);
     return;
   }
-  const result = await run(`${storeCodexProbe}
+  const result = await run(`${windowsPackageProbe(id)}
     Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
@@ -216,7 +274,7 @@ public static class RockfoxActivation {
     }
 }
 '@
-    $app = Get-StoreCodex
+    $app = Get-CampPackage
     $wantRunning = $env:ROCKFOX_EXPECT_RUNNING -eq '1'
     if (!$app.store -or $app.path -ne $env:ROCKFOX_APP -or $app.appId -ne $env:ROCKFOX_APP_ID -or
         $app.running -ne $wantRunning -or ($wantRunning -and "$($app.pid)" -ne $env:ROCKFOX_PID)) { 'CLIENT_STATE_CHANGED'; return }
@@ -227,7 +285,7 @@ public static class RockfoxActivation {
     $clock = [Diagnostics.Stopwatch]::StartNew()
     do {
       Start-Sleep -Milliseconds 250
-      $latest = Get-StoreCodex
+      $latest = Get-CampPackage
       if ($latest.running -eq $true -and $latest.path -eq $app.path) { 'started'; return }
     } while ($clock.ElapsedMilliseconds -lt 6000)
     'CLIENT_START_UNVERIFIED'
@@ -243,13 +301,31 @@ public static class RockfoxActivation {
   if (result !== 'started' && result !== 'opened') throw new ProxyError(result, 409);
 }
 
+async function ensureClaudeWindow(app, run) {
+  if (app.running && app.window) return app;
+  await activateWindowsPackage(app, run, app.running);
+  for (let attempt = 0; attempt < 20; attempt++) {
+    const current = await inspectWindowsPackage('claude', run);
+    if (!current || current.appId !== app.appId || current.path !== app.path || current.version !== app.version
+      || (app.running && current.running !== null && !sameDesktopState(app, current))) {
+      throw new ProxyError('CLIENT_STATE_CHANGED', 409);
+    }
+    if (current.running && current.window && Number.isInteger(current.pid) && Number.isFinite(current.startedAt)) {
+      return current;
+    }
+    if (attempt < 19) await delay(500);
+  }
+  throw new ProxyError(app.running ? 'CLIENT_WINDOW_UNAVAILABLE' : 'CLIENT_START_UNVERIFIED', 409);
+}
+
 export function nativeContext() {
   return { platform: process.platform, home: homedir(), env: process.env };
 }
 
 export async function inspectPortable(id, context = nativeContext()) {
   const candidates = desktopCandidates(id, context);
-  const nativeCodex = context.platform === 'win32' && process.platform === 'win32' && id === 'codex' && context.home === homedir();
+  const nativePackage = context.platform === 'win32' && process.platform === 'win32'
+    && Object.hasOwn(windowsPackages, id) && context.home === homedir();
   for (const path of candidates) {
     try {
       await access(path, constants.X_OK);
@@ -259,8 +335,8 @@ export async function inspectPortable(id, context = nativeContext()) {
     }
     if (context.platform === 'win32') {
       const desktop = await inspectWindows(id, path);
-      if (!nativeCodex) return desktop;
-      const store = await inspectStoreCodex();
+      if (!nativePackage) return desktop;
+      const store = await inspectWindowsPackage(id);
       if (!store) return desktop;
       if (store.running == null || desktop.running == null || (store.running && desktop.running)) {
         return { status: 'installed', running: null, code: 'CLIENT_INSTALLATION_AMBIGUOUS' };
@@ -294,8 +370,8 @@ export async function inspectPortable(id, context = nativeContext()) {
     }
     return result;
   }
-  if (nativeCodex) {
-    const storeApp = await inspectStoreCodex();
+  if (nativePackage) {
+    const storeApp = await inspectWindowsPackage(id);
     if (storeApp) return storeApp;
   }
   return { status: candidates.length ? 'missing' : 'unsupported' };
@@ -385,30 +461,38 @@ export async function focusWindowsProcess({ path = '', title = '', waitMs = 3500
   }
 }
 
+async function focusWindowsApp(app, run) {
+  await windowsWindowAction(app, `
+    ${windowsFocusHelper}
+    if (![RockfoxFocus]::BringToFront($p.MainWindowHandle)) {
+      if (!(New-Object -ComObject WScript.Shell).AppActivate($p.Id)) { 'CLIENT_FOCUS_UNAVAILABLE'; return }
+    }
+  `, run);
+}
+
 export async function openPortable(id, context, running, expected, runWindows = runPowerShell, verified = false) {
   const fresh = verified && expected && Number.isFinite(Date.parse(expected.checkedAt))
     && Date.now() - Date.parse(expected.checkedAt) < 5000;
   const app = fresh ? expected
-    : (expected?.appId && context.platform === 'win32' ? await inspectStoreCodex(runWindows) : await inspectPortable(id, context))
+    : (expected?.appId && context.platform === 'win32' ? await inspectWindowsPackage(id, runWindows) : await inspectPortable(id, context))
       ?? { status: 'missing' };
   const issue = lifecycleIssue(app, running ? 'open' : 'start');
   if (issue) throw new ProxyError(issue, 409);
   if (app.status !== 'installed' || app.running !== running) throw new ProxyError('CLIENT_STATE_CHANGED', 409);
+  if (app.appId && packageClient(app.appId) !== id) throw new ProxyError('CLIENT_IDENTITY_MISMATCH', 409);
   if (expected && context.platform === 'win32' && !sameDesktopState(expected, app)) throw new ProxyError('CLIENT_STATE_CHANGED', 409);
+  if (app.appId && id === 'claude') {
+    // Path-only focusing can select a different, personal Claude window.
+    return focusWindowsApp(await ensureClaudeWindow(app, runWindows), runWindows);
+  }
   if (running) {
     if (context.platform === 'win32') {
       if (app.appId && app.window === false) {
-        await activateStoreCodex(app, runWindows, true);
+        await activateWindowsPackage(app, runWindows, true);
         if (runWindows === runPowerShell) void focusWindowsProcess({ path: app.path, waitMs: 3000 });
         return;
       }
-      await windowsWindowAction(app, `
-        ${windowsFocusHelper}
-        if (![RockfoxFocus]::BringToFront($p.MainWindowHandle)) {
-          if (!(New-Object -ComObject WScript.Shell).AppActivate($p.Id)) { 'CLIENT_FOCUS_UNAVAILABLE'; return }
-        }
-      `);
-      return;
+      return focusWindowsApp(app, runWindows);
     }
     if (!context.env.DISPLAY) throw new ProxyError('CLIENT_FOCUS_UNAVAILABLE', 409);
     const { stdout } = await execute('/usr/bin/wmctrl', ['-lp'], { timeout: 5000 });
@@ -418,7 +502,7 @@ export async function openPortable(id, context, running, expected, runWindows = 
     return;
   }
   if (app.appId) {
-    await activateStoreCodex(app, runWindows);
+    await activateWindowsPackage(app, runWindows);
     if (runWindows === runPowerShell) void focusWindowsProcess({ path: app.path, waitMs: 4000 });
     return;
   }
@@ -433,8 +517,53 @@ export async function openPortable(id, context, running, expected, runWindows = 
   }
 }
 
-export async function quitWindowsApp(app) {
-  await windowsWindowAction(app, app.appId ? `
+// Closing Claude's last window can just hide it in the tray. Request a
+// non-forced shutdown of the confirmed PID and creation time, not the package.
+const quitClaude = `
+  if (-not ('CampClaudeExit' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class CampClaudeExit {
+    [StructLayout(LayoutKind.Sequential, Pack = 4)]
+    struct UniqueProcess { public int pid; public long started; }
+    [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    static extern int RmStartSession(out uint session, uint flags, StringBuilder key);
+    [DllImport("rstrtmgr.dll")]
+    static extern int RmRegisterResources(uint session, uint fileCount, IntPtr files,
+        uint count, ref UniqueProcess process, uint serviceCount, IntPtr services);
+    [DllImport("rstrtmgr.dll")]
+    static extern int RmShutdown(uint session, uint flags, IntPtr callback);
+    [DllImport("rstrtmgr.dll")]
+    static extern int RmEndSession(uint session);
+    public static bool Request(Process process) {
+        var target = new UniqueProcess { pid = process.Id, started = process.StartTime.ToFileTimeUtc() };
+        uint session;
+        if (RmStartSession(out session, 0, new StringBuilder(33)) != 0) return false;
+        try {
+            return RmRegisterResources(session, 0, IntPtr.Zero, 1, ref target, 0, IntPtr.Zero) == 0
+                && RmShutdown(session, 0, IntPtr.Zero) == 0;
+        } finally {
+            RmEndSession(session);
+        }
+    }
+}
+'@
+  }
+  if (![CampClaudeExit]::Request($p)) { 'CLIENT_QUIT_FAILED'; return }
+  if (!$p.WaitForExit(10000)) { 'CLIENT_QUIT_TIMEOUT'; return }
+`;
+
+export async function quitWindowsApp(app, runWindows = runPowerShell) {
+  if (app.appId && packageClient(app.appId) === 'claude') {
+    if (!app.running || !Number.isInteger(app.pid) || !Number.isFinite(app.startedAt)) {
+      throw new ProxyError('CLIENT_STATE_CHANGED', 409);
+    }
+    return windowsWindowAction(await ensureClaudeWindow(app, runWindows), quitClaude, runWindows, 50000);
+  }
+  await windowsWindowAction(app, app.appId && packageClient(app.appId) === 'codex' ? `
     ${storeCodexFileMenu}
     $menu = Get-StoreCodexFileMenu $p
     if (!$menu) { 'CLIENT_STORE_QUIT_UNAVAILABLE'; return }
@@ -471,16 +600,16 @@ export async function quitWindowsApp(app) {
   ` : `
     if (!$p.CloseMainWindow()) { 'CLIENT_QUIT_FAILED'; return }
     if (!$p.WaitForExit(10000)) { 'CLIENT_QUIT_TIMEOUT'; return }
-  `);
+  `, runWindows);
 }
 
-async function windowsWindowAction(app, action) {
+async function windowsWindowAction(app, action, run = runPowerShell, timeout = 22000) {
   if (!app.running || !Number.isInteger(app.pid) || !Number.isFinite(app.startedAt)) {
     throw new ProxyError('CLIENT_STATE_CHANGED', 409);
   }
-  const result = await runPowerShell(`
-    ${app.appId ? `${storeCodexProbe}
-      $store = Get-StoreCodex
+  const result = await run(`
+    ${app.appId ? `${windowsPackageProbe(packageClient(app.appId))}
+      $store = Get-CampPackage
       if (!$store.running -or $store.pid -ne [int]$env:ROCKFOX_PID -or $store.appId -ne $env:ROCKFOX_APP_ID) {
         'CLIENT_STATE_CHANGED'; return
       }` : ''}
@@ -492,6 +621,6 @@ async function windowsWindowAction(app, action) {
     if ($p.MainWindowHandle -eq [IntPtr]::Zero) { 'CLIENT_WINDOW_UNAVAILABLE'; return }
     ${action}
   `, { vars: { ROCKFOX_PID: String(app.pid), ROCKFOX_APP: app.path, ROCKFOX_STARTED: String(app.startedAt),
-    ...(app.appId ? { ROCKFOX_APP_ID: app.appId } : {}) }, timeout: 22000 });
+    ...(app.appId ? { ROCKFOX_APP_ID: app.appId } : {}) }, timeout });
   if (result) throw new ProxyError(result, 409);
 }

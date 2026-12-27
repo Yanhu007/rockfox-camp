@@ -68,6 +68,7 @@ async function fixture(t, clientHubOptions, platform = 'darwin', system) {
     directory,
     home,
     platform,
+    env: {},
     port: 0,
     audit: async record => {
       records.push(record);
@@ -550,6 +551,40 @@ test('one click continues a desktop install through configuration without a seco
   assert.equal(downloads, 1);
 });
 
+test('Windows Claude setup can open the app itself: save the confirmed profile without quitting it', async t => {
+  let installed = false;
+  const f = await fixture(t, {
+    arch: 'x64',
+    detect: async () => installed
+      ? { status: 'installed', version: installed.version, running: true, pid: 12, startedAt: 123 }
+      : { status: 'missing' },
+    install: async ({ plan, phase }) => {
+      await phase('installing');
+      installed = plan;
+    },
+    restart: async () => assert.fail('Setup did not authorize restarting an app'),
+  }, 'win32');
+  const plan = await f.gateway.invoke('clients.preview', { client: 'claude' });
+  assert.equal(plan.action, 'start');
+  assert.equal(plan.release.interactive, true);
+  assert.equal(installed, false);
+  const { job } = await f.gateway.invoke('clients.connect', {
+    client: 'claude', planId: plan.planId, confirm: true,
+  });
+  let result;
+  for (const end = Date.now() + 15_000; Date.now() < end;) {
+    result = await f.gateway.invoke('jobs.show', { jobId: job.id });
+    if (['completed', 'failed', 'cancelled'].includes(result.phase)) break;
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  assert.equal(result.outcome, 'saved', result.code);
+  assert.equal(result.code, 'CLIENT_RESTART_CONFIRMATION_REQUIRED');
+  const next = await f.gateway.invoke('clients.preview', { client: 'claude' });
+  assert.equal(next.unchanged, true);
+  assert.equal(next.action, 'restart');
+  assert(!next.release);
+});
+
 test('admin client inspection distinguishes missing, inactive and different gateway configurations', async t => {
   const f = await fixture(t);
   const clients = async () => (await (await f.admin('/admin/api/state')).json()).clients;
@@ -625,6 +660,98 @@ function clientPost(f, path, body) {
     body: JSON.stringify(body),
   });
 }
+
+test('Claude Desktop sealing a managed key preserves launch and restart without claiming authenticated traffic', async t => {
+  let pid = null;
+  const launches = [];
+  const f = await fixture(t, {
+    detect: async () => ({ status: 'installed', running: !!pid, pid, startedAt: pid }),
+    open: async (_, { running }) => launches.push(running ? 'open' : 'start'),
+    restart: async (_, { allowQuit }) => {
+      assert(allowQuit);
+      launches.push('restart');
+      pid++;
+      return { restarted: true };
+    },
+  }, 'win32');
+  f.providers.models = async () => [{ id: 'agnes-3.0-flash', supported_endpoints: ['/v1/messages'] }];
+  const client = 'claude';
+  const invoke = (op, args = {}) => f.gateway.invoke(`clients.${op}`, args);
+  const preview = () => invoke('preview', { client, launch: false });
+  const run = action => invoke('run', { client, action, confirm: true });
+  const insight = async () => (await invoke('insights')).results.find(row => row.id === client);
+  const plan = await preview();
+  await invoke('connect', { client, planId: plan.planId, confirm: true });
+  const library = join(f.home, 'AppData', 'Local', 'Claude-3p', 'configLibrary');
+  const meta = JSON.parse(await readFile(join(library, '_meta.json'), 'utf8'));
+  const file = join(library, `${meta.appliedId}.json`);
+  const value = JSON.parse(await readFile(file, 'utf8'));
+  const opaque = `__sealed__:v1:${Buffer.alloc(360, 42).toString('base64')}`;
+  const seal = (inferenceGatewayApiKey, changes) => writeFile(file, JSON.stringify({
+    ...value, inferenceGatewayApiKey, ...changes,
+  }));
+  await run('start');
+  pid = 10;
+  await invoke('inspect', { client });
+  await insight();
+  await seal(opaque);
+  const row = await insight();
+  assert.equal(row.issue, null);
+  assert.equal(row.restartRequired, false);
+  assert.equal(row.health.requests, 0);
+  const current = (await f.gateway.invoke('overview')).clients.find(c => c.id === client);
+  assert.equal(current.attributed, null);
+  assert.equal(current.credentialProtected, true);
+  const same = await preview();
+  assert.equal(same.unchanged, true);
+  assert(!JSON.stringify([current, same, row]).includes(opaque));
+  await run('open');
+  const restart = () => invoke('restart', { client, revision: row.lifecycle.revision, confirm: true });
+  assert.equal((await restart()).outcome, 'restarted');
+  await assert.rejects(restart(), { code: 'CLIENT_STATE_CHANGED' });
+  assert.deepEqual(launches, ['start', 'open', 'restart']);
+  pid = null;
+  await run('start');
+  for (const invalid of ['unknown', '__sealed__:v1:', '__sealed__:v1:!bad!', '__sealed__:v2:abcd']) {
+    await seal(invalid);
+    await assert.rejects(run('start'), { code: 'CLIENT_CONFIGURATION_INVALID' });
+  }
+  await seal(opaque, { inferenceGatewayAuthScheme: 'x-api-key' });
+  await assert.rejects(run('start'), { code: 'CLIENT_CONFIGURATION_INVALID' });
+  await seal(opaque);
+  const exported = join(f.directory, 'claude-unified-gateway.json');
+  await writeFile(exported, JSON.stringify({ ...value, inferenceGatewayApiKey: 'another-gateway' }));
+  await assert.rejects(run('start'), { code: 'CLIENT_CONFIGURATION_INVALID' });
+  await rm(exported);
+  await assert.rejects(run('start'), { code: 'CLIENT_CONFIGURATION_INVALID' });
+  assert.equal(launches.length, 4);
+});
+
+test('Claude Desktop rechecks the exact explicit model list before a new launch or a confirmed repair', async t => {
+  const launches = [];
+  const f = await fixture(t, { detect: async () => ({ status: 'installed', running: false }),
+    open: async entry => launches.push(entry.id) });
+  let id = 'agnes-3.0-flash';
+  f.providers.models = async () => [{ id, supported_endpoints: ['/v1/messages'] }];
+  const target = { client: 'claude', provider: 'github', account: 'octocat', launch: false };
+  const preview = () => f.gateway.invoke('clients.preview', target);
+  const save = plan => f.gateway.invoke('clients.connect', { client: 'claude', planId: plan.planId, confirm: true });
+  const launch = () => f.gateway.invoke('clients.run', { client: 'claude', action: 'start', confirm: true });
+  const first = await preview();
+  assert.deepEqual(first.choices, [id]);
+  assert(first.files.some(f => f.diff.includes('"inferenceModels"') && f.diff.includes(id)));
+  assert(!JSON.stringify(first).includes(clientKey(key, 'claude')));
+  await save(first);
+  assert((await preview()).unchanged);
+  id = 'agnes-3.0-pro';
+  await assert.rejects(launch(), { code: 'CLAUDE_MODEL_LIST_CHANGED' });
+  assert.deepEqual(launches, []);
+  const changed = await preview();
+  assert.equal(changed.unchanged, false);
+  await save(changed);
+  assert.equal((await launch()).outcome, 'started');
+  assert.deepEqual(launches, ['claude']);
+});
 
 test('Codex repair replaces the incompatible wire and quick launch rejects a retired model', async t => {
   const opens = [];
@@ -745,13 +872,14 @@ test('VS Code auto-configure backs up and writes models into Rockfox Camp group 
   assert(written[1].models.every(m => !('apiKey' in m)));
 });
 
-test('Windows x64/arm64 VS Code, Antigravity App and Antigravity CLI expose verified user-level auto-install plans', async t => {
+test('Windows x64/arm64 install plans bind each installer to its architecture, vendor and digest', async t => {
   const { resolveAgyRelease, resolveClientRelease } = await import('../clientInstaller.mjs');
   const { CLIENT_REGISTRY, supportsClient } = await import('../clientRegistry.mjs');
   const vscode = CLIENT_REGISTRY.find(item => item.id === 'vscode');
   const agyApp = CLIENT_REGISTRY.find(item => item.id === 'antigravity-app');
   const agyCli = CLIENT_REGISTRY.find(item => item.id === 'antigravity-cli');
   const codexCli = CLIENT_REGISTRY.find(item => item.id === 'codex-cli');
+  const claude = CLIENT_REGISTRY.find(item => item.id === 'claude');
   for (const arch of ['x64', 'arm64']) {
     assert.equal(supportsClient(agyCli, 'win32', arch), true);
     assert.equal(supportsClient(codexCli, 'win32', arch), true);
@@ -760,6 +888,16 @@ test('Windows x64/arm64 VS Code, Antigravity App and Antigravity CLI expose veri
     assert.match(codexCliPlan.url, /^https:\/\/github\.com\/openai\/codex\/releases\/download\//);
     assert.match(codexCliPlan.sha256, /^[a-f0-9]{64}$/);
     assert.equal(codexCliPlan.target, '%LOCALAPPDATA%\\codex\\bin\\codex.exe');
+    const claudePlan = resolveClientRelease(claude, 'win32', arch);
+    assert.equal(claudePlan.platform, `win32-${arch}`);
+    const url = new URL(claudePlan.url);
+    assert.equal(url.origin, 'https://downloads.claude.ai');
+    const prefix = `/releases/win32/${arch}/${claudePlan.version}/`;
+    assert(url.pathname.startsWith(prefix));
+    assert.match(url.pathname.slice(prefix.length), /^ClaudeSetup-[a-f0-9]{40}\.exe$/,
+      'The interactive setup pin must never be paired with the legacy Claude-*.exe package');
+    assert.match(claudePlan.sha256, /^[a-f0-9]{64}$/);
+    assert.equal(claudePlan.interactive, true);
     const vsPlan = resolveClientRelease(vscode, 'win32', arch);
     assert.equal(vsPlan.platform, `win32-${arch}`);
     assert.match(vsPlan.url, /^https:\/\/vscode\.download\.prss\.microsoft\.com\//);

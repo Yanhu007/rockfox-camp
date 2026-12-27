@@ -5,9 +5,9 @@
 Rockfox Camp is a personal AI workspace for connecting models, setting up and
 launching AI agents, and tracking usage.
 
-Its local Node.js gateway connects to GitHub Copilot, Microsoft 365 Copilot, and Zhipu GLM
+Its local Node.js gateway connects to GitHub Copilot, Microsoft 365 Copilot, Zhipu GLM and Agnes AI
 and exposes native OpenAI and Anthropic inference APIs for Codex, Claude Desktop,
-VS Code Copilot and [Google Antigravity](#google-antigravity-app-and-cli) (Gemini only).
+VS Code Copilot and [Google Antigravity](#google-antigravity-app-and-cli).
 The gateway and CLI do not depend on a desktop application, its profile, or its runtime.
 The optional Rockfox Camp desktop shell uses the same local server and Portal.
 
@@ -46,6 +46,7 @@ is always `(providerId, account)`, never a flattened GitHub login.
 | `github-personal` | Other `github.com` accounts | Supported | Supported | Independent of the EMU collection even though both share the `github.com` keychain host. |
 | `m365` | Microsoft Native Broker bindings | Supported (experimental) | **Unsupported** | Supports multiple broker account bindings. Uses public client `0ec893e0-5785-4de6-99da-4ed124e5296c`. |
 | `zhipu` | Zhipu API key | Supported | Supported | Each key has its own local account ID. Supports native Chat Completions, Responses and Messages. |
+| `agnes` | [Agnes AI API Key](https://www.agnes-ai.com/zh-Hans/docs/quickstart) | Credential Manager | Keychain | One local account per key. Models come from the authenticated `https://apihub.agnes-ai.com/v1/models` catalog. |
 
 The GHE Providers use the data-residency API endpoints advertised by each host's
 Copilot metadata: `https://copilot-api.microsoft.ghe.com` and
@@ -142,12 +143,13 @@ package.
 |---|---|
 | `~/Library/Application Support/Rockfox/Camp/State/` | Private independent gateway state |
 | `~/Library/Application Support/Rockfox/Camp/Server/<state-id>/current/` | Verified service runtime, separate from user data |
-| `.../proxy.key` | Local gateway key; not a GitHub or M365 token |
-| `.../provider-accounts.json` | GitHub host/account classification, GitHub Provider defaults and the legacy `/github` mapping; no token |
+| `.../proxy.key` | Local gateway key; not an upstream credential |
+| `.../provider-accounts.json` | GitHub host/account classification, each Provider default and the legacy `/github` mapping; no token |
 | `.../zhipu-accounts.json` | Private Zhipu API keys and local account IDs. Not included in service backups; never share this file. |
 | `.../github-account.json` | Legacy default GitHub login used for migration; no token |
 | `.../m365-accounts.json` | Multiple exact broker bindings plus opaque local IDs and labels; no access token |
 | `.../m365-account.json` | Legacy/default M365 binding kept for migration compatibility; no access token |
+| `.../agnes-accounts.json` | Ordered local account IDs and verification times, default first. No API keys. |
 | `.../claude-m365-gateway.json` | Export for Claude's official configuration window; contains local key |
 | `.../gateway.log`, `.../gateway.log.1` | Current and previous bounded structured outcome logs |
 | `.../model-catalog-cache.json` | Per-account catalog snapshots, refresh times and error state |
@@ -173,6 +175,9 @@ read automatically. `rockfox-camp` is the only CLI command name. See the
 
 - Node.js >=22.12 on Windows or macOS; `gh` must be on PATH for GitHub requests.
 - For Zhipu, add an [API key](#智谱-glm). GitHub and Microsoft sign-in are not required.
+- For Agnes, create an API key in the [developer console](https://platform.agnes-ai.com/).
+  In **供应商连接 → 添加账户 → Agnes**, paste it and select **验证并保存**.
+  Only model discovery runs during authorization, not inference.
 - For GitHub, use an explicitly authorized GitHub Copilot account in `gh`'s existing credential
   store. Run `env -u GH_TOKEN -u GITHUB_TOKEN gh auth login` if necessary.
   The gateway strips both injected token variables before invoking `gh`. It
@@ -191,10 +196,11 @@ read automatically. `rockfox-camp` is the only CLI command name. See the
   redirects, replacing the rejected CLI public client. This does not imply a
   separately registered application or official endorsement of this gateway.
 
-Only the existing pinned `@azure/msal-node-extensions` dependency is required.
-Its transitive native dependencies must be installed for **Node**, not Electron.
+The pinned `@azure/msal-node-extensions` and `keytar` dependencies must be
+installed for **Node**, not Electron. Windows reuses the native `keytar`
+module already shipped with the Broker; macOS uses `/usr/bin/security`.
 Normal `npm ci` runs their install scripts. An install using `--ignore-scripts`
-requires `npm rebuild keytar` before broker use.
+requires `npm rebuild keytar` before using that module.
 The checked-in lockfile was generated through Microsoft's public npm feed.
 It contains no feed credentials or private package dependencies. In the export
 environment direct `registry.npmjs.org` transport was unavailable; dependency
@@ -202,6 +208,13 @@ installation and packed-distribution installation both succeeded through that
 public feed.
 
 ## Build and run
+
+To test Agnes alongside an installed production app, run `npm ci` once in
+the worktree, then `npm run dev:desktop` on Windows or macOS. [Rockfox Camp
+Dev](docs/ci-and-release.md#与正式版并行运行) opens an isolated desktop window
+with its own server, credentials and data. **Client files are shared.** Confirming
+a connection in Dev points the installed client at Dev. To switch back, configure
+it again in Production. Exiting Dev does not restore client settings.
 
 Before starting `serve` on an existing setup, review the catalog sync behavior
 below and privately back up affected client files. From this directory:
@@ -213,7 +226,7 @@ node cli.mjs init
 node cli.mjs serve
 ```
 
-Use an existing authorized GitHub account or add one in the console. Only on
+Use an existing authorized account or add one in the console. Only on
 Windows, if you need M365, run `node cli.mjs login-m365` or use the console.
 
 Default address: `http://127.0.0.1:18189`. The listener is never exposed to the LAN.
@@ -273,9 +286,11 @@ Removing a row does not uninstall the application or change its permissions.
 On Apple Silicon Macs, supported desktop installers use pinned vendor packages
 and check SHA-256, publisher, bundle ID, version and Gatekeeper before moving
 the app into `/Applications`. Windows x64 and ARM64 check the pinned SHA-256
-and Authenticode publisher for VS Code and Antigravity App. The desktop versions
-of Codex and Claude use official installation guides on Windows. On both
-platforms, Codex CLI uses a pinned SHA-256 and `agy` checks the official SHA-512
+and Authenticode publisher for VS Code, Antigravity App and Claude Setup. Follow
+Claude Setup's native authorization prompts; Camp rechecks the installation and
+continues configuration. The desktop version of Codex uses the Store guide on
+Windows. On both platforms, Codex CLI uses the complete, pinned OpenAI package
+and `agy` checks the official SHA-512
 and Google signature. Linux x64 can install `agy` when the official manifest
 matches the pinned SHA-512 and the archive contains the expected ELF binary.
 See the [platform matrix](docs/client-hub.md#当前交付范围) for launch limits.
@@ -328,6 +343,13 @@ M365 uses the same Native Broker flow as before, but each repeated
 label and non-secret binding metadata; the account list never returns broker
 binding IDs or access tokens.
 
+For Agnes, `rockfox-camp accounts login --provider agnes` prompts without
+echoing the key. Use `accounts list --provider agnes` for the local ID.
+**更新认证** verifies the replacement before changing the credential; the
+account ID stays the same. **删除账户** removes the system credential and local
+catalog, not the key on the Agnes platform. The OS credential is scoped to
+the Camp state directory. A copy of the directory alone cannot restore it.
+
 To pin an external Agent to one Provider/account instance, use:
 
 ```text
@@ -335,6 +357,7 @@ http://127.0.0.1:18189/providers/microsoft-ghe/accounts/alice/v1
 http://127.0.0.1:18189/providers/github-emu/accounts/work_emu/v1
 http://127.0.0.1:18189/providers/github-personal/accounts/octocat/v1
 http://127.0.0.1:18189/providers/m365/accounts/m365-<opaque-id>/v1
+http://127.0.0.1:18189/providers/agnes/accounts/key-<opaque-id>/v1
 ```
 
 The headers `X-Rockfox-Provider-Account` and the legacy
@@ -359,6 +382,7 @@ msft-ghe/alice/gpt-6.1-sol
 github-emu/work_emu/gpt-6.1-sol
 github-personal/octocat/gpt-6.1-sol
 m365/m365-<opaque-id>/<m365-model-id>
+agnes/key-<opaque-id>/agnes-3.0-flash
 ```
 
 For backward compatibility, `/github` and `/m365` remain available. The legacy
@@ -432,19 +456,62 @@ the console; it adds no second catalog request.
 | `/github/v1` | Original GitHub IDs | Legacy route mapped to the persisted legacy GitHub Provider |
 | `/github/accounts/{login}/v1` | Original GitHub IDs | Legacy account route with compatibility classification |
 | `/m365/v1` | Original Loki IDs | OpenAI clients using M365 GPT models |
-| `/providers/{provider}/accounts/{account}/claude` | Original Claude IDs, if authorized | Account-pinned Claude Desktop gateway |
-| `/m365/claude` | Original Claude IDs | Claude Desktop gateway |
+| `/providers/{provider}/accounts/{account}/claude` | Original IDs that support Messages | Account-pinned Claude Desktop gateway |
+| `/m365/claude` | Original IDs that support Messages | Claude Desktop gateway |
 | `/v1` | `{provider}/{account}/{id}` and default aliases | Unified multi-Provider/multi-account API clients |
 
-Supported paths under the first two bases: `GET /models`,
+Copilot paths under the first two bases include `GET /models`,
 `POST /chat/completions`, `POST /responses`, `POST /responses/compact`,
 `POST /messages` and `POST /messages/count_tokens`. Claude gateway bases expose
-`/v1/models` and `/v1/messages` in Anthropic's convention. The Claude-only bases
-filter model discovery and reject non-Claude inference selections.
+`/v1/models` and `/v1/messages` in Anthropic's convention. These bases and the
+Claude Desktop key require an eligible Messages model, not a name prefix.
+The Desktop key also supports unified model lookup with a full
+`provider/account/model` ID, including URL-encoded slashes.
 Scoped bases also implement `GET /v1/models/{model_id}` against the exact live
 catalog. Anthropic SDK `beta=true` queries are accepted on model discovery,
 model retrieval and Messages routes; inference forwards that query unchanged.
 This preflight is required by Claude Desktop's execution SDK, not just its picker.
+
+**Agnes:** use the local gateway key with `/providers/agnes/v1` and the raw
+model ID (for example `agnes-3.0-flash`), or the full ID under `/v1`. Camp
+uses the selected account's API key upstream only. [Text models](https://wiki.agnes-ai.com/zh-Hans/docs/agnes-30-flash)
+use native `/chat/completions`, `/responses` (Bearer) and `/messages`
+(`x-api-key`); the latter does not make an Agnes model a Claude model.
+[Image generation](https://wiki.agnes-ai.com/zh-Hans/docs/agnes-image-25-flash)
+uses `/images/generations` and [Sys1](https://wiki.agnes-ai.com/zh-Hans/docs/agnes-sys1-10)
+uses `/systemone`. Camp does not add models missing from the account's
+catalog or assume unknown models support chat. GitHub quota and billing
+do not apply to Agnes.
+
+**Codex → Agnes exception:** keep `wire_api = "responses"`. Only requests to
+`POST /v1/responses` authenticated with Camp's Codex integration key use the
+in-process [Responses → Chat](packages/protocols/responsesToChat.mjs) and
+[Chat → Responses](packages/protocols/chatToResponses.mjs) adapters. This applies
+to both unified and scoped routes. Other clients, shared keys, console tests and
+other providers keep their native wires. The adapter never switches accounts,
+executes tools, stores conversation history or retries an inference.
+
+Send the full history, not `previous_response_id`. Tool groups, client-side
+tool discovery, custom tool input, images and call results are mapped per request.
+Agnes receives `max_tokens` and, for an explicit reasoning effort, its
+`chat_template_kwargs.enable_thinking` switch (`none` disables thinking).
+Client metadata, cache hints and requests for encrypted reasoning or summaries
+are not sent to Chat. Diagnostics show the upstream wire and omitted option
+names, never their values. Optional hosted web search is disabled on this
+route (`X-Rockfox-Disabled-Tools: web_search`); mandatory search fails locally
+with `WEB_SEARCH_UNAVAILABLE`. Camp does not substitute a live search provider.
+The adapter accepts usage-only trailers after a finish reason, including an
+empty delta, but never uses them to infer success. It still requires `[DONE]`.
+An output limit or content filter produces `incomplete`, not a completed tool
+call. If the stream fails after text was sent, Camp reports an incomplete
+answer (`upstream_error`) so Codex does not regenerate already displayed text.
+Diagnostics distinguish the finish reason, trailer shape and `[DONE]` marker.
+
+When Chat combines Codex's `::browser-complete{title="…"}` status line
+with the answer, Camp restores the leading directive as a separate
+`commentary` item. The answer streams separately. Inline mentions, code
+examples and other directives are not stripped. A marker without an answer
+or a tool call does not count as a successful answer or trigger a replay.
 
 **Explicit M365 Desktop compatibility:** on 2026-10-28 the owner approved changing
 only `cache_control.ttl: "1h"` to `"5m"` on `/m365/claude/v1/messages*`.
@@ -456,12 +523,11 @@ API routes are unchanged. Cache reuse can expire sooner and require a cache
 rebuild after five minutes; each adapted request records only the marker count
 in its existing terminal summary. There is no automatic parameter-dropping retry.
 
-Only use wires actually supported by the selected live model. Paths such as
-compaction and token counting are forwarded, **not emulated**; upstream may reject
-them. Images, tools, tool results, reasoning, prompt-cache fields, SSE and usage
-stay in their original protocol. There is no lossy Chat-to-Messages or
-Chat-to-Responses conversion, WebSocket upgrade, server-side conversation store,
-or claim that every model supports every endpoint. Mixed discovery can return
+Only use wires actually supported by the selected live model. Compaction and
+token counting are **not emulated**. Outside the exceptions above, images,
+tools, tool results, reasoning, prompt-cache fields, SSE and usage stay in
+their original protocol. There is no WebSocket upgrade, server-side conversation
+store, or claim that every model supports every endpoint. Mixed discovery can return
 `partial: true` with account-specific `errors` for rejected or stale catalogs.
 Treat errors as private. Accounts filtered out before discovery may be absent
 without a partial marker. Verify expected accounts, `stale`, `has_more` and a
@@ -555,7 +621,17 @@ This is different from attaching MCP tools or only setting Claude Code CLI's
 `ANTHROPIC_BASE_URL`.
 
 The M365 examples here and in the VS Code section require Windows today.
-On macOS, choose an authorized GitHub Provider with Claude Messages models.
+On macOS, choose an authorized provider that offers Messages.
+
+Use **客户端接入 → 添加客户端 → Claude Desktop** for the normal setup. For
+Claude-only catalogs Camp retains dynamic discovery. Desktop's [automatic
+discovery](https://claude.com/docs/third-party/claude-desktop/gateway#models)
+can hide other IDs. For mixed catalogs or providers such as Agnes, Camp writes
+all eligible IDs in `inferenceModels` and disables discovery. It does not
+rename models or set `behavesAs`. Reconfigure after the list changes. Messages
+support alone does not establish native Desktop compatibility.
+
+To export the profile for manual import instead:
 
 ```sh
 node cli.mjs export-claude --provider m365
@@ -567,7 +643,7 @@ overwriting standard Claude Desktop history or configuration. In Claude Desktop:
 1. Enable Developer Mode under **Help > Troubleshooting**.
 2. Open **Developer > Configure Third-Party Inference**.
 3. Import the generated JSON, or enter provider **Gateway**, the exported base
-   URL and local API key, auth scheme **Bearer**, and enable model discovery.
+   URL and local API key, auth scheme **Bearer**, and the exported model settings.
 4. Apply Changes and Save & Restart, then choose the third-party deployment.
 
 For the verified macOS configuration-library format, close Claude and run
@@ -577,7 +653,7 @@ previous active-profile metadata. It refuses to replace an active bootstrap
 configuration. If the installed app uses a different local format, use the
 official in-app import path instead. Managed policy remains authoritative.
 
-Expected settings, with a non-working placeholder:
+Example for a dynamically discovered catalog, with a non-working placeholder:
 
 ```json
 {
@@ -707,13 +783,14 @@ and Claude Desktop configurations are independent and continue to work.
 ## Google Antigravity App and CLI
 
 The launcher uses the [Enterprise Gateway environment](https://docs.cloud.google.com/gemini/enterprise/docs/ai-developer-tools/connect-enterprise-gateway)
-with the `openai` wire protocol. It targets Gemini models on existing Rockfox
-accounts, not a new Google provider, an MCP tool or an AI Studio key. Access and
+with the `openai` wire protocol. It offers Chat Completions models on existing
+Rockfox accounts, including Agnes. Camp excludes hidden or disabled models and
+models that explicitly lack streaming or tool calls. Access and
 billing follow that provider, not Google's reference Vertex AI deployment.
 
 With Rockfox running, open **客户端接入** and choose **Google Antigravity App**
 or **Google Antigravity CLI**. New configurations default to **统一 Gateway**.
-Choose a full `provider/account/gemini-id` to pin a model, or leave all eligible
+Choose a full `provider/account/model` to pin a model, or leave all eligible
 instances available. Default aliases are excluded. For one account, select the
 provider/account and use raw model IDs. Saved routes are not switched automatically.
 **仅保存** saves that client's selection in Rockfox only.
@@ -728,12 +805,12 @@ installation directory with the same state directory and port:
 
 ```sh
 node cli.mjs antigravity --client app
-node cli.mjs antigravity --client cli --model github-personal/ACCOUNT/GEMINI_ID -- --no-server
+node cli.mjs antigravity --client cli --model agnes/ACCOUNT/agnes-3.0-flash -- --no-server
 node cli.mjs antigravity --client app --provider github-personal --account ACCOUNT
-node cli.mjs antigravity --client cli --provider github-personal --account ACCOUNT --model GEMINI_ID -- --no-server
+node cli.mjs antigravity --client cli --provider github-personal --account ACCOUNT --model MODEL_ID -- --no-server
 ```
 
-Replace `ACCOUNT` and `GEMINI_ID` with the login and the original model ID.
+Replace `ACCOUNT` and `MODEL_ID` with the account ID and original model ID.
 Pass `agy` arguments after `--`. The launcher needs OpenSSL and either a
 recognized Antigravity App (2.15.0+) or `agy` (1.2.15+, Windows x64/ARM64,
 macOS ARM64 or Linux x64) on PATH or in the platform's installation directory.
@@ -760,7 +837,7 @@ against the running service, then relaunch those clients from Rockfox.
 Keep the identity directory private; do not share it or install the certificate
 system-wide. Before upgrading from a per-process listener, save your work
 and quit the old App once, then relaunch it from the updated gateway.
-Verify **Enterprise Gateway** in the client, select Gemini, start a new
+Verify **Enterprise Gateway** in the client, select an eligible model, start a new
 conversation and match the answer to a successful Chat request in **请求诊断**.
 
 ## Standalone distribution and login startup

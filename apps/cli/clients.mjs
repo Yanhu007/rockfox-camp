@@ -44,11 +44,14 @@ function planLabel(plan) {
   const action = { start: '启动应用', session: '新建终端会话', restart: '关闭并重启应用' }[plan.action];
   return [
     plan.release && `安装 ${plan.client} ${plan.release.version} → ${plan.release.target}`,
+    plan.release?.interactive && '请在 Claude 安装窗口按提示授权或选择不安装 Cowork，安装完成后将自动继续配置。',
     route && `${plan.client} · ${route} · ${plan.modelCount} 个兼容模型`,
+    plan.mappedSlots && `Claude Desktop 兼容模式：Sonnet / Opus / Haiku → ${plan.model}（经 Chat Completions 适配，计为 1 个真实模型）`,
+    plan.explicitModelList && `Claude Desktop 启动时先检查 ${plan.choices[0]}；目录变化后需重新配置。`,
     plan.modelChange && `默认模型将从 ${plan.modelChange.previous} 切换到 ${plan.modelChange.next}`,
     plan.client === 'codex-cli' && '与桌面版共用 Codex 配置',
     plan.targetGroup && (plan.targetGroup.ready ? `备份并更新模型组 ${plan.targetGroup.groupName}` : '请先在 VS Code 建立 Rockfox Camp 组并填写密钥'),
-    plan.conflict && '将替换其他配置',
+    plan.conflict && (plan.client === 'vscode' ? '将切换网关，请在 VS Code 中将该组的 API Key 更新为当前网关的 vscode.key' : '将替换其他配置'),
     action && (plan.launch ? action : '仅保存，不启动'),
     plan.issue,
   ].filter(Boolean).join('\n');
@@ -79,7 +82,7 @@ async function connect(context) {
     let plan = await call('clients.preview', input);
     if (values.plan) return plan;
     if (plan.selectModel) {
-      input.model = await context.choose('选择一个兼容的 Gemini 模型', () => plan.choices, '--model');
+      input.model = await context.choose('选择一个兼容的 Chat Completions 模型', () => plan.choices, '--model');
       plan = await call('clients.preview', input);
     }
     if (plan.targetGroup && !plan.targetGroup.ready) {
@@ -99,7 +102,7 @@ async function connect(context) {
     planId = plan.planId;
   }
   const result = client === 'vscode'
-    ? await call('clients.vscode.configure', { planId, confirm: true })
+    ? await call('clients.vscode.configure', { planId, ...(replace && { replace }), confirm: true })
     : await call('clients.connect', { client, planId, restart, replace, confirm: true });
   return follow(context, result);
 }

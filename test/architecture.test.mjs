@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   classifyModelCategory,
   modelSupportedWires,
+  supportsAntigravity,
   supportsClaudeMessages,
   supportsCodexResponses,
   supportsWire,
@@ -40,6 +41,23 @@ test('capabilities.mjs is single source of truth for all 7 gateway wires and ws:
   const claude = { id: 'claude-sonnet-4.5', supported_endpoints: ['/v1/messages'] };
   assert.equal(supportsClaudeMessages(claude), true);
   assert.equal(supportsCodexResponses(claude), false);
+});
+
+test('gateway clients use the advertised wire, not the model brand, without overriding capability denials', () => {
+  const agnes = { id: 'agnes-3.0-flash', supported_endpoints: ['/v1/chat/completions', '/v1/messages'] };
+  for (const supports of [supportsAntigravity, supportsClaudeMessages]) {
+    assert(supports(agnes));
+    assert(!supports({ ...agnes, supported_endpoints: ['/responses'] }));
+    assert(!supports({ ...agnes, policy: { state: 'disabled' } }));
+    assert(!supports({ ...agnes, capabilities: { supports: { streaming: false } } }));
+    assert(!supports({ ...agnes, capabilities: { supports: { tool_calls: false } } }));
+    assert(!supports({ ...agnes, isDefaultAlias: true }));
+  }
+  assert(!supportsClaudeMessages({ id: 'claude-test', supported_endpoints: ['/chat/completions'] }));
+  assert(!supportsAntigravity({ id: 'gemini-test', supported_endpoints: ['/v1/messages'] }));
+  for (const id of ['other/model', 'test,new', 'a b', 'b%PATH%', 'a&b', 'x\n', 'x'.repeat(201)]) {
+    assert(!supportsAntigravity({ ...agnes, id }), id);
+  }
 });
 
 test('an edit-only image model cannot be used for generation', () => {

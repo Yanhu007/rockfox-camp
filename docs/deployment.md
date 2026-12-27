@@ -9,6 +9,7 @@
 | 运行时 | 独立 Node.js ≥ 22.12.0、npm | 独立 Node.js ≥ 22.12.0、npm |
 | GitHub | `gh` 在 PATH 中，使用获授权的主机与账户 | 同左 |
 | 智谱 GLM | 智谱 API Key，不需要 `gh` 或 Broker 授权 | 同左 |
+| Agnes | Agnes API Key，保存在当前用户的钥匙串 | Agnes API Key，保存在当前用户的 Windows 凭据管理器 |
 | M365 | 不支持；`M365_PROVIDER_DISABLED` 是预期结果 | 实验性支持，需官方 MSAL Native Broker、交互登录和组织要求的设备合规 |
 | 默认状态目录 | `~/Library/Application Support/Rockfox/Camp/State` | `%LOCALAPPDATA%\Rockfox\Camp\State` |
 | 登录启动 | 当前用户 LaunchAgent | 当前用户计划任务 |
@@ -62,10 +63,21 @@ node "$CLI" serve --port 18189
 | GitHub | `node "$CLI" login-github --provider github-personal`，按实际目标替换为 `github-emu`、`microsoft-ghe` 或 `msft-ghe` |
 | M365，仅 Windows | `node "$CLI" login-m365`，在系统 Broker 中完成登录 |
 | 智谱 GLM | 在「添加账户 → 智谱 GLM」粘贴 API Key，或按 [CLI 手册](cli.md#供应商与账户)运行 `node "$CLI" accounts login --provider zhipu` |
-
-**账户操作会影响本机。** GitHub 流程尝试先复制一次性代码，再打开验证页；EMU 使用注册表中的 Microsoft 企业 SSO 入口，Personal 使用普通设备验证页。自动复制失败可手动复制。验证页打开不代表授权成功，完成后核对主机、账户和实际目录。确认「删除账户」会让本机 `gh` 退出指定主机上的该账户，可能影响共用该登录的工具；M365 移除的是网关绑定，智谱只移除本机保存的对应密钥。
+| Agnes | `node "$CLI" accounts login --provider agnes`，按提示粘贴 API Key（不回显） |
 
 智谱密钥通过本机私有文件 `zhipu-accounts.json` 保存，不随服务升级备份复制。内置目录不验证上游权限。编程套餐请在[官方指定工具](https://docs.bigmodel.cn/cn/coding-plan/tool/others)内验证；如其他供应商导致统一目录不完整，在客户端接入中明确选择智谱账户即可。
+
+**添加 Agnes**：在[开发者控制台](https://platform.agnes-ai.com/)的「API Key」页面创建密钥。进入 Camp「供应商连接 → 添加账户 → Agnes」，粘贴密钥并点「验证并保存」。看到目录中的模型数量后，可按需单独测试推理。客户端仍使用本机网关密钥，不填 Agnes 密钥。参考[官方快速开始](https://www.agnes-ai.com/zh-Hans/docs/quickstart)。
+
+每次添加生成一个独立的本机账户 ID。轮换密钥用「更多 → 更新认证」，验证失败保留原密钥。「删除账户」会移除本机凭据和目录缓存，不会撤销平台密钥。服务备份中的 `agnes-accounts.json` 只含绑定信息；换机、迁移状态目录或系统凭据丢失后，需要重新提供密钥。系统凭据库不可用时不会改用明文文件。
+
+**Codex 使用 Agnes**：通过「客户端接入」配置的 Codex 桌面版和 CLI 仍用 HTTP Responses。Camp 在本机将该路由转为 Agnes Chat Completions，工具仍由 Codex 执行。旧共享密钥不会触发转换。请在「请求诊断 → 全部结果」打开对应请求，核对「上游协议」。控制台的模型测试走原生接口，不能代替 Codex 验收。
+
+这条路由不代办内置网页搜索。可选搜索会在请求详情标明「已停用」，不会把仅缓存搜索改成实时联网。强制搜索会返回 `WEB_SEARCH_UNAVAILABLE`，请改用提供原生网页搜索的模型。遇到旧会话引用或不完整的工具历史时请新建会话；Camp 不保存对话、不自动重发。
+
+若已出现文字但提示 `upstream_error`，该轮回复不完整。先在请求详情核对「上游结束原因」「结束标记 [DONE]」和「流式解析异常」。用量统计包不算结束信号，未读到结束标记也不代表上游一定没有发送。无需连续重发同一条消息。
+
+**账户操作会影响本机。** 选定 GitHub 或 M365 或点击对应账户的「更新认证」即启动授权。GitHub 流程尝试先复制一次性代码，再打开验证页；EMU 使用注册表中的 Microsoft 企业 SSO 入口，Personal 使用普通设备验证页。自动复制失败可手动复制。验证页打开不代表授权成功，完成后核对主机、账户和实际目录。确认「删除账户」会让本机 `gh` 退出指定主机上的该账户，可能影响共用该登录的工具；M365 移除的是网关绑定，智谱只移除本机保存的对应密钥。
 
 不要把一次性代码、剪贴板内容、密钥、账户绑定、完整配置或备份粘贴到工单、聊天或仓库。组织策略拒绝时先确认授权，不要自动改用其他身份。
 
@@ -102,13 +114,21 @@ node "$CLI" smoke --provider github-personal --account ACCOUNT --model MODEL_ID 
 
 **VS Code Copilot**：先在 VS Code 确认扩展已启用。Camp 会查找内置扩展和默认用户扩展，但无法据此确认启用状态。首次接入时在 VS Code 运行 `Chat: Manage Language Models` → `Add Models` → `Custom Endpoint`，建 `Rockfox Camp` 组，按指引选择 API 类型并在原生密码框填写 `vscode.key` 的内容。回到 Camp 点「一键写入模型并接入」；Camp 备份 `chatLanguageModels.json`，更新目标组，保留密钥引用和其他组。已有目标组不必重建。仅在非标准配置目录等情况下使用手动复制和「仅检测已有配置」。检测不验证密钥或发起推理。
 
+**Dev 与正式版切换**：两版网关的账户和密钥独立，但配置同一用户的客户端。请在要使用的版本中重新配置，确认切换；退出 Dev 不会自动恢复。若 VS Code 的同一模型组原本连接另一网关，在 `Chat: Manage Language Models` 中点该组的齿轮，用目标版本的 `vscode.key` 更新 API Key，再回到 Camp 确认写入模型。详见[开发版并行运行](ci-and-release.md#与正式版并行运行)。
+
 首次打开控制台时，将明确指向当前网关的配置和已保存的 Antigravity 选择导入 `client-hub.json`。此后配置成功或检测到手动配置后才会加入「我的客户端」。从列表直接启动、打开已有应用或新建 CLI 会话；「更多」提供详情、诊断、备份恢复及移除。移除只移除列表项，**不会卸载、停用同步、撤销授权或删除备份**。不要删除此文件来清空列表，否则下次将重新执行迁移。
 
 **自动安装（macOS ARM64）**：`agy` 从 Google 官方存储下载，校验发布清单的 SHA-512 和 Google 签名后写入 `~/.local/bin/agy`，不修改 shell 启动文件。桌面应用使用[固定发行版本](../clientInstaller.mjs)，从厂商域名下载并核对 SHA-256、应用标识、发布者、版本及 Gatekeeper，安装到 `/Applications`。桌面摘要参考 Homebrew Cask 元数据，不要求安装 Homebrew。安装失败时不跳过校验、不提权、不覆盖已有安装。可以关闭抽屉，在列表上方查看进度；服务中断后不重复执行未完成的写入和启动步骤。
 
-**自动安装（Windows x64 / ARM64）**：VS Code、Antigravity App 使用校验过摘要和发布者的用户级安装包。`agy` 校验官方清单和 Google 签名后放入 `%LOCALAPPDATA%\agy\bin`。ChatGPT / Codex 桌面版和 Claude Desktop 当前保留官方安装指引；安装后回到 Camp 重新检测。
+**自动安装（Windows x64 / ARM64）**：VS Code、Antigravity App 使用校验过摘要和发布者的用户级安装包。`agy` 校验官方清单和 Google 签名后放入 `%LOCALAPPDATA%\agy\bin`。ChatGPT / Codex 桌面版仍通过 Microsoft Store 安装。
 
-**Codex CLI** 独立于桌面版。Windows、macOS 和 Linux 的 x64 / ARM64 均有固定版本和 SHA-256 的安装计划，目标为 Windows 的 `%LOCALAPPDATA%\codex\bin` 或其他系统的 `~/.local/bin`。与桌面版共用 Codex 配置，但每次新建终端会话。
+**Claude Desktop**：在 Camp 点「一键接入」。Windows 上 Camp 自动下载并校验 [Claude Setup](https://support.claude.com/en/articles/12622703-deploy-claude-desktop-for-windows) 的摘要和 Anthropic 签名。请按官方安装窗口提示授权，或在可选时选择不安装 Cowork。安装后 Camp 会核对安装身份和版本，继续配置。未通过复检时不写配置。若安装器已经打开第三方窗口，请先保存工作，再在客户端列表确认「重启」。普通 Claude 和第三方实例可以同时存在；Camp 只管理连接网关的第三方实例。看到 **Welcome to Claude** 并提示使用自定义网关后，选择 **Continue**。关闭窗口可能只隐藏到托盘；需要重新加载时，点「更多 → 重启」并确认。
+
+[Claude 的自动发现](https://claude.com/docs/third-party/claude-desktop/gateway#models)会隐藏无法识别为 Claude 的 ID。路由包含 Agnes 等其他 Messages 模型时，Camp 会将全部兼容模型的真实 ID 写入 `inferenceModels`，不改名。显式列表超过 200 项时请选择单个账户；列表变化后点「配置」复核并更新。能写入列表不代表 Claude Desktop 的所有功能都能使用这些模型。
+
+**提示 “Couldn’t sign in to Gateway”**：先看 Camp「请求诊断」对应的 `Messages` 请求。若已标为 Claude 且失败在上游，说明本机认证已通过；[Agnes 的 403](https://wiki.agnes-ai.com/zh-Hans/docs/code) 可能与模型权限或请求策略有关，不必先重填密钥。Claude 会先检查列表第一项。Camp 配置时优先把首个 Agnes 账户中可用的[官方推荐模型](https://wiki.agnes-ai.com/zh-Hans/docs/cid4) `agnes-3.0-flash` 放在最前，保留其他选项，不会自动重试失败请求。已有列表可从「配置」核对首项，再确认更新并重启。
+
+**Codex CLI** 独立于桌面版。Windows、macOS 和 Linux 的 x64 / ARM64 均安装固定版本、校验 SHA-256 的[官方完整包](https://github.com/openai/codex/releases/tag/rust-v0.179.0)，保留 `codex-package.json`、执行服务和资源目录。Windows 安装在 `%LOCALAPPDATA%\codex`；其他系统在 `~/.local/lib` 保存包，通过 `~/.local/bin/codex` 符号链接启动。与桌面版共用配置，每次新建独立终端。旧单文件安装缺失包清单时，若 `codex --help` 提供 `--no-daemon`，Camp 用该参数启动内嵌服务，不重装、不覆盖文件。
 
 **其他平台**：Linux x64 的 `agy` 自动安装要求官方 `linux_amd64.json`、受信地址、固定版本与 SHA-512 全部匹配，并校验 ELF 架构；清单变化时先走官方指引。Linux 桌面程序由用户从官方渠道安装。无法确认发布者、位置、版本或权限时不代为启动。详见[平台矩阵](client-hub.md#当前交付范围)。
 
@@ -118,7 +138,7 @@ node "$CLI" smoke --provider github-personal --account ACCOUNT --model MODEL_ID 
 
 **升级调用归属**：老配置继续可用，不在升级时重写。要启用分客户端统计，请在「更多 → 检查并修复」核对原账户与模型，确认后为 Codex、Claude 写入各自专用密钥。`serve` 在私有状态目录生成 `vscode.key`；仅在 VS Code 原生密钥框使用其内容，不写入 JSON。不要在多个客户端复用。主密钥变更后需重新配置这些客户端。Antigravity 使用独立授权，无需填入上述密钥。移除列表项不会撤销密钥。
 
-**修改已有配置**：先保存工作并独立备份。Codex 和 Claude 在后台先「预览变更」，默认仅写入，重启需另选；出现 `CONFIG_FILE_CHANGED_SINCE_PREVIEW` 时重新核对差异。CLI `configure-codex` / `configure-claude` 写入后仍会尝试重启。以下 `BASE` 表示 `http://127.0.0.1:18189/providers/{provider}/accounts/{account}`，使用该账户目录中的原始模型 ID。
+**修改已有配置**：先保存工作并独立备份。在「配置」或「检查并修复」中核对接入摘要，需要时展开「高级配置」查看差异或取消启动。重启需额外确认；出现 `CONFIG_FILE_CHANGED_SINCE_PREVIEW` 时重新核对差异。CLI `configure-codex` / `configure-claude` 写入后仍会尝试重启。以下 `BASE` 表示 `http://127.0.0.1:18189/providers/{provider}/accounts/{account}`，使用该账户目录中的原始模型 ID。
 
 | 客户端 | 接入方式 |
 |---|---|
@@ -126,10 +146,10 @@ node "$CLI" smoke --provider github-personal --account ACCOUNT --model MODEL_ID 
 | Codex CLI | 与桌面版共用 HTTP Responses 配置，主操作为「新建会话」 |
 | Claude Desktop | 选择供应商，系统自动准备独立第三方配置，模型在 Claude Desktop 内选择 |
 | VS Code Copilot | 原生 Custom Endpoint，按协议填完整 URL，如 `BASE/v1/responses` 或 `BASE/claude/v1/messages`；只用原生 Secret Storage 保存本机密钥 |
-| Google Antigravity App | 官方 App 2.15.0+。选择路由和 Gemini 后「保存并启动」；若 App 正在运行，请保存工作并确认「保存并重启 App」。Linux 先手动退出。退出失败时不会强制结束进程 |
+| Google Antigravity App | 官方 App 2.15.0+。选择路由后「一键接入」；若 App 正在运行，请保存工作并确认重启。Linux 先手动退出。退出失败时不会强制结束进程 |
 | Google Antigravity CLI | Windows x64 / ARM64、macOS ARM64 或 Linux x64 的 `agy` 1.2.15+。快捷启动需要支持 `--no-server` 的版本和图形终端。每次打开独立会话，不关闭已有终端 |
 
-Antigravity 使用 `openai` Enterprise Gateway，仅提供支持 Chat 的 Gemini。新配置默认使用「统一 Gateway」，按 `供应商/账户/原始模型ID` 区分同名模型，不展示默认别名。也可明确指定账户并使用原始 ID。若统一目录不完整，先刷新或手动指定健康账户，不自动回退。两种模式均需要 OpenSSL。不要把 `BASE` 或 `proxy.key` 填入 Google 个人密钥设置。网关模式与 Google 登录互斥，遇到托管冲突请联系管理员。后台不会代为退出 Google 登录。
+Antigravity 使用 [Enterprise Gateway 的 `openai` 协议](https://docs.cloud.google.com/gemini/enterprise/docs/ai-developer-tools/connect-enterprise-gateway)，可选择支持 Chat Completions 的模型，包括 [Agnes 3.0 Flash](https://wiki.agnes-ai.com/zh-Hans/docs/agnes-30-flash)。明确禁用流式或工具调用的模型不可选。新配置默认使用「统一 Gateway」，按 `供应商/账户/原始模型ID` 区分同名模型，不展示默认别名。也可明确指定账户并使用原始 ID。若统一目录不完整，先刷新或手动指定健康账户，不自动回退。两种模式均需要 OpenSSL。不要把 `BASE` 或 `proxy.key` 填入 Google 个人密钥设置。网关模式与 Google 登录互斥，遇到托管冲突请联系管理员。后台不会代为退出 Google 登录。
 
 Antigravity 的「详情」显示各自的配置路径和目标。「仅保存」在 Rockfox 状态目录分别写入 `antigravity-app.json` 和 `antigravity-cli.json`，只保存供应商、账户和可选的模型 ID。替换前创建带时间戳的独立备份；「备份恢复」也能预览和恢复旧版 `.bak`。恢复不会重启客户端或修改 Google 设置。已配置后打开「配置」，不改选择即可「启动 App」「重启 App」或「新建会话」。打开抽屉不会自动启动或重启。也可使用[手动启动命令](../README.md#google-antigravity-app-and-cli)，沿用服务的 `ROCKFOX_CAMP_HOME`。桌面版启动后可关闭启动终端，交互式 CLI 保留自己的终端。
 
@@ -137,7 +157,7 @@ Antigravity 的「详情」显示各自的配置路径和目标。「仅保存�
 
 首次使用时网关在 `antigravity-https-<HTTP端口>/` 创建私有身份文件和一年有效的本机证书。此目录含私钥和授权，必须随状态私下备份，不能上传或设置系统信任。若日志提示 `ANTIGRAVITY_PORT_BUSY`，释放原 HTTPS 端口后重启服务，不能静默改端口。证书到期或需要撤销旧授权时，运行 `node "$CLI" rotate-antigravity --port 18189 --confirm`。此操作会在原端口换证并撤销全部 Antigravity 密钥，需从 Rockfox 重新启动相应客户端，不影响其他客户端或网关主密钥。
 
-验收时分别在 App 和 CLI 选择 Gemini，新建会话并核对实际回复、诊断中的供应商、账户、模型与终态。重启网关后用原客户端再次请求，确认进程和所选账户不变。命令生成或模型可见不代表推理成功。
+验收时分别在 App 和 CLI 选择目标模型，新建会话并核对实际回复、诊断中的供应商、账户、模型与终态。重启网关后用原客户端再次请求，确认进程和所选账户不变。命令生成或模型可见不代表推理成功。
 
 若选统一入口，OpenAI 基础地址使用 `http://127.0.0.1:18189/v1`，模型改用 `供应商/账户/原始模型ID`。不要把完整 ID 与固定账户地址混用。
 

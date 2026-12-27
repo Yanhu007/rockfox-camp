@@ -12,12 +12,18 @@
 
 ### Windows x64 · 本机
 
+- [x] **Dev · 与正式版并行** 2026-12-26，Windows x64 在已安装的正式版运行时执行 `npm run dev:desktop`。[独立窗口](../apps/desktop/examples/dev.rs)成功加载 Dev 工作台，仅列出 Agnes；再次执行复用同一个 Dev 窗口和服务。正式版窗口、服务进程及 `18189` 端口归属未变。未登录、未发起真实推理。
+- [x] **Dev · 直接重开** 2026-12-27，Windows x64 直接打开工作树构建的 `rockfox-camp-dev.exe`，新实例复用原 Dev 端口和账户，正式版 `18189` 进程未变。实际「继续接入」进入 Claude Desktop 确认页，计划指向 `ClaudeSetup-*.exe`，未提交安装。[临时目录回归](../test/camp-server.test.mjs)另核对重复连接复用服务、关闭非所有者不影响原实例，所有者断开释放服务。macOS 两架构及 Windows ARM64 直接重开实机验收 Hold。
 - [x] **W1 · 正式安装身份** 2026-12-25，Windows x64（系统构建 26300），已安装 [v0.1.3](https://github.com/Yanhu007/rockfox-camp/releases/tag/v0.1.3) `7973081`。安装器、主程序、卸载器均通过 Authenticode、预期证书和时间戳检查。实际载荷 72 个文件、内置 Node v24.24.0 和 4 个原生库与签名来源清单一致；未重装用户应用。
 - [x] **W2 · 服务升级与恢复** 两次正式构建的内部 CLI 归档已核对来源及载荷摘要。在独立前缀和临时状态目录运行[单包和双包演练](../test/verify-cli-package.mjs)，`5ca10cf`（0.1.2）→ `7973081`（0.1.3），验证失败恢复、正常升级、显式回退、卸载保留数据。不是 App 覆盖升级。
 - [x] **W3.1 · 窗口与跨入口任务** 2026-12-25，用 `v0.1.3` 的已安装 CLI 和正式 App 运行资源副本，分别由 CLI、App 侧代码提供 Server。[独立 WebView2 驱动](../test/verify-desktop.mjs)核对 125% 缩放、还原、重连、同一任务进度、一次模拟启动和退出后继续查询。CLI 先行时各取 20 个热态样本：菜单到可交互 P95 **68.3 ms**、窗口还原 P95 **190.1 ms**，均在建议值内。使用测试壳，不是重新安装 NSIS。
 - [ ] **W3 · 桌面交互（M3.4）** 待人工：系统输入法选词与取消、托盘键盘操作、跨屏缩放与贴靠、读屏朗读、通知实际展示与返回。设置页和工作台的自动化证据见 M3.4a–g。
 - [x] **W4.1 · 目录与只读检测** 2026-12-25，正式探测器列出六项，检出五项，Claude Desktop 未检出。探测后临时个人列表仍为空，`client-hub.json` 的实际 DACL 仅授权当前用户与 SYSTEM。逐个来源和版本见下表。
 - [x] **W4.2 · 官方制品** 2026-12-26，Windows x64 [隔离核验](../test/verify-client-artifacts.mjs)：Codex CLI `0.179.0` 的 SHA-256 与固定值及 GitHub 发行资产一致；`agy 1.6.4` 通过官方 SHA-512、Google 签名和临时目录复检。VS Code `1.151.1`、Antigravity App `2.42.0` 的安装器均通过固定 SHA-256 与发布者验签。另核对 Claude Desktop `20.3155.1` 引导程序，`Anthropic, PBC` 签名及时间戳有效。未执行安装器或下载的 CLI，未改动 W4.1 的本机安装。
+- [x] **W4.3 · Codex CLI 完整包** 2026-12-26，Windows x64 临时用户目录。同一个已验签的 `0.179.0`，仅保留 `codex.exe` 时 `app-server daemon start` 报 `this CLI has no complete local package`；使用[完整包](https://github.com/openai/codex/releases/tag/rust-v0.179.0)后启动、版本查询和停止成功。正式安装器在临时目录核对摘要、三个程序的 OpenAI 签名及包入口。旧单文件探测到 `--no-daemon`，完整包不追加。未替换日常安装或发起推理。
+- [x] **W4.4 · Antigravity CLI 非 Gemini 模型** 2026-12-26，Windows x64 用 Google 清单校验 SHA-512 和签名的 `agy 1.6.4`，隔离目录下 `--no-server models` 显示 `agnes/demo/agnes-3.0-flash`。指定该完整 ID 后，Camp 的回环 HTTPS 入口收到一次含 15 个工具的流式 Chat 请求，模拟上游收到 `agnes`、`demo` 和原始 `agnes-3.0-flash`，CLI 输出合成回复。不是 Agnes 线上推理或 App 验收。
+- [x] **W4.5 · Claude Windows 制品与检测** 2026-12-26，在 Windows x64 核验 [Claude Setup 与 MSIX](https://support.claude.com/en/articles/12622703-deploy-claude-desktop-for-windows) 的 x64、ARM64 `20.3155.1` 下载地址、摘要及 Anthropic 签名。x64 MSIX 内部 `app\Claude.exe` 签名及版本有效，在模拟 Appx 注册下识别 `Claude_pzs8sxrjxfjjc!Claude` 并拒绝错误包族。未执行安装器或注册包，ARM64 不作设备验收。
+- [x] **W4.5a · Claude Setup 下载计划纠正** 2026-12-27，Windows x64。W4.5 的预下载样本没有验证实际计划 URL。修复前计划下载 `Claude-*.exe`（284,246,176 字节），配对的却是 `ClaudeSetup-*.exe`（8,228,000 字节）的摘要，复现 `CLIENT_CHECKSUM_FAILED`。修复后直接通过[制品驱动](../test/verify-client-artifacts.mjs)从计划 URL 下载，摘要与 Anthropic 发布者验签通过。x64、ARM64 均与[官网](https://claude.com/download)各自的 `setup` 重定向和文件摘要一致，旧包仍被拒绝。没有运行安装器；ARM64 仅作制品证据。
 - [ ] **W4 · 原生客户端** 按[六客户端实机验收](#六客户端实机验收)的 Windows x64 列在获准的独立测试账户中验证接入、交互就绪及失败恢复。单独记录需本人操作的登录、密钥和原生调用。
 - [x] **W5.1 · 本地隔离混装** Windows x64 使用独立应用标识、未签名的 Release 模式候选和同一份 CLI 归档。[双顺序演练](../test/verify-desktop-package.mjs)分别验证 CLI 先装和 App 先部署，工作台可用、跟踪同一任务、移除一方后另一方仍可用、原网关身份不变。未注册系统安装项，不是 NSIS 或正式 App 覆盖升级。
 - [x] **W5.2 · Windows 一键安装（未发布）** 2026-12-26，Windows x64 未签名 NSIS 封装成功。[隔离驱动](../test/verify-windows-installer.mjs)核对首次安装、同版重装、升级和更新器重开：只显示进度，无向导按钮；替身应用只启动一次，更新参数保留。另验证 `/S`、`/P`、显式 `/R` 和拒绝降级。[封装回归](../test/release.test.mjs)检查签名工程中的钩子和图标。未修改真实安装或系统登记。
@@ -58,7 +64,7 @@
 |---|---|---|---|---|
 | ChatGPT / Codex | Store `26.1218.6710.0`，签名、注册和运行中状态已确认；本版接入、聚焦、正常重启与恢复待验 | 系统版 `26.1218.51550` 运行中；隔离制品 `26.1215.41732`。接入、聚焦、确认重启和恢复待验 | Hold | Hold |
 | Codex CLI | 已验签的 `0.131.0` 副本通过版本探测；独立新会话与恢复待验 | 隔离制品 `0.179.0` 已复检；临时用户未预装。接入、新会话和恢复待验 | Hold | Hold |
-| Claude Desktop | 标准安装位置和 Appx 未检出；[官网](https://claude.com/download)提供安装器和 Store，[MSIX](https://support.claude.com/en/articles/12622703-deploy-claude-desktop-for-windows) 也是官方渠道。x64 EXE 和 MSIX 均重定向至 `downloads.claude.ai` 的 `20.3155.1`，响应 200。安装、接入和恢复待验 | 系统版 `20.3155.1` 运行中；隔离制品 `19.39161.4`。接入、聚焦、确认重启和恢复待验 | Hold | Hold |
+| Claude Desktop | 2026-12-27 已检出官方签名的 `20.3155.1` MSIX。普通版和 `Claude-3p` 均在托盘，注册入口唤回原第三方进程并显示自定义网关欢迎页。新版探测器只读核对同一进程。已通过兼容映射跑通 `agnes-3.0-flash · Sonnet` 首轮对话与 Thinking；健康探测 1-token 修复后的复检、多轮工具、重启与恢复待验 | 系统版 `20.3155.1` 运行中；隔离制品 `19.39161.4`。接入、聚焦、确认重启和恢复待验 | Hold | Hold |
 | VS Code Copilot | 微软签名用户版 `1.151.0`、系统版 `1.143.1` 分别检出内置 `GitHub.copilot-chat` `0.79.0`、`0.71.0`，未将共存的 `1.151.1` 目录当作活动版本。扩展启用、原生建组、密钥、接入与恢复待验 | 系统版 `1.151.1` 运行中，检出内置 `GitHub.copilot-chat 0.79.0`；同版制品通过。扩展启用、原生建组、密钥、接入和恢复待验 | Hold | Hold |
 | Google Antigravity App | Google 签名 `2.43.1`，检测时未运行；接入、启动与恢复待验 | 系统版 `2.42.0` 检测时未运行，同版制品通过。接入、启动和恢复待验 | Hold | Hold |
 | Google Antigravity CLI | Google 签名的 `agy 1.6.1` 副本通过探测，`--version` 和 `--help` 核实版本与 `--no-server`；新会话与恢复待验 | `agy 1.6.4` 隔离制品已复检；临时用户未预装。接入、新会话和恢复待验 | Hold | Hold |
@@ -76,10 +82,29 @@
 - [x] **GLM · API Key 接入** Windows x64 隔离环境：[账户与网关](../test/providerAccounts.test.mjs)用模拟上游核对密钥隔离、精确路由、Responses、Messages、Chat Completions 与流式终态；[CLI](../test/camp-cli.test.mjs)核对确认和脱敏，[工作台](../test/browser.mjs)在 Chromium、WebKit 核对仅填 API Key、错误重试、更新与移除。不是原生客户端或真实上游验收。
 - [x] **GLM.1 · 仅智谱账户的统一接入** Windows x64 隔离开发版未提供 `gh`，保留原账户重启后统一目录完整，Codex 默认预览列出 3 个 Responses 模型。[双引擎回归](../test/browser.mjs)覆盖从粘贴密钥到「确认接入」；[目录回归](../test/providerAccounts.test.mjs)确认有已保存的 GitHub 默认账户、分类或缓存记录时，发现失败仍阻止写入。未发送真实推理请求。
 - [ ] **GLM · 实机验收** 待获准的智谱密钥和独立环境。Windows x64、macOS ARM64 分别验证 Codex、Claude Code 和其他指定工具的实际调用与计费归属。Windows ARM64、macOS x64 无设备时为 Hold。
+- [x] **Dev · 服务隔离与客户端切换** [双实例回归](../test/camp-server.test.mjs)在临时用户目录以模拟供应商和凭据库核对独立密钥、会话和重启复用端口，拒绝旧 GitHub 登录与系统启动项变更。共享 Codex、VS Code 文件，未确认不写；正式版 → Dev → 正式版分别确认切换，退出 Dev 不回写。[浏览器回归](../test/browser.mjs)覆盖开发标识、模型页接入、客户端配置预览、覆盖确认和 VS Code 原生密钥提示。六客户端接入和运行使用模拟安装器和启动器，不代表真实模型兼容或原生客户端验收。原生并行验证见 Windows x64；macOS ARM64、macOS x64 和 Windows ARM64 当前无对应设备，Hold。
+- [x] **Agnes · 共用接入** 2026-12-26，Windows x64 隔离环境：[账户与网关](../test/providerAccounts.test.mjs)验证系统凭据库替身、重启复用、更新失败保留原密钥、并发刷新、精确和统一路由，覆盖 Chat、Responses、Messages、图像生成及 SystemOne。[CLI](../test/camp-cli.test.mjs)验证管道输入与输出脱敏；[控制台](../test/browser.mjs)在 Chromium 和 WebKit 的 1280 / 390 视口验证添加、失败重试、更新与删除。独立 CLI 包可加载 Windows 原生凭据组件。未使用真实密钥或推理服务。
+- [x] **Agnes · Codex 协议适配** 2026-12-26，Windows x64：[隔离网关](../test/responsesChat.test.mjs)覆盖指定凭据和路由、分组工具、并行参数交错、多轮回填、截断、搜索策略和脱敏。源码及解包后的 CLI 共享载荷通过[双引擎诊断检查](../test/browser.mjs)（Chromium / WebKit，1280 / 390）。桌面内置 `codex-cli 0.180.0-alpha.5.1` 在临时目录连接本地模拟上游，收到分组只读工具 `goals.get_goal`，第二轮工具名和调用 ID 匹配，客户端收到最终文本。未接入真实 Agnes，不作桌面 App 对话验收。
+- [x] **Agnes · Codex 重连回归** 2026-12-26，Windows x64，桌面内置 CLI 连隔离模拟上游：在 `stop` 后附带空增量的用量包，修复前复现首次请求加 5 次重连，修复后一次请求正常完成。输出文字后上游返回错误或继续发送正文时只请求一次，明确报未完成。[回归用例](../test/responsesChat.test.mjs)核对计量、结束标记、异常和无工具误执行。此前实机日志没有原始尾包，不以模拟样本推定实际返回格式。
+- [x] **Agnes · Dev 手动对话** 2026-12-26，Windows x64，用户在 Codex 中确认 `agnes-3.0-flash` 只回复一次并正常结束。22:06–22:10（UTC+8）Dev 脱敏记录中 21 个 Codex 请求均成功，5 个 `stop`、16 个 `tool_calls`，均在结束原因后收到空增量用量包及 `[DONE]`。统计按请求而非对话计，专用凭据不能区分桌面版和 CLI。
+- [x] **Agnes · Codex 浏览器完成标记** 2026-12-26，Windows x64，[模拟上游](../test/responsesChat.test.mjs)覆盖 JSON 和跨分片 SSE，区分开头状态行与代码、引用、正文；桌面内置 CLI 接收一条 `commentary` 和一条 `final_answer`，最终答复文件仅含正文，全程一次请求。未替代桌面客户端实际浏览器任务验收。
+- [x] **Agnes · 跨品牌接入** 2026-12-26，Windows x64：[六客户端隔离矩阵](../test/camp-server.test.mjs)模拟 Windows x64、macOS ARM64 的目录、检测、接入、首次启动失败和无重装恢复。[双引擎](../test/browser.mjs)核对窄屏 Dev 中 Antigravity 两入口与 Claude Setup 模拟安装接续配置。[网关回归](../test/providerAccounts.test.mjs)核对真实 ID、同名双账户、显式能力拒绝、Claude SDK 查询和 Messages 路由。另核对 Codex CLI 六个官方完整归档的 SHA-256 与必要文件，非本机架构仅作制品证据。
+- [x] **Agnes · Claude 启动检查与窗口识别** 2026-12-27，Windows x64。`16:46` 两次 Claude 启动检查均对 `agnes-2.5-pro-theta` 返回上游 403；同一账户此前 `agnes-3.0-flash` 的 Messages 曾成功。备份并仅交换前两项，不代发推理。[配置回归](../test/auth-state-clients.test.mjs)覆盖同账户首项选择和显式禁用；[管理回归](../test/admin.test.mjs)覆盖密钥原生保护、导出不匹配和过期授权；[平台回归](../test/clientApps.test.mjs)模拟双进程、隐藏窗口和身份变化。[双引擎](../test/browser.mjs)确认「打开」与「更多 → 重启」分开，取消不重启。
+- [ ] **Agnes · 原生验收** Windows x64 其余项目待授权；macOS ARM64、Windows ARM64、macOS x64 无对应设备，Hold。逐平台验证系统凭据保存与重启读取、更新与移除、授权目录；实际推理另需授权，分别核对 Codex 桌面版和 CLI 的多轮工具调用、流式结束与用量、Antigravity App 和 CLI 的真实模型选择与回复，以及 Claude Desktop 的安装、显式模型列表与 Messages 会话。模拟凭据库不作为原生验收。
 - [ ] **M4.3 · 再分发审查** 核实 Node 和厂商原生库的分发条款及随附声明，特别是 `@azure/msal-node-runtime`。复核 M4.3b 的 5 个 MPL-2.0 组件的源码提供方式和 3 个组合许可，补齐所需声明并留存批准证据。清单对账不等于放行。
 - [ ] **M4.4c.14 · 云签名恢复** 单次授权、超时续跑、签后实装见 M4.4c.14a–e。待获准的签名批次中验证发起机关机后换机授权和持证人真实拒绝；不在日常回归中发起授权。
 - [ ] **M4.4 · 发布放行与撤回推荐** 中断续跑及暂停保护见 M4.4e。还须完成 M4.3，验收更高代次的签名暂停指针、回读、撤回 GitHub Latest 推荐与授权恢复。保留原件；不得用生产撤回来测试。
 - [ ] **M4.4d · CLI 独立发行与更新** 按决定暂缓。恢复后核实 npm 所有权、首发授权、OIDC、`latest` 和 CLI 独立更新；不阻塞 App，不因本清单自动发版。
+
+### 统一协议适配层
+
+[方案与边界](product-plan.md#统一协议适配层)。各阶段共用一个 Camp Server，不依赖独立代理应用。
+
+- [x] **P1 · 统一分派与原生回归** 2026-12-27，Windows x64：拆分 [dispatcher.mjs](../packages/protocols/dispatcher.mjs) 与共享 [chatCompletion.mjs](../packages/protocols/chatCompletion.mjs) / [chatTools.mjs](../packages/protocols/chatTools.mjs)，从 `server.mjs` 分离协议决策。`test/responsesChat.test.mjs`、`test/claudeCompatibility.test.mjs`、`test/server.test.mjs`、`test/providerAccounts.test.mjs` 全部通过，原生路径和 Codex → Agnes / M365 例外无回归。
+- [x] **P2 · Messages 与 Chat Completions** 2026-12-27，Windows x64：实现 [messagesToChat.mjs](../packages/protocols/messagesToChat.mjs) 与 [chatToMessages.mjs](../packages/protocols/chatToMessages.mjs)。[回归测试](../test/messagesChat.test.mjs)覆盖 JSON / SSE、系统消息、URL/Base64 图片与 `vision: false` 拒绝、Thinking（`enabled`/`adaptive`/`disabled`/`output_config.effort`/带签名块拒绝）、工具选择、并行与多轮 `tool_result`（含 `is_error`）、缓存扣减用量、截断、损坏帧和不可表示输入；不在网关执行工具、不隐式重试。
+- [x] **P3 · Claude Desktop 映射** 2026-12-27，Windows x64：实现 [claude-mapping.mjs](../packages/core/claude-mapping.mjs) 并贯通 `clients.mjs`、`admin.mjs`、Portal（`clientHub.js`、`clients.js`、`models.js`、`app.js`）与 CLI（`cli.mjs`、`apps/cli/clients.mjs`）。验证统一和指定账户路径、独立作用域凭据隔离、三个档位（`camp-claude-sonnet-4-6` / `opus-4-6` / `haiku-4-5`，计为 1 个真实模型）、`toolSearchEnabled: false`、加密密钥连续性、目标模型失效检测、原生 `/v1/models` 不泄漏别名，以及 Chromium / WebKit 双引擎（1280 / 390 + Windows Dev）回归。
+- [ ] **P4 · 原生验证** Windows x64：2026-12-27 16:58 两次 Flash 启动探测均为 200，Desktop `20.3155.1` 却移除五个 Agnes ID，内嵌 Claude Code `2.1.358` 无法选出默认模型。新方案须另验菜单、启动、首轮消息、工具回填、取消、用量和回退；实际配置、重启和计费另需授权。macOS ARM64、macOS x64、Windows ARM64 无设备时 Hold。
+- [ ] **P5 · 扩展协议对** 根据实际供应商契约补充 Messages ↔ Responses、Gemini Native；逐项核对工具、模态、流式结束和非等价行为，不宣称尚未验证的兼容性。
 
 ## 品牌命名切换
 

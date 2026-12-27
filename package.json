@@ -1,7 +1,7 @@
 {
   "name": "rockfox-camp",
   "version": "0.1.7",
-  "description": "Standalone loopback GitHub Copilot and Microsoft 365 Copilot inference gateway",
+  "description": "Standalone loopback GitHub Copilot, Microsoft 365 Copilot, Zhipu GLM and Agnes AI inference gateway",
   "type": "module",
   "license": "MIT",
   "private": true,
@@ -32,6 +32,7 @@
     "verify:cli": "node test/verify-cli-package.mjs",
     "stage:desktop": "npm run pack:cli && npm run stage:desktop:from-cli",
     "stage:desktop:from-cli": "node scripts/stage-desktop.mjs",
+    "dev:desktop": "node scripts/dev-desktop.mjs",
     "build:desktop": "npm run stage:desktop && cargo build --locked --manifest-path apps/desktop/Cargo.toml",
     "verify:desktop": "cargo build --locked --manifest-path apps/desktop/Cargo.toml --example webview && node test/verify-desktop.mjs",
     "bundle:desktop": "node scripts/bundle-desktop.mjs",
@@ -49,7 +50,8 @@
     "test:browser:quick": "node test/browser.mjs --scope quick"
   },
   "dependencies": {
-    "@azure/msal-node-extensions": "5.3.1"
+    "@azure/msal-node-extensions": "5.3.1",
+    "keytar": "7.9.0"
   },
   "devDependencies": {
     "@tauri-apps/cli": "2.13.1",

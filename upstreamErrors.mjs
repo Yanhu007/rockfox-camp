@@ -8,6 +8,8 @@ const CODES = new Set([
   'access_blocked', 'copilot_cli_entra_access_disabled',
 ]);
 const POLICY_CODES = new Set(['access_blocked', 'copilot_cli_entra_access_disabled']);
+const TOOL_TYPES = new Set(['function', 'namespace', 'web_search', 'web_search_preview', 'custom',
+  'tool_search', 'image_generation', 'code_interpreter', 'mcp', 'local_shell', 'computer_use_preview']);
 const PARAMETERS = [
   'max_output_tokens', 'max_tokens', 'temperature', 'top_p', 'top_k', 'thinking', 'budget_tokens',
   'output_config', 'effort', 'context_management', 'cache_control', 'metadata',
@@ -15,7 +17,7 @@ const PARAMETERS = [
   'anthropic-beta', 'betas', 'speed', 'service_tier', 'model', 'stream',
 ];
 
-export async function upstreamRejection(response) {
+export async function upstreamRejection(response, tools) {
   try {
     const body = await limitedJson(response, 64 * 1024);
     const error = body?.error;
@@ -28,6 +30,13 @@ export async function upstreamRejection(response) {
       .filter(value => typeof value === 'string').join(' ').slice(0, 16_384);
     const parameters = PARAMETERS.filter(name =>
       new RegExp(`(^|[^A-Za-z0-9_])${name}([^A-Za-z0-9_]|$)`, 'i').test(text));
+    if (response.status === 400 && Array.isArray(tools) && parameters.includes('tools')) {
+      const variant = /\btools\s*(?:\[(\d+)\])?\.type:\s*unknown variant\s+[`'"]?(\w+)\b/i.exec(text);
+      if (variant && TOOL_TYPES.has(variant[2])
+        && (variant[1] === undefined ? tools.some(tool => tool?.type === variant[2]) : tools[variant[1]]?.type === variant[2])) {
+        return { upstreamCode, parameters, reason: 'unsupported-parameter', rejectedToolType: variant[2] };
+      }
+    }
     const reason = /not supported|unsupported|not allowed|not permitted|extra inputs|unknown (?:field|parameter)|unrecognized/i.test(text)
       ? 'unsupported-parameter'
       : /required|must (?:be|have)|expected|invalid|greater than|less than|at least|at most/i.test(text)

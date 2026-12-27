@@ -31,12 +31,17 @@ async function fixture(t, { online = true, ...overrides } = {}) {
     await server?.close();
     await rm(home, { force: true, recursive: true });
   });
-  async function cli(args, expected = 0, variables = {}) {
+  async function cli(args, expected = 0, extra = {}) {
+    const input = typeof extra === 'string' ? extra : undefined;
+    const variables = typeof extra === 'object' && extra ? extra : {};
     let result;
-    try { result = await execute(process.execPath, [entry, ...args, '--json', '--no-input'], {
+    const command = execute(process.execPath, [entry, ...args, '--json', '--no-input'], {
       env: { ...env, ...variables }, cwd: home, timeout: 20_000,
-    }); }
+    });
+    if (input !== undefined) command.child.stdin.end(input);
+    try { result = await command; }
     catch (error) { result = error; }
+    if (input) assert(!`${result.stdout}${result.stderr}`.includes(input.trim()));
     assert.equal(result.code ?? 0, expected, `${args[0]}: ${result.stderr || result.stdout}`);
     const response = JSON.parse(result.stdout);
     assert.equal(response.ok, expected === 0);
@@ -197,6 +202,30 @@ test('CLI passes the Zhipu key only over confirmed account operations and never 
   assert.deepEqual(calls, [{ providerId: 'zhipu', account: undefined, apiKey }]);
 });
 
+test('Agnes CLI accepts a key only from a confirmed secret input channel and never echoes it', async t => {
+  const received = [];
+  const { cli } = await fixture(t, { providers: {
+    providerDefinitions: () => [{ id: 'agnes', kind: 'api-key', name: 'Agnes' }],
+    startProviderLogin: async (providerId, _signal, { apiKey, account }) => {
+      received.push({ providerId, account, apiKey });
+      return { providerId, status: 'complete', addedAccounts: account ? [] : ['first'], updatedAccount: account, apiKey };
+    },
+  } });
+  const login = ['accounts', 'login', '--provider', 'agnes'];
+  assert.equal((await cli([...login, '--key-stdin'], 4)).code, 'CONFIRMATION_REQUIRED');
+  assert.equal((await cli([...login, '--confirm'], 2)).code, 'AGNES_KEY_INPUT_REQUIRED');
+  assert.equal((await cli([...login, '--api-key', 'not-allowed'], 2)).code, 'INVALID_ARGUMENT');
+  const flags = ['--key-stdin', '--confirm'];
+  const first = await cli([...login, ...flags], 0, 'fixture-key-1\r\n');
+  assert.deepEqual(first.addedAccounts, ['first']);
+  const update = await cli(['accounts', 'reauth', '--provider', 'agnes', '--account', 'first', ...flags], 0, 'fixture-key-2');
+  assert.equal(update.updatedAccount, 'first');
+  assert.deepEqual(received, [
+    { providerId: 'agnes', account: undefined, apiKey: 'fixture-key-1' },
+    { providerId: 'agnes', account: 'first', apiKey: 'fixture-key-2' },
+  ]);
+});
+
 test('CLI discovers and compares scoped models, and sends only explicitly approved tests over all seven wires', async t => {
   const wires = {
     responses: ['/responses', { output: [{ content: [{ type: 'output_text', text: 'OK' }] }] }],
@@ -355,4 +384,13 @@ test('CLI refuses a stale VS Code plan and preserves the native key reference', 
   const result = await cli([...cmd, '--confirm']);
   assert.equal(result.modelCount, 1);
   assert.equal(JSON.parse(await readFile(file, 'utf8'))[0].apiKey, 'secret://fixture');
+  const [group] = JSON.parse(await readFile(file, 'utf8'));
+  group.models[0].url = 'http://127.0.0.1:1/v1/responses';
+  const previous = JSON.stringify([group]);
+  await writeFile(file, previous);
+  assert.equal((await cli([...cmd, '--confirm'], 4)).code, 'CONFIRMATION_REQUIRED');
+  assert.equal(await readFile(file, 'utf8'), previous);
+  const switched = await cli([...cmd, '--confirm', '--allow-replace']);
+  assert.equal(switched.backupCreated, true);
+  assert.notEqual(JSON.parse(await readFile(file, 'utf8'))[0].models[0].url, group.models[0].url);
 });

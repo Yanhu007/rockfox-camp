@@ -168,6 +168,14 @@
   vertical-align: middle;
 }
 
+#apiKeyLogin [hidden] {
+  display: none;
+}
+
+#apiKeyLogin input {
+  font-size: 16px;
+}
+
 @media (max-width: 760px) {
   .connection-row {
     grid-template-columns: auto minmax(0, 1fr);

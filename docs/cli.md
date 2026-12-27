@@ -61,7 +61,17 @@ rockfox-camp accounts cancel --provider github-personal
 rockfox-camp accounts default --provider github-personal --account octocat
 ```
 
-`accounts assign` 为待分类账户指定供应商，`accounts remove` 移除指定账户，两者都使用 `--provider` 和 `--account`。删除 GitHub 账户会让本机 `gh` 退出该账户。非交互操作需要 `--confirm`，登录只返回当前进度，用 `accounts status` 跟踪。一次性验证码仅显示在交互终端，不写入 JSON 或日志。Windows M365 更新认证时须在系统授权框选择原绑定，其他身份不会作为该账户保存。
+`accounts assign` 为待分类的 GitHub 账户指定供应商，`accounts remove` 移除指定账户，两者都使用 `--provider` 和 `--account`。删除 GitHub 账户会让本机 `gh` 退出该账户。非交互操作需要 `--confirm`，设备登录只返回当前进度，用 `accounts status` 跟踪。一次性验证码仅显示在交互终端，不写入 JSON 或日志。Windows M365 更新认证时须在系统授权框选择原绑定，其他身份不会作为该账户保存。
+
+**Agnes**：在[开发者控制台](https://platform.agnes-ai.com/)创建 API Key。运行以下命令，确认后粘贴密钥（不回显）。Camp 只读取模型目录，成功后将密钥保存到系统凭据库，并返回本机账户 ID。
+
+```sh
+rockfox-camp accounts login --provider agnes
+rockfox-camp accounts list --provider agnes
+rockfox-camp models list --provider agnes
+```
+
+更新使用 `rockfox-camp accounts reauth --provider agnes --account ACCOUNT`，把 `ACCOUNT` 换成列表中的 ID。脚本可在登录或更新命令中加 `--key-stdin --confirm`，由可信密钥管理工具通过管道传入单个密钥。不要把密钥写进命令参数。`accounts remove` 只删除本机凭据和账户目录缓存，不撤销 Agnes 平台的密钥。
 
 **智谱 GLM 只需 API Key**，个人编程套餐同样在智谱生成密钥。将密钥安全地注入本次命令的 `ZHIPU_API_KEY` 环境变量，不要放进命令参数。服务不从环境自动导入密钥。
 
@@ -99,6 +109,10 @@ rockfox-camp clients run codex-cli --action session
 ```
 
 把 `PLAN_ID`、`JOB_ID` 换成输出里的 `planId`、`job.id`。接入计划有效期 5 分钟，一次使用，服务重启后失效。`--apply` 不允许再传供应商、模型或启动偏好。普通交互直接运行 `clients connect CLIENT`；可指定 `--provider`、`--account`、`--model` 或 `--no-launch`。替换其他配置、重启已有进程须额外确认（脚本分别用 `--allow-replace`、`--allow-restart`）。`clients repair` 使用同一计划流程。
+
+`clients connect antigravity-cli` 和 `antigravity-app` 使用 Chat Completions，`clients connect claude` 使用 Messages，不按模型品牌限制接入。Claude Desktop 的显式模型列表变化后，用 `clients repair claude` 复核并更新。Windows 上安装计划若有 `release.interactive: true`，请在官方 Claude Setup 窗口完成系统授权或选择不安装 Cowork；`--no-input` 不代替系统确认。
+
+切换 VS Code 模型组的网关也需要确认替换。请先通过 `Chat: Manage Language Models` 中该组的齿轮，在原生密码框更新目标网关的 `vscode.key`，再执行 `clients connect vscode`。`--allow-replace` 只允许覆盖模型配置，不替换 VS Code 保存的密钥。
 
 交互模式会跟踪安装，非交互默认返回任务 ID，`--wait` 跟踪至终态。`jobs list` 只保留最近任务，`jobs cancel JOB_ID` 仅在可取消阶段生效。`clients install CLIENT` 仅安装；VS Code 初装后仍需在原生密码框完成建组和密钥设置，再用 `clients connect vscode` 写入模型，或 `clients verify vscode` 检测已有配置。`clients vscode-models` 查看不含密钥的模型项，`clients api` 显示通用接入地址和密钥文件位置。
 

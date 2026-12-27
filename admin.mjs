@@ -4,6 +4,9 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  CLAUDE_MODEL_LIMIT,
+  claudeExportPath,
+  claudeInferenceModels,
   configureClaude,
   configureClaudePath,
   configureCodex,
@@ -29,6 +32,7 @@ import { clientKey } from './clientIdentity.mjs';
 import { createAccountUsage } from './accountUsage.mjs';
 import { ProxyError } from './state.mjs';
 import { controlOperation, portalOperation } from './packages/contracts/operations.mjs';
+import { claudeMapping, claudeSlots, parseClaudeMapping } from './packages/core/claude-mapping.mjs';
 import { createConnectionPlans } from './packages/core/connection-plans.mjs';
 import { SERVICE_LABEL, SERVICE_NAME } from './packages/bootstrap/startup.mjs';
 import { isInferenceInRange, summarizeInferenceUsage } from './usage.mjs';
@@ -45,6 +49,7 @@ import {
   preferredModel,
   smokeRequestSpec,
   supportsAntigravity,
+  supportsClaudeMapping,
   supportsClaudeMessages,
   supportsCodexResponses,
   supportsWire,
@@ -52,8 +57,7 @@ import {
   wireForEndpoint,
 } from './capabilities.mjs';
 import {
-  isProviderId,
-  providerDefinition,
+  GITHUB_PROVIDER_IDS,
   validateProviderAccount,
 } from './providerRegistry.mjs';
 
@@ -252,6 +256,21 @@ function inspectClientEndpoint(value, url, client) {
     const parsed = new URL(value);
     if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) return null;
     const path = parsed.pathname.replace(/\/$/, '');
+    if (client === 'claude') {
+      const mapping = parseClaudeMapping(path);
+      if (mapping && mapping.path === path) {
+        return {
+          status: parsed.origin === new URL(url).origin ? 'configured' : 'different_url',
+          endpoint: `${parsed.origin}${path}`,
+          provider: mapping.provider,
+          providerAccount: mapping.account,
+          githubAccount: null,
+          model: mapping.model,
+          mapped: true,
+          mapping,
+        };
+      }
+    }
     const route = path.replace(/^\/(?:github|m365|providers\/[\w-]+)(?:\/accounts\/[\w.@-]+)?(?=\/|$)/, '');
     const valid = client === 'codex' ? route === '/v1'
       : client === 'claude' ? route === '/claude' || !path
@@ -268,7 +287,7 @@ function inspectClientEndpoint(value, url, client) {
       endpoint,
       provider,
       providerAccount,
-      githubAccount: githubAccountFromEndpoint(endpoint),
+      githubAccount: provider === 'github' || GITHUB_PROVIDER_IDS.includes(provider) ? providerAccount : null,
     };
   } catch {
     return null;
@@ -353,6 +372,26 @@ function parseClaude(text) {
 
 }
 
+async function matchesProtectedClaudeProfile(profile, target, directory, dedicatedKey) {
+  const value = profile.inferenceGatewayApiKey;
+  if (!directory || target.status !== 'configured' || typeof value !== 'string'
+    || !/^__sealed__:v1:[A-Za-z0-9+/]+={0,2}$/.test(value)
+    || (value.length - '__sealed__:v1:'.length) % 4 !== 0) return false;
+  // Desktop seals the key on first use. Check the private export for configuration
+  // continuity, never decrypt the seal or use it to attribute a request.
+  const file = await optionalFile(claudeExportPath(directory, target.provider, target.providerAccount));
+  if (file.status === 'error') throw new ProxyError(file.code, 500);
+  if (file.status !== 'present') return false;
+  const saved = JSON.parse(file.content);
+  return safeTokenEqual(saved.inferenceGatewayApiKey, dedicatedKey)
+    && saved.inferenceGatewayBaseUrl === profile.inferenceGatewayBaseUrl
+    && saved.inferenceProvider === profile.inferenceProvider
+    && saved.inferenceGatewayAuthScheme === profile.inferenceGatewayAuthScheme
+    && saved.modelDiscoveryEnabled === profile.modelDiscoveryEnabled
+    && saved.toolSearchEnabled === profile.toolSearchEnabled
+    && JSON.stringify(saved.inferenceModels) === JSON.stringify(profile.inferenceModels);
+}
+
 function parseVSCode(text, url) {
   try {
     const groups = JSON.parse(text);
@@ -420,14 +459,29 @@ async function inspectClients({ directory, home, platform, env, url, m365Support
     if (profile.status === 'present') {
       try {
         const parsed = JSON.parse(profile.content);
-        claude.attributed = parsed.inferenceGatewayApiKey === clientKey(key, 'claude');
-        claude.valid = (claude.attributed || parsed.inferenceGatewayApiKey === key)
-          && parsed.inferenceProvider === 'gateway' && parsed.inferenceGatewayAuthScheme === 'bearer'
-          && parsed.modelDiscoveryEnabled === true;
         Object.assign(claude, inspectClientEndpoint(parsed.inferenceGatewayBaseUrl, url, 'claude')
           || { error: 'INVALID_CLAUDE_PROFILE' });
-      } catch {
-        claude.error = 'INVALID_CLAUDE_PROFILE';
+        const dedicatedKey = clientKey(key, 'claude', claude.mapping?.path || '');
+        claude.credentialProtected = await matchesProtectedClaudeProfile(parsed, claude, directory, dedicatedKey);
+        claude.attributed = claude.credentialProtected ? null : safeTokenEqual(parsed.inferenceGatewayApiKey, dedicatedKey);
+        if (claude.mapped) {
+          const expectedSlots = claudeSlots(claude.mapping.raw);
+          const slotsMatch = JSON.stringify(parsed.inferenceModels) === JSON.stringify(expectedSlots);
+          if (slotsMatch) claude.modelIds = parsed.inferenceModels;
+          claude.valid = (claude.attributed || claude.credentialProtected)
+            && parsed.inferenceProvider === 'gateway' && parsed.inferenceGatewayAuthScheme === 'bearer'
+            && parsed.modelDiscoveryEnabled === false && parsed.toolSearchEnabled === false && slotsMatch;
+        } else {
+          const explicit = Array.isArray(parsed.inferenceModels) && parsed.inferenceModels.length > 0
+            && parsed.inferenceModels.length <= CLAUDE_MODEL_LIMIT && parsed.inferenceModels.every(id => typeof id === 'string' && id);
+          if (explicit) claude.modelIds = parsed.inferenceModels;
+          claude.valid = (claude.attributed || claude.credentialProtected || safeTokenEqual(parsed.inferenceGatewayApiKey, key))
+            && parsed.inferenceProvider === 'gateway' && parsed.inferenceGatewayAuthScheme === 'bearer'
+            && (explicit ? parsed.modelDiscoveryEnabled === false
+              : parsed.inferenceModels == null && parsed.modelDiscoveryEnabled === true);
+        }
+      } catch (error) {
+        claude.error = error instanceof ProxyError ? error.code : 'INVALID_CLAUDE_PROFILE';
       }
     } else if (profile.status === 'error') {
       claude.error = profile.code;
@@ -462,6 +516,9 @@ async function inspectClients({ directory, home, platform, env, url, m365Support
       id: 'claude',
       name: 'Claude Desktop',
       ...summary(claude),
+      ...(claude.credentialProtected && { credentialProtected: true }),
+      ...(claude.mapped && { mapped: true, mappedModel: claude.mapping.raw }),
+      model: claude.model || null,
       profile: claude.profile || null,
       path: displayPath(claudePath, home),
       actions: ['configure', 'preview'],
@@ -476,10 +533,11 @@ async function inspectClients({ directory, home, platform, env, url, m365Support
   ];
   return {
     clients,
+    claudeModelIds: claude.modelIds ?? null,
     vscodeBindings: vscode.bindings || [],
     restartSettings: {
       codex: [codex.selected, codex.endpoint, codex.model, codex.attributed, codex.valid, codex.catalog],
-      claude: [claude.activeId, claude.endpoint, claude.attributed, claude.valid],
+      claude: [claude.activeId, claude.endpoint, claude.credentialProtected || claude.attributed, claude.valid, claude.modelIds],
     },
     managedCatalog,
     m365AccountConfigured: m365Account.configured,
@@ -489,8 +547,9 @@ async function inspectClients({ directory, home, platform, env, url, m365Support
 
 const diagnosticFields = [
   'timestamp', 'id', 'source', 'requestSource', 'action', 'provider', 'outcome', 'phase', 'code', 'status',
-  'clientId', 'durationMs', 'bytes', 'model', 'wire', 'stream', 'providerAccount', 'githubAccount',
-  'firstTokenMs', 'modelCount', 'cacheTtlAdaptations', 'reason', 'upstreamCode', 'restartRequired', 'target',
+  'clientId', 'clientSlot', 'durationMs', 'bytes', 'model', 'wire', 'stream', 'providerAccount', 'githubAccount',
+  'upstreamWire', 'webSearchDisabled', 'finishReason', 'streamDone', 'streamTail', 'streamIssue',
+  'firstTokenMs', 'modelCount', 'cacheTtlAdaptations', 'reason', 'upstreamCode', 'rejectedToolType', 'restartRequired', 'target',
 ];
 
 function diagnosticRecord(record) {
@@ -504,7 +563,7 @@ function diagnosticRecord(record) {
       if (Number.isFinite(record.usage[key])) result.usage[key] = record.usage[key];
     }
   }
-  for (const key of ['parameters', 'clients']) {
+  for (const key of ['parameters', 'clients', 'omittedOptions']) {
     if (Array.isArray(record[key])) result[key] = record[key].filter(value => typeof value === 'string');
   }
   return result;
@@ -573,7 +632,9 @@ export function createAdminConsole({
   antigravityLauncher,
   clientHubOptions,
   system,
+  development = false,
 }) {
+  const sessionCookie = development ? `${SESSION_COOKIE}_dev` : SESSION_COOKIE;
   const hub = createClientManager({ ...clientHubOptions, directory, home, platform, env });
   const startedAt = new Date().toISOString();
   const sessions = new Map();
@@ -588,6 +649,7 @@ export function createAdminConsole({
   const systemSupported = platform === 'win32' || platform === 'darwin';
   let changingStartup = false;
   async function loginStartup() {
+    if (development) return { status: 'disabled', canChange: false, issue: 'DEV_OPERATION_DISABLED' };
     if (!systemSupported) return { status: 'unsupported', canChange: false };
     if (!system) return { status: 'unknown', canChange: false, issue: 'STANDALONE_RUNTIME_REQUIRED' };
     try {
@@ -650,7 +712,8 @@ export function createAdminConsole({
       defaultAccount: null,
       accounts: [],
       unassignedAccounts: [],
-      error: provider === 'm365' ? 'M365_LOGIN_REQUIRED' : 'GITHUB_LOGIN_REQUIRED',
+      error: provider === 'm365' ? 'M365_LOGIN_REQUIRED'
+        : provider === 'agnes' ? 'AGNES_LOGIN_REQUIRED' : 'GITHUB_LOGIN_REQUIRED',
     };
   };
 
@@ -780,7 +843,7 @@ export function createAdminConsole({
 
   const validSession = req => {
     pruneSessions();
-    const token = cookies(req.headers.cookie).get(SESSION_COOKIE);
+    const token = cookies(req.headers.cookie).get(sessionCookie);
     for (const [candidate, expiresAt] of sessions) {
       if (expiresAt > Date.now() && safeTokenEqual(token, candidate)) return true;
     }
@@ -795,7 +858,7 @@ export function createAdminConsole({
       const oldest = sessions.keys().next().value;
       sessions.delete(oldest);
     }
-    res.setHeader('Set-Cookie', `${SESSION_COOKIE}=${token}; HttpOnly; SameSite=Strict; `
+    res.setHeader('Set-Cookie', `${sessionCookie}=${token}; HttpOnly; SameSite=Strict; `
       + `Path=/admin; Max-Age=${SESSION_TTL / 1000}`);
   };
 
@@ -812,7 +875,8 @@ export function createAdminConsole({
       const matches = record => record.provider === id
         && (record.providerAccount || record.githubAccount) === name
         && (!account.configuredAt
-          || Date.parse(record.timestamp) - (record.durationMs || 0) >= Date.parse(account.configuredAt));
+          || Date.parse(record.timestamp) - (record.durationMs || 0) >= Date.parse(account.configuredAt))
+        && (!account.verifiedAt || record.timestamp >= account.verifiedAt);
       const auditCatalog = records.findLast(record => matches(record) && record.action === 'models');
       const snapshotTime = Date.parse(snapshot?.lastAttemptAt || snapshot?.checkedAt || '');
       const auditTime = Date.parse(auditCatalog?.timestamp || '');
@@ -927,8 +991,9 @@ export function createAdminConsole({
       accounts: summarizedAccounts,
       unassignedAccounts: accounts?.unassignedAccounts || [],
       platformNote: !available
-        ? '当前平台不支持 M365 Copilot。'
-        : usesApiKey ? '密钥保存在本机私有目录。内置模型目录不代表已验证密钥或模型权限。'
+        ? '当前平台不支持 Microsoft 365 Copilot。'
+        : definition.id === 'zhipu' ? '密钥保存在本机私有目录。内置模型目录不代表已验证密钥或模型权限。'
+        : definition.kind === 'api-key' ? 'API Key 保存在本机系统凭据库中。'
         : definition.kind === 'github'
           ? `复用 ${definition.host} 的 gh Keychain 凭据，不读取注入令牌。`
           : '使用 Microsoft Native Broker，访问令牌不落盘。',
@@ -1160,7 +1225,8 @@ export function createAdminConsole({
       if (error && typeof error === 'object' && !error.phase) error.phase = 'catalog_precheck';
       throw error;
     }
-    const spec = smokeRequestSpec(wire, model);
+    const owner = provider === 'unified' ? selected.provider : provider;
+    const spec = smokeRequestSpec(wire, model, owner);
     const path = `${scopedGatewayBase(provider, providerAccount)}/v1/${spec.route}`;
     let result;
     let requestId;
@@ -1173,7 +1239,7 @@ export function createAdminConsole({
       if (error && typeof error === 'object') error.phase = 'inference';
       throw error;
     }
-    const ok = validateSmokePayload(wire, result);
+    const ok = validateSmokePayload(wire, result, owner);
     if (!ok) {
       const error = new ProxyError('SMOKE_INVALID_RESPONSE', 502);
       error.phase = 'response_validation';
@@ -1207,6 +1273,16 @@ export function createAdminConsole({
     },
   });
 
+  const claudeNativeModels = (candidates, provider) => candidates.filter(item =>
+    (provider === 'unified' ? item.provider : provider) !== 'agnes' && supportsClaudeMessages(item));
+
+  const preferredMappedClaudeModel = models => {
+    if (!models.length) return null;
+    const first = models[0];
+    const flash = first.providerAccount ? `agnes/${first.providerAccount}/agnes-3.0-flash` : 'agnes-3.0-flash';
+    return models.find(item => item.id === flash) || first;
+  };
+
   const prepareConfiguration = async (runtime, body, currentClient) => {
     const { client, provider, githubAccount } = body;
     let { model } = body;
@@ -1214,15 +1290,19 @@ export function createAdminConsole({
     if (!validProvider(provider)) throwAdmin('INVALID_PROVIDER');
     if (client === 'vscode') throwAdmin('VSCODE_MANUAL_SECRET_REQUIRED', 409);
     if (!['codex', 'claude'].includes(client)) throwAdmin('INVALID_CLIENT');
-    if (client === 'codex' && model != null && (typeof model !== 'string' || !model)) throwAdmin('MODEL_REQUIRED');
+    if (model != null && (typeof model !== 'string' || !model)) throwAdmin('MODEL_REQUIRED');
     if (client === 'claude' && !directory) throwAdmin('ADMIN_STATE_DIRECTORY_REQUIRED', 503);
     if (githubAccount && body.providerAccount && githubAccount !== body.providerAccount) {
+      throwAdmin('AMBIGUOUS_PROVIDER_ACCOUNT');
+    }
+    if (client === 'claude' && provider === 'agnes' && !providerAccount) {
       throwAdmin('AMBIGUOUS_PROVIDER_ACCOUNT');
     }
     const catalog = await queryModels(runtime, provider, providerAccount);
     assertCompleteCatalog(catalog);
     const candidates = catalog.data.filter(item => provider !== 'unified' || !item.isDefaultAlias);
     let modelChange;
+    let claudeCatalog = catalog.data;
     if (client === 'codex' && model == null) {
       const current = currentClient ?? (await inspectLocalClients(runtime)).clients.find(row => row.id === client);
       const compatible = candidates.filter(supportsCodexResponses);
@@ -1233,11 +1313,34 @@ export function createAdminConsole({
     if (client === 'codex' && !candidates.some(item => item.id === model && supportsCodexResponses(item))) {
       throwAdmin('LIVE_RESPONSES_MODEL_REQUIRED', 409);
     }
-    if (client === 'claude' && !candidates.some(supportsClaudeMessages)) {
-      throwAdmin('LIVE_CLAUDE_MESSAGES_MODEL_REQUIRED', 409);
+    if (client === 'claude') {
+      const native = claudeNativeModels(candidates, provider);
+      const mapped = candidates.filter(item => supportsClaudeMapping(item, provider));
+      if (model != null) {
+        if (mapped.some(item => item.id === model)) {
+          // Keep explicit mapped Agnes model.
+        } else if (native.some(item => item.id === model)) {
+          model = null;
+        } else {
+          throwAdmin('LIVE_CLAUDE_MESSAGES_MODEL_REQUIRED', 409);
+        }
+      } else {
+        const current = currentClient ?? (await inspectLocalClients(runtime)).clients.find(row => row.id === client);
+        const sameRoute = current?.provider === provider && current?.providerAccount === providerAccount;
+        if (provider === 'agnes' || !native.length || (sameRoute && current?.mapped)) {
+          if (!mapped.length) throwAdmin('LIVE_CLAUDE_MESSAGES_MODEL_REQUIRED', 409);
+          const original = sameRoute && current?.mapped ? current.model : null;
+          model = mapped.find(item => item.id === original)?.id ?? preferredMappedClaudeModel(mapped)?.id;
+          if (original && original !== model && model) modelChange = { previous: original, next: model };
+        } else {
+          model = null;
+        }
+      }
+      if (!model) claudeCatalog = native;
     }
     const options = { client, url: runtime.url, directory, provider, providerAccount, home, platform, env,
-      model: client === 'codex' ? model : null, catalog: catalog.data };
+      model: client === 'codex' || client === 'claude' ? (model ?? null) : null,
+      catalog: client === 'claude' ? claudeCatalog : catalog.data };
     const plan = await planClientConfiguration(options);
     if (modelChange) plan.modelChange = modelChange;
     plan.expectedHashes.selection = createHash('sha256')
@@ -1306,12 +1409,13 @@ export function createAdminConsole({
       }
     }
     const configure = client === 'codex' ? configureCodex : configureClaude;
-    const result = await configure({ ...options, key: clientKey(key, client) });
+    const claudeScope = client === 'claude' && model ? claudeMapping(provider, providerAccount, model).path : '';
+    const result = await configure({ ...options, key: clientKey(key, client, claudeScope) });
     const execution = action ? await applyDesktopLifecycle(client, action, installation)
       : { outcome: 'saved', ...(lifecycle.issue ? { code: lifecycle.issue } : {}) };
     return {
       outcome: 'success', client, provider, providerAccount,
-      ...(client === 'codex' ? { model, catalogWritten: Boolean(result.catalogPath) } : {}),
+      ...(client === 'codex' ? { model, catalogWritten: Boolean(result.catalogPath) } : model ? { model } : {}),
       backupCreated: Boolean(result.backup),
       lifecycle: execution,
       restarted: execution.outcome === 'restarted',
@@ -1412,7 +1516,7 @@ export function createAdminConsole({
     ])).digest('hex');
     return {
       catalog, target, summary: { client: 'vscode', provider, account, action: 'configure', launch: false,
-        modelCount: models.length, models, revision,
+        modelCount: models.length, models, revision, conflict: Boolean(target.conflict),
         targetGroup: { ready: target.ready, groupName: target.groupName, path: displayPath(target.path, home) } },
     };
   }
@@ -1422,6 +1526,8 @@ export function createAdminConsole({
     return clientOperation('vscode', async () => {
       const { catalog, target, summary } = await vscodePlan(runtime, body);
       if (body.revision && body.revision !== summary.revision) throwAdmin('CONFIG_TARGET_CHANGED_SINCE_PREVIEW', 409);
+      if (summary.conflict && body.replace !== true) throwAdmin('CLIENT_REPLACE_CONFIRMATION_REQUIRED', 409);
+      if (summary.conflict && !body.revision) throwAdmin('CONFIG_PREVIEW_REQUIRED', 409);
       const { provider, account } = summary;
       const written = await configureVSCode({
         home, platform, env, url: runtime.url, provider, providerAccount: account, catalog: catalog.data, expectedHash: target.hash,
@@ -1448,8 +1554,9 @@ export function createAdminConsole({
         return { summary: { client, action: 'install', release, revision: release.revision, launch: false } };
       }
       const current = (await inspectLocalClients(runtime)).clients.find(row => row.id === client);
-      const provider = body.provider ?? current.provider ?? 'unified';
-      const account = body.provider ? body.account : current.providerAccount;
+      const reuse = body.provider === undefined && current.status === 'configured';
+      const provider = reuse ? current.provider : body.provider ?? 'unified';
+      const account = reuse ? current.providerAccount : body.account;
       return vscodePlan(runtime, { provider, account });
     }
     const session = client === 'antigravity-cli' ? 'cli' : client === 'antigravity-app' ? 'app' : null;
@@ -1487,7 +1594,7 @@ export function createAdminConsole({
       const current = inspection.clients.find(row => row.id === configClient);
       if (current.error) throwAdmin(current.error, 409);
       conflict = current.conflict;
-      const reuse = body.provider === undefined && ['configured', 'different_url'].includes(current.status);
+      const reuse = body.provider === undefined && current.status === 'configured';
       const provider = reuse ? current.provider : body.provider ?? 'unified';
       const account = reuse ? current.providerAccount : body.account ?? null;
       if (provider === 'unified' && account) throwAdmin('AMBIGUOUS_PROVIDER_ACCOUNT');
@@ -1498,11 +1605,20 @@ export function createAdminConsole({
       }, current);
       const { plan, candidates } = prepared;
       target = { provider, account, model: plan.model };
-      choices = candidates.filter(configClient === 'codex' ? supportsCodexResponses : supportsClaudeMessages).map(m => m.id);
-      unchanged = current.status === 'configured' && current.attributed && !current.configurationIssue
+      const native = configClient === 'claude' ? claudeNativeModels(candidates, provider) : [];
+      const mapped = configClient === 'claude' ? candidates.filter(item => supportsClaudeMapping(item, provider)) : [];
+      const explicitModels = configClient === 'claude' && !plan.mappedSlots ? claudeInferenceModels(native) : null;
+      choices = configClient === 'claude'
+        ? (plan.mappedSlots ? mapped.map(m => m.id) : explicitModels ?? native.map(m => m.id))
+        : candidates.filter(supportsCodexResponses).map(m => m.id);
+      unchanged = current.status === 'configured' && (current.attributed || current.credentialProtected === true) && !current.configurationIssue
         && current.catalogSync !== 'manual'
         && current.provider === provider && current.providerAccount === account
-        && (configClient === 'claude' || current.model === plan.model);
+        && (configClient === 'claude'
+          ? (plan.mappedSlots
+            ? current.mapped === true && current.model === plan.model
+            : !current.mapped && JSON.stringify(inspection.claudeModelIds) === JSON.stringify(explicitModels))
+          : current.model === plan.model);
       if (!unchanged) files = plan.targetFiles.map(f => ({ path: displayPath(f.rawPath, home), diff: f.diffPreview }));
       if (!codexCli && unchanged && running) pending = await observeSettings(client, item.installation, inspection);
       proof = plan.expectedHashes;
@@ -1519,8 +1635,10 @@ export function createAdminConsole({
       client, target, proof, running, conflict, unchanged, action, launch, release?.revision,
       desktop?.revision, item.installation.version, item.installation.path,
     ])).digest('hex');
-    const modelCount = choices.filter(Boolean).length;
+    const modelCount = prepared?.plan.mappedSlots ? 1 : choices.filter(Boolean).length;
     return { summary: { client, ...target, running, conflict, unchanged, choices, modelCount, files, release, revision,
+      ...(prepared?.plan.explicitModelList && { explicitModelList: true }),
+      ...(prepared?.plan.mappedSlots && { mappedModel: prepared.plan.mappedModel, mappedSlots: prepared.plan.mappedSlots }),
       action, launch, issue, modelChange: prepared?.plan.modelChange }, prepared, session, proof, desktop, installation: item.installation };
   }
   async function connect(runtime, body) {
@@ -1534,7 +1652,7 @@ export function createAdminConsole({
       if (launch !== summary.launch) throwAdmin('CLIENT_STATE_CHANGED', 409);
       const restart = launch && summary.action === 'restart';
       if (restart && body.restart !== true) throwAdmin('CLIENT_RESTART_CONFIRMATION_REQUIRED', 409);
-      const apply = async () => {
+      const apply = async installed => {
         if (session) {
           await observeBeforeWrite(runtime, client);
           return antigravity.configure(runtime, {
@@ -1571,19 +1689,20 @@ export function createAdminConsole({
           if (JSON.stringify(checked.plan.expectedHashes) !== JSON.stringify(proof)) {
             throwAdmin('CONFIG_TARGET_CHANGED_SINCE_PREVIEW', 409);
           }
-          if (!launch) return { outcome: 'saved', ...(summary.issue ? { code: summary.issue } : {}) };
+          if (!launch || installed?.running) return { outcome: 'saved', ...(summary.issue ? { code: summary.issue } : {}) };
           return applyDesktopLifecycle(client, summary.action, summary.release ? undefined : installation);
         }
         const configured = await configureClient(runtime, {
           client, confirm, expectedHashes: proof, provider: summary.provider,
           providerAccount: summary.account, model: summary.model,
-        }, summary.release ? undefined : prepared, { action: launch ? summary.action : null,
+        }, summary.release ? undefined : prepared, { action: launch && !installed?.running ? summary.action : null,
           revision: desktop?.revision, afterInstall: Boolean(summary.release) });
+        if (installed?.running) return { outcome: 'saved', code: 'CLIENT_RESTART_CONFIRMATION_REQUIRED' };
         return configured.lifecycle;
       };
       if (summary.release) {
         const job = await hub.start({ client, revision: summary.release.revision, confirm: true },
-          () => clientOperation(client, apply, true));
+          installed => clientOperation(client, () => apply(installed), true));
         return { job };
       }
       const result = await apply();
@@ -1630,7 +1749,17 @@ export function createAdminConsole({
       return { modelCount: compatible.size, unavailableModels, issue: compatible.size ? null : 'MODEL_NOT_FOUND' };
     }
     const list = await models(info.provider, info.providerAccount);
-    const compatible = list.filter(keyId === 'codex' ? supportsCodexResponses : supportsClaudeMessages);
+    if (keyId === 'claude' && info.mapped) {
+      const target = list.find(item => item.id === info.model && supportsClaudeMapping(item, info.provider));
+      return { modelCount: target ? 1 : 0, issue: target ? info.configurationIssue : 'MODEL_NOT_FOUND' };
+    }
+    const compatible = keyId === 'codex'
+      ? list.filter(supportsCodexResponses)
+      : claudeNativeModels(list, info.provider);
+    if (keyId === 'claude' && compatible.length
+      && JSON.stringify(inspection.claudeModelIds) !== JSON.stringify(claudeInferenceModels(compatible))) {
+      return { modelCount: compatible.length, issue: 'CLAUDE_MODEL_LIST_CHANGED' };
+    }
     const missing = !compatible.length || (keyId === 'codex' && !compatible.some(item => item.id === info.model));
     return { modelCount: compatible.length, issue: missing ? 'MODEL_NOT_FOUND' : info.configurationIssue };
   }
@@ -1646,7 +1775,8 @@ export function createAdminConsole({
     const { issue } = await desktopAvailability(scoped, keyId, clientCatalogs(runtime));
     if (issue) throwAdmin(issue, 409);
     const current = await inspectLocalClients(runtime);
-    const target = snapshot => keyId === 'vscode' ? snapshot.vscodeBindings : snapshot.clients.find(row => row.id === keyId);
+    const target = snapshot => keyId === 'vscode' ? snapshot.vscodeBindings
+      : keyId === 'claude' ? snapshot.restartSettings.claude : snapshot.clients.find(row => row.id === keyId);
     if (JSON.stringify(target(current)) !== JSON.stringify(target(inspection))) throwAdmin('CLIENT_STATE_CHANGED', 409);
   }
 
@@ -1708,6 +1838,7 @@ export function createAdminConsole({
     const accountsByProvider = new Map(accounts.map(item => [item.providerId, item]));
     const summaries = {
       gateway: {
+        ...(development && { development: true }),
         status: runtime.closing ? 'degraded' : 'running',
         url: runtime.url,
         adminUrl: `${runtime.url}/admin`,
@@ -1729,9 +1860,9 @@ export function createAdminConsole({
         timeoutMs,
       },
       storage: {
-        stateDirectory: displayPath(directory, home) || '仅内存测试状态',
-        serviceName: SERVICE_NAME,
-        startupName: platform === 'darwin' ? SERVICE_LABEL : platform === 'win32' ? SERVICE_NAME : null,
+        stateDirectory: development ? directory : displayPath(directory, home) || '仅内存测试状态',
+        serviceName: development ? 'Rockfox Camp Dev' : SERVICE_NAME,
+        startupName: development ? null : platform === 'darwin' ? SERVICE_LABEL : platform === 'win32' ? SERVICE_NAME : null,
         runtimeDirectory: displayPath(import.meta.dirname, home),
         canOpenDirectory: systemSupported && Boolean(system && directory),
         ...(platform === 'win32' ? {
@@ -1758,6 +1889,10 @@ export function createAdminConsole({
   const execute = async ({ id, method }, body, runtime, localControl = false) => {
     if (method !== 'GET' && runtime.closing) {
       throwAdmin('GATEWAY_ADMISSION_STOPPED', 503);
+    }
+    if (development && (id.startsWith('legacy.github.')
+      || id === 'quota' || id.startsWith('billing.') || id === 'service.startup.set' || id === 'system.openDirectory')) {
+      throwAdmin('DEV_OPERATION_DISABLED', 403);
     }
     const force = body.refresh === true || body.refresh === 'true';
     if (id === 'overview') return state(runtime);
@@ -1823,12 +1958,19 @@ export function createAdminConsole({
       const options = account ? { account } : {};
       const usesApiKey = definitionById.get(body.provider).kind === 'api-key';
       if (usesApiKey) {
+        if (body.provider === 'agnes') {
+          controlOperation(id, body);
+          if (safeTokenEqual(body.apiKey, key)
+            || ['codex', 'claude', 'vscode'].some(client => safeTokenEqual(body.apiKey, clientKey(key, client)))) {
+            throwAdmin('INVALID_AGNES_API_KEY');
+          }
+        }
         options.apiKey = body.apiKey;
       } else if (body.apiKey !== undefined) {
         throwAdmin('INVALID_OPERATION_INPUT');
       }
       const result = await providers.startProviderLogin(body.provider, AbortSignal.timeout(20_000), options);
-      if (usesApiKey) {
+      if (usesApiKey || result.mode === 'api-key') {
         accountCache.clear();
         providerChecks.delete(body.provider);
       }

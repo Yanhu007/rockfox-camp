@@ -1,4 +1,5 @@
 import { setTimeout as delay } from 'node:timers/promises';
+import { stdin } from 'node:process';
 import { ProxyError } from '../../state.mjs';
 import { statusLabel } from '../../admin/modules/format.js';
 
@@ -33,6 +34,17 @@ function publicFlow(flow) {
   return { id, providerId, status, mode, addedAccounts, updatedAccount, error, browserOpened, codeCopied };
 }
 
+async function readApiKey(context) {
+  if (!context.values['key-stdin']) return context.askSecret('Agnes API Key（输入不显示）：');
+  if (stdin.isTTY) throw new ProxyError('AGNES_KEY_INPUT_REQUIRED', 400);
+  let value = '';
+  for await (const chunk of stdin) {
+    if (value.length + chunk.length > 1026) throw new ProxyError('INVALID_AGNES_API_KEY', 400);
+    value += chunk;
+  }
+  return value.trim();
+}
+
 async function login(context) {
   const { call, interactive, confirm, progress } = context;
   const selected = await target(context, context.name === 'accounts reauth');
@@ -46,8 +58,14 @@ async function login(context) {
     await confirm(`将智谱 API Key 保存到本机私有文件${selected.account ? `并替换 ${selected.account}` : ''}？保存不发送推理请求。`);
     return publicFlow(await call('accounts.login', { ...selected, apiKey, confirm: true }));
   }
-  await confirm(`开始 ${selected.provider} ${selected.account ? `账户 ${selected.account} 的重新授权` : '登录'}？将打开系统授权界面。`);
-  let flow = await call('accounts.login', { ...selected, confirm: true });
+  const keyLogin = selected.provider === 'agnes';
+  if (!keyLogin && context.values['key-stdin']) throw new ProxyError('INVALID_ARGUMENT', 400);
+  await confirm(keyLogin
+    ? `从 https://platform.agnes-ai.com/ 创建 API Key。确认查询模型目录并${selected.account ? `替换 ${selected.account} 的密钥` : '保存到系统凭据库'}？`
+    : `开始 ${selected.provider} ${selected.account ? `账户 ${selected.account} 的重新授权` : '登录'}？将打开系统授权界面。`);
+  let flow = await call('accounts.login', {
+    ...selected, ...(keyLogin && { apiKey: await readApiKey(context) }), confirm: true,
+  });
   const initialId = flow.id;
   let shown;
   while (interactive && ['starting', 'waiting'].includes(flow.status)) {
@@ -69,8 +87,9 @@ function mutation(verb, question) {
     help: question, flags: 'provider account confirm', ops: ['accounts.list', `accounts.${verb}`],
     async run(context) {
       const selected = await target(context, true);
-      const warning = verb === 'remove' && !['m365', 'zhipu'].includes(selected.provider)
-        ? '这会让本机 gh 退出该账户，其他工具也会受影响。' : '';
+      const warning = verb !== 'remove' || ['m365', 'zhipu'].includes(selected.provider) ? ''
+        : selected.provider === 'agnes' ? '将删除系统凭据库中的 API Key，不在 Agnes 平台撤销密钥。'
+          : '这会让本机 gh 退出该账户，其他工具也会受影响。';
       await context.confirm(`${selected.provider} / ${selected.account}：${question}？${warning}`);
       return context.call(`accounts.${verb}`, { ...selected, confirm: true });
     },
@@ -81,7 +100,8 @@ function mutation(verb, question) {
 const loginOps = ['accounts.list', 'accounts.login', 'accounts.status'];
 const formatFlow = flow => flow.mode === 'api-key' && flow.status === 'complete'
   ? `${flow.providerId} / ${flow.updatedAccount || flow.addedAccounts[0]} · 密钥已保存，推理未验证`
-  : `${flow.providerId} · ${flow.status}${flow.error ? ` · ${flow.error}` : ''}`;
+  : [flow.providerId, flow.updatedAccount || flow.addedAccounts?.join('、'), flow.status, flow.error]
+    .filter(Boolean).join(' · ');
 export const accountCommands = {
   'providers list': {
     help: '列出供应商及本机支持状态', ops: ['overview'],
@@ -97,10 +117,10 @@ export const accountCommands = {
     format: formatAccounts,
   },
   'accounts login': {
-    help: '添加账户。智谱从 ZHIPU_API_KEY 读取密钥',
-    flags: 'provider confirm', ops: loginOps, run: login, format: formatFlow,
+    help: '添加账户。智谱从 ZHIPU_API_KEY 读取密钥；Agnes 可用 --key-stdin 从管道读取密钥',
+    flags: 'provider key-stdin confirm', ops: loginOps, run: login, format: formatFlow,
   },
-  'accounts reauth': { help: '更新指定账户的认证', flags: 'provider account confirm', ops: loginOps, run: login, format: formatFlow },
+  'accounts reauth': { help: '更新指定账户的认证', flags: 'provider account key-stdin confirm', ops: loginOps, run: login, format: formatFlow },
   'accounts status': {
     help: '查看登录进度', flags: 'provider', ops: ['accounts.list', 'accounts.status'],
     run: async context => publicFlow(await context.call('accounts.status', await target(context, false))),

@@ -29,6 +29,17 @@ struct Endpoint {
 #[derive(Default)]
 struct Portal(Mutex<Option<Endpoint>>);
 
+fn development(app: &AppHandle) -> bool {
+    app.config().identifier.starts_with("com.rockfox.camp.dev.")
+}
+
+fn app_title(app: &AppHandle) -> &str {
+    app.config()
+        .product_name
+        .as_deref()
+        .unwrap_or("Rockfox Camp")
+}
+
 const RECOVERY: &str = if cfg!(windows) {
     "http://tauri.localhost"
 } else {
@@ -89,7 +100,7 @@ fn portal_url(reply: &Value) -> Result<Endpoint, String> {
     })
 }
 
-fn node(runtime: &Path) -> Command {
+pub fn node(runtime: &Path) -> Command {
     let mut command = Command::new(runtime.join(if cfg!(windows) { "node.exe" } else { "node" }));
     #[cfg(windows)]
     {
@@ -143,6 +154,10 @@ async fn connect(
     if window.label() != "main" || !window.url().is_ok_and(|url| recovery(&url)) {
         return Err("NOT_RECOVERY_PAGE".into());
     }
+    let dev = development(window.app_handle());
+    if dev && start {
+        return Err("DEV_SERVER_REQUIRED".into());
+    }
     updates::ready(window.app_handle()).await;
     let runtime = window
         .path()
@@ -169,8 +184,19 @@ async fn connect(
         .await
         .map_err(|_| "RUNTIME_UNAVAILABLE")?;
     }
-    let endpoint = portal_url(&reply?)?;
-    let url = endpoint.url.clone();
+    let endpoint = match reply.and_then(|value| portal_url(&value)) {
+        Err(code) if dev && code == "SERVER_NOT_RUNNING" => {
+            return Err("DEV_SERVER_REQUIRED".into())
+        }
+        result => result?,
+    };
+    let mut url = endpoint.url.clone();
+    if dev {
+        if std::env::var("CAMP_DEV_INSTANCE").as_deref() != Ok(endpoint.instance.as_str()) {
+            return Err("DEV_SERVER_REQUIRED".into());
+        }
+        url.set_fragment(Some("connections"));
+    }
     #[cfg(any(windows, target_os = "macos"))]
     titlebar::authorize(&window, &url)?;
     *window
@@ -227,7 +253,7 @@ fn install_tray(app: &tauri::App) -> tauri::Result<()> {
     let menu = menu::initial(app.handle())?;
     app.manage(Mutex::new(menu.clone()));
     TrayIconBuilder::with_id("camp")
-        .tooltip("Rockfox Camp")
+        .tooltip(app_title(app.handle()))
         .icon_templated(tray_icon())
         .menu(&menu)
         .show_menu_on_left_click(cfg!(target_os = "macos"))
@@ -264,6 +290,14 @@ pub fn build(
     context: tauri::Context<tauri::Wry>,
     send: fn(&AppHandle, &str),
 ) -> tauri::Result<tauri::App> {
+    let menu_name = format!(
+        "{} Menu",
+        context
+            .config()
+            .product_name
+            .as_deref()
+            .unwrap_or("Rockfox Camp")
+    );
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _| {
             if !args.iter().any(|arg| arg == "--menu-only") {
@@ -272,7 +306,7 @@ pub fn build(
         }))
         .plugin(
             tauri_plugin_autostart::Builder::new()
-                .app_name("Rockfox Camp Menu")
+                .app_name(menu_name)
                 .arg("--menu-only")
                 .build(),
         )
@@ -326,7 +360,7 @@ pub fn build(
                 builder
             };
             builder
-                .title("Rockfox Camp")
+                .title(app_title(app.handle()))
                 .visible(!menu_only)
                 .focused(!menu_only)
                 .inner_size(1160.0, 780.0)

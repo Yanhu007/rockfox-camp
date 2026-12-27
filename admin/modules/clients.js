@@ -57,7 +57,7 @@ export function clientEntries({ clients, antigravity, storage }) {
       error,
       provider: saved?.provider,
       providerAccount: saved?.account,
-      model: saved && (saved.model || '全部兼容的 Gemini 模型'),
+      model: saved && (saved.model || '全部兼容的 Chat Completions 模型'),
       path: `${storage.stateDirectory}/antigravity-${client}.json`,
     })),
   ];
@@ -107,6 +107,8 @@ export function renderClientRows(entries, providerName) {
           <summary aria-label="${esc(client.name)} 的更多操作" title="更多操作">•••</summary>
           <div>
             ${pendingRestart && !lifecycleIssue(installation, 'open') ? `<button data-action="client-run" data-run="open" data-client="${id}">打开</button>` : ''}
+            ${!pendingRestart && installation.running && client.lifecycle?.action === 'restart' && client.status === 'configured' && !client.issue
+              ? `<button data-action="client-restart" data-client="${id}">重启</button>` : ''}
             <button data-action="client-details" data-client="${id}">查看详情</button>
             ${(attention && !pendingRestart) || client.status !== 'configured' || client.attributed === false || client.catalogSync === 'manual'
               ? `<button data-action="hub-repair" data-client="${id}">检查并修复</button>` : ''}
@@ -134,7 +136,7 @@ export function antigravityGuide({ targets, target, plan, loading, error, gatewa
   }
   const choices = plan.choices;
   const selected = choices.find(item => item.model === model);
-  const picker = clientModelPicker('antigravityModel', '允许使用的 Gemini 模型',
+  const picker = clientModelPicker('antigravityModel', '允许使用的 Chat Completions 模型',
     choices.map(item => item.model).filter(Boolean), model, {
       required: !selected, emptyLabel: choices.some(item => !item.model) ? `全部 ${choices.length - 1} 个兼容模型` : '',
     });
@@ -150,7 +152,7 @@ export function antigravityGuide({ targets, target, plan, loading, error, gatewa
     ${codeBlock(`node cli.mjs antigravity --client ${client} ${args}${app ? '' : ' -- --no-server'}`)}</details>` : '';
   const allModels = choices.some(item => !item.model);
   const body = `${intro}${selected ? `<details class="hub-advanced" ${showModelOptions ? 'open' : ''}>
-      <summary>${model ? '模型范围：仅使用一个 Gemini 模型' : `模型范围：全部 ${choices.length - 1} 个兼容模型`}</summary>${picker}</details>`
+      <summary>${model ? '模型范围：仅使用一个模型' : `模型范围：全部 ${choices.length - 1} 个兼容模型`}</summary>${picker}</details>`
     : `<p role="alert">${model ? '原模型已不可用，请重新选择模型范围。' : allModels ? '请选择模型范围。' : '兼容模型超过此客户端的接入上限，请选择一个模型。'}</p>${picker}`}
     <div class="callout ${plan.running || plan.issue ? 'warning' : ''}">${icon('info')}<span>${esc(hint)}</span></div>
     ${error ? `<p role="alert">${esc(error)}</p>` : ''}${manual}`;
@@ -173,7 +175,7 @@ function clientDescription(client, providerName) {
   const route = [providerName(client.provider), client.providerAccount].filter(Boolean);
   const name = client.id === 'codex' || client.id === 'codex-cli'
     ? (client.issue === 'MODEL_NOT_FOUND' && client.model ? client.model : '全部兼容的 Responses 模型')
-    : client.id === 'claude' ? '全部兼容的 Claude 模型'
+    : client.id === 'claude' ? (client.mapped && client.model ? `兼容映射 → ${client.model}` : '全部兼容的 Messages 模型')
       : client.id === 'vscode' ? '全部兼容模型'
         : client.model || '';
   return [...route, name].filter(Boolean).join(' · ');
@@ -204,7 +206,7 @@ export function renderClientPreviewParts(plan, { providerName }) {
         ${logDetailRow('目标客户端', plan.client === 'codex' ? 'ChatGPT / Codex' : 'Claude Desktop')}
         ${logDetailRow('供应商', providerName(plan.provider))}
         ${plan.providerAccount ? logDetailRow('账户', plan.providerAccount) : ''}
-        ${plan.model ? logDetailRow('默认模型', plan.model) : ''}
+        ${plan.model ? logDetailRow(plan.mappedSlots ? '映射到的真实模型' : '默认模型', plan.model) : ''}
         ${logDetailRow('接入地址', plan.endpoint)}
       </dl>
     </section>

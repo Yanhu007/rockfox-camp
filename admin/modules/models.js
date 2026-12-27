@@ -8,6 +8,7 @@ import {
   modelProtocolSummary,
   modelSupportedWires,
   preferredModel,
+  supportsClaudeDesktop,
   supportsClaudeMessages,
   supportsCodexResponses,
   wireForEndpoint,
@@ -240,7 +241,7 @@ export function renderModelDrawerParts({ model, provider, usage, account, exactM
     ${model.warning_message ? `<div class="callout warning">${icon('alert')}<span>${esc(model.warning_message)}</span></div>` : ''}
   `;
   const canCodex = supportsCodexResponses(model);
-  const canClaude = supportsClaudeMessages(model);
+  const canClaude = supportsClaudeDesktop(model, provider);
   const targetAttrs = `data-provider="${esc(provider)}" data-account="${esc(account)}" data-model="${esc(exactModelId)}"`;
   const footer = `
     <button class="button secondary" data-action="copy-text" data-text="${esc(model.id)}">${icon('copy')}复制模型 ID</button>

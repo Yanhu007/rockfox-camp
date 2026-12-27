@@ -7,6 +7,7 @@ import { EventEmitter } from 'node:events';
 import { loginMicrosoft, microsoftTokenProvider } from '../auth.mjs';
 import { createProviderAccountManager } from '../githubAccounts.mjs';
 import { createProviders } from '../providers.mjs';
+import { modelSupportedWires, supportsAntigravity, supportsClaudeMessages } from '../capabilities.mjs';
 import { clientKey } from '../clientIdentity.mjs';
 import {
   PROVIDER_DEFINITIONS,
@@ -46,6 +47,249 @@ async function missingGithubCli() {
   throw Object.assign(new Error('GitHub CLI not installed'), { code: 'ENOENT' });
 }
 
+function agnesOptions(platform, fetch) {
+  const passwords = new Map();
+  return {
+    platform, fetch, run: async () => githubStatus({}),
+    githubTokenProvider: async () => assert.fail('Agnes must not use GitHub credentials'),
+    m365Run: async () => assert.fail('Agnes must not use the Broker'),
+    agnesCredentials: {
+      getPassword: async (service, id) => passwords.get(`${service}:${id}`) ?? null,
+      setPassword: async (service, id, key) => { passwords.set(`${service}:${id}`, key); },
+      deletePassword: async (service, id) => passwords.delete(`${service}:${id}`),
+    },
+  };
+}
+
+test('Agnes verifies before storing, pins each key across restarts and supersedes older catalog refreshes', async t => {
+  const path = await directory(t);
+  const calls = [];
+  const refresh = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  const options = agnesOptions('win32', async (url, init) => {
+    calls.push([url, init.headers.Authorization]);
+    if (init.headers.Authorization === 'Bearer invalid') return new Response('private detail', { status: 401 });
+    if (init.headers.Authorization === 'Bearer broken') return Response.json({ error: 'private detail', data: [] });
+    if (init.method === 'POST') return Response.json({});
+    const id = init.headers.Authorization === 'Bearer secret-b' ? 'agnes-3.0-pro' : 'agnes-3.0-flash';
+    if (init.headers.Authorization === 'Bearer secret-a' && calls.length > 1) {
+      started.resolve();
+      await refresh.promise;
+    }
+    return Response.json({ data: [{ id, token: init.headers.Authorization }] });
+  });
+  const signal = AbortSignal.timeout(30_000);
+  const providers = createProviders(path, options);
+  t.after(() => providers.close());
+  const login = (apiKey, account) => providers.startProviderLogin('agnes', signal, { apiKey, account });
+  await assert.rejects(providers.models('agnes', signal), { code: 'AGNES_LOGIN_REQUIRED' });
+  await assert.rejects(login('a\nb'), { code: 'INVALID_AGNES_API_KEY' });
+  await assert.rejects(login('secret-a', 'missing'), { code: 'PROVIDER_ACCOUNT_NOT_FOUND' });
+  assert.equal(calls.length, 0);
+  const first = (await login('secret-a')).addedAccounts[0];
+  const second = (await login('secret-b')).addedAccounts[0];
+  assert.notEqual(first, second);
+  assert.deepEqual(calls, ['secret-a', 'secret-b'].map(k => ['https://apihub.agnes-ai.com/v1/models', `Bearer ${k}`]));
+  assert.equal((await providers.providerAccountList('agnes')).defaultAccount, first);
+  await assert.rejects(login('invalid', first), { code: 'CATALOG_HTTP_401' });
+  await assert.rejects(login('broken', first), { code: 'INVALID_MODEL_CATALOG' });
+  await providers.send('agnes', '/responses', { model: 'agnes-3.0-flash' }, signal);
+  assert.equal(calls.at(-1)[1], 'Bearer secret-a');
+  const old = providers.refreshCatalog(signal, { provider: 'agnes', account: first });
+  await started.promise;
+  assert.equal((await login('secret-b', first)).updatedAccount, first);
+  refresh.resolve();
+  await old;
+  assert.equal((await providers.models('agnes', signal, first))[0].id, 'agnes-3.0-pro');
+  await login('secret-c', second);
+  await providers.setProviderDefaultAccount('agnes', second, signal);
+  providers.close();
+
+  const restarted = createProviders(path, options);
+  t.after(() => restarted.close());
+  const send = account => restarted.send('agnes', '/chat/completions', { model: 'agnes-3.0-flash' },
+    signal, { 'x-rockfox-provider-account': account });
+  await send();
+  assert.equal(calls.at(-1)[1], 'Bearer secret-c');
+  await send(first);
+  assert.equal(calls.at(-1)[1], 'Bearer secret-b');
+  await assert.rejects(restarted.githubToken(signal, first, 'agnes'), { code: 'GITHUB_PROVIDER_REQUIRED' });
+  assert(!JSON.stringify(await restarted.providerAccountLists(signal)).includes('secret-'));
+  for (const file of ['agnes-accounts.json', 'model-catalog-cache.json']) {
+    assert(!(await readFile(join(path, file), 'utf8')).includes('secret-'));
+  }
+  await restarted.removeProviderAccount('agnes', second, signal);
+  assert.equal(restarted.catalogSnapshot()[`agnes:${second}`], undefined);
+  await assert.rejects(send(second), { code: 'PROVIDER_ACCOUNT_NOT_FOUND' });
+  assert.equal((await restarted.providerAccountList('agnes')).defaultAccount, first);
+  await restarted.removeProviderAccount('agnes', first, signal);
+  assert.deepEqual((await restarted.providerAccountList('agnes')).accounts, []);
+  await assert.rejects(send(), { code: 'AGNES_LOGIN_REQUIRED' });
+});
+
+test('Agnes login cancellation and unavailable system credentials never produce an account or a plaintext fallback', async t => {
+  const path = await directory(t);
+  const started = Promise.withResolvers();
+  const options = agnesOptions('darwin', async (_url, { signal, headers }) => {
+    if (headers.Authorization === 'Bearer cancel-me') {
+      started.resolve();
+      await new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+    }
+    return Response.json({ data: [{ id: 'agnes-3.0-pro' }] });
+  });
+  options.agnesCredentials.setPassword = async () => { throw new Error('secret-vault-error'); };
+  const providers = createProviders(path, options);
+  t.after(() => providers.close());
+  const login = apiKey => providers.startProviderLogin('agnes', AbortSignal.timeout(15_000), { apiKey });
+  const pending = login('cancel-me');
+  await started.promise;
+  await assert.rejects(login('busy'), { code: 'AGNES_ACCOUNT_BUSY' });
+  assert.equal(providers.cancelProviderLogin('agnes').status, 'cancelled');
+  await assert.rejects(pending, { code: 'OPERATION_CANCELLED' });
+  await assert.rejects(login('secret-test'), { code: 'AGNES_KEYCHAIN_UNAVAILABLE' });
+  assert(!JSON.stringify(providers.providerLoginStatus('agnes')).includes('secret-'));
+  await assert.rejects(readFile(join(path, 'agnes-accounts.json')), { code: 'ENOENT' });
+  assert.deepEqual(providers.catalogSnapshot(), {});
+});
+
+test('Agnes discovery, scoped and unified native inference use only the verified account and protocol headers', async t => {
+  const path = await directory(t);
+  const calls = [];
+  const stream = 'data: {"choices":[{"delta":{"content":"OK"}}]}\n\ndata: [DONE]\n\n';
+  const options = agnesOptions('darwin', async (url, init) => {
+    calls.push({ url, ...init });
+    if (init.method === 'GET') return Response.json({ data: [
+      { id: 'agnes-3.0-flash' }, { id: 'agnes-image-2.5-flash' }, { id: 'agnes-sys1-1.0' },
+      { id: 'agnes-2.5-pro', supported_endpoints: ['/v1/chat/completions'] }, { id: 'agnes-video-example' },
+    ] });
+    if (url.endsWith('/systemone')) return Response.json({ answers: { is_true: { type: 'noul', noul: 0 } } });
+    if (url.endsWith('/images/generations')) return Response.json({ data: [{ url: 'https://example.invalid/fixture' }] });
+    if (JSON.parse(init.body).stream) return new Response(stream, { headers: { 'Content-Type': 'text/event-stream' } });
+    return Response.json({ content: [{ type: 'text', text: 'OK' }], usage: { input_tokens: 2, output_tokens: 1 } });
+  });
+  const providers = createProviders(path, options);
+  const key = 'local-gateway-key';
+  const records = [];
+  const gateway = await startGateway({ directory: path, home: join(path, 'home'), env: {}, platform: 'darwin',
+    port: 0, key, providers, audit: async record => records.push(record) });
+  t.after(async () => { await gateway.close(); providers.close(); });
+  const request = (route, body, headers) => fetch(`${gateway.url}${route}`, {
+    method: body ? 'POST' : 'GET', headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json', ...headers },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  assert((await (await request('/health')).json()).providers.includes('agnes'));
+  assert.equal((await (await request('/v1/models')).json()).partial, false);
+  const provider = 'agnes';
+  const apiKey = 'agnes-fixture-secret';
+  await assert.rejects(gateway.invoke('accounts.login', { provider, apiKey }), { status: 409 });
+  await assert.rejects(gateway.invoke('accounts.login', { provider, apiKey: key, confirm: true }), { status: 400 });
+  await assert.rejects(gateway.invoke('accounts.login', { provider, apiKey: clientKey(key, 'vscode'), confirm: true }),
+    { code: 'INVALID_AGNES_API_KEY' });
+  await assert.rejects(gateway.invoke('accounts.login', { provider: 'github-personal', apiKey, confirm: true }),
+    { code: 'INVALID_OPERATION_INPUT' });
+  assert.equal(calls.length, 0);
+  const flow = await gateway.invoke('accounts.login', { provider, apiKey, confirm: true });
+  const [account] = flow.addedAccounts;
+  assert.equal(flow.status, 'complete');
+  await assert.rejects(gateway.invoke('quota', { provider, account }), { code: 'GITHUB_PROVIDER_REQUIRED' });
+  const catalog = await gateway.invoke('models.list', { provider: 'unified' });
+  const id = `agnes/${account}/agnes-3.0-flash`;
+  const wires = name => modelSupportedWires(catalog.data.find(m => m.id === `agnes/${account}/${name}`));
+  assert.deepEqual(wires('agnes-3.0-flash'), ['responses', 'messages', 'chat']);
+  assert.deepEqual(wires('agnes-2.5-pro'), ['chat']);
+  assert.deepEqual(wires('agnes-video-example'), []);
+  assert(catalog.data.some(m => m.id === 'agnes/agnes-3.0-flash' && m.isDefaultAlias));
+  assert.equal(calls.length, 1);
+  const chat = { model: id, messages: [{ role: 'user', content: 'OK' }], stream: true };
+  assert.equal(await (await request('/v1/chat/completions', chat)).text(), stream);
+  assert.equal(calls.at(-1).url, 'https://apihub.agnes-ai.com/v1/chat/completions');
+  assert.equal(calls.at(-1).headers.Accept, 'text/event-stream');
+  assert.deepEqual(JSON.parse(calls.at(-1).body), { ...chat, model: 'agnes-3.0-flash' });
+  const base = `/providers/agnes/accounts/${account}/v1`;
+  assert.equal((await request(`${base}/responses`, { model: 'agnes-3.0-flash', input: 'OK' })).status, 200);
+  assert.equal(calls.at(-1).url, 'https://apihub.agnes-ai.com/v1/responses');
+  await gateway.invoke('models.test', { provider, providerAccount: account, model: 'agnes-image-2.5-flash', wire: 'images', confirm: true });
+  assert.equal(calls.at(-1).url, 'https://apihub.agnes-ai.com/v1/images/generations');
+  assert.equal(JSON.parse(calls.at(-1).body).size, '1024x1024');
+  assert(!('n' in JSON.parse(calls.at(-1).body)));
+  await gateway.invoke('models.test', { provider: 'unified', model: `agnes/${account}/agnes-sys1-1.0`, wire: 'systemone', confirm: true });
+  assert.equal(calls.at(-1).url, 'https://apihub.agnes-ai.com/v1/systemone');
+  assert.equal(JSON.parse(calls.at(-1).body).questions.is_true.type, 'noul');
+  assert(calls.every(call => call.headers.Authorization === `Bearer ${apiKey}` && call.redirect === 'error'));
+  const messages = await request('/providers/agnes/v1/messages?beta=true', { model: 'agnes-3.0-flash', messages: [] },
+    { 'anthropic-beta': 'fixture', 'x-api-key': key });
+  assert.equal(messages.status, 200);
+  const last = calls.at(-1);
+  assert.equal(last.url, 'https://apihub.agnes-ai.com/v1/messages?beta=true');
+  assert.equal(last.headers['x-api-key'], apiKey);
+  assert.equal(last.headers.Authorization, undefined);
+  assert.equal(last.headers['anthropic-version'], '2023-06-01');
+  assert.equal(last.headers['anthropic-beta'], 'fixture');
+  assert(calls.every(call => !('Copilot-Integration-Id' in call.headers) && !('X-ClientType' in call.headers)));
+  const count = calls.length;
+  assert.equal((await request(`${base}/embeddings`, { model: 'agnes-3.0-flash' })).status, 409);
+  assert.equal((await request('/v1/chat/completions', chat, { 'X-Rockfox-Provider-Account': 'wrong' })).status, 400);
+  assert.equal(calls.length, count);
+  assert(records.some(record => record.action === 'messages' && record.providerAccount === account
+    && !record.githubAccount && record.usage.totalTokens === 3));
+  assert(!JSON.stringify({ records, flow, catalog, state: await gateway.invoke('overview') }).includes(apiKey));
+});
+
+test('Agnes keeps live capability denials and Claude Desktop uses exact Messages IDs on both routes', async t => {
+  const directoryPath = await directory(t);
+  const sent = [];
+  const providers = createProviders(directoryPath, {
+    ...agnesOptions('win32', async (url, init) => {
+      if (init.method === 'GET') return Response.json({ data: [
+        { id: 'agnes-3.0-flash' },
+        { id: 'agnes-3.0-pro', capabilities: { supports: { tool_calls: false } } },
+        { id: 'agnes-2.5-pro', policy: { state: 'disabled' } },
+        { id: 'agnes-2.5-pro-beta', model_picker_enabled: false },
+        { id: 'another', supported_endpoints: ['/v1/messages', '/v1/chat/completions'],
+          capabilities: { supports: { streaming: false } } },
+        { id: 'claude-chat-only', supported_endpoints: ['/v1/chat/completions'] },
+      ] });
+      sent.push({ url, model: JSON.parse(init.body).model, token: init.headers['x-api-key'] });
+      return Response.json({ content: [{ type: 'text', text: 'OK' }] });
+    }),
+    enabledProviders: ['agnes'],
+  });
+  const key = 'local-key';
+  const gateway = await startGateway({ directory: directoryPath, home: join(directoryPath, 'home'), env: {},
+    platform: 'win32', providers, key, port: 0, audit: async () => {} });
+  t.after(async () => { await gateway.close(); providers.close(); });
+  const login = apiKey => gateway.invoke('accounts.login', { provider: 'agnes', apiKey, confirm: true });
+  const [a] = (await login('first-key')).addedAccounts;
+  const [b] = (await login('second-key')).addedAccounts;
+  const raw = 'agnes-3.0-flash';
+  const ids = [a, b].map(account => `agnes/${account}/${raw}`);
+  const all = (await gateway.invoke('models.list', { provider: 'unified' })).data;
+  assert.deepEqual(all.filter(supportsClaudeMessages).map(item => item.id), ids);
+  assert.deepEqual(all.filter(item => supportsAntigravity(item, true)).map(item => item.id),
+    [a, b].flatMap(account => [`agnes/${account}/${raw}`, `agnes/${account}/claude-chat-only`]));
+  const request = (path, model) => fetch(gateway.url + path, {
+    method: model ? 'POST' : 'GET',
+    headers: { 'x-api-key': clientKey(key, 'claude'), 'Content-Type': 'application/json' },
+    body: model && JSON.stringify({ model, messages: [{ role: 'user', content: 'OK' }] }),
+  });
+  assert.deepEqual((await (await request('/v1/models')).json()).data.map(item => item.id), ids);
+  for (const id of [ids[1], encodeURIComponent(ids[1])]) {
+    assert.equal((await (await request(`/v1/models/${id}?beta=true`)).json()).id, ids[1]);
+  }
+  const scoped = `/providers/agnes/accounts/${a}/claude/v1`;
+  assert.deepEqual((await (await request(`${scoped}/models`)).json()).data.map(item => item.id), [raw]);
+  for (const id of ['claude-chat-only', 'agnes-3.0-pro', 'absent']) {
+    assert.equal((await request(`${scoped}/models/${id}`)).status, 404);
+    assert.equal((await request(`${scoped}/messages`, id)).status, 400);
+  }
+  assert.equal((await request('/v1/chat/completions', ids[0])).status, 403);
+  assert.equal((await request('/v1/messages', ids[1])).status, 200);
+  assert.equal((await request(`${scoped}/messages`, raw)).status, 200);
+  assert.deepEqual(sent, ['second-key', 'first-key'].map(token => ({
+    url: 'https://apihub.agnes-ai.com/v1/messages', model: raw, token,
+  })));
+});
+
 test('provider registry and account manager isolate all GitHub hosts and github.com account classes', async t => {
   const path = await directory(t);
   assert.deepEqual(PROVIDER_IDS, [
@@ -55,6 +299,7 @@ test('provider registry and account manager isolate all GitHub hosts and github.
     'github-personal',
     'm365',
     'zhipu',
+    'agnes',
   ]);
   assert.deepEqual(
     PROVIDER_DEFINITIONS.filter(provider => provider.kind === 'github').map(provider => provider.host),
@@ -596,6 +841,7 @@ test('unified catalog and inference route canonical provider/account/model IDs w
     'github-personal': 'personal-user',
     m365: 'm365-a',
     zhipu: 'key-1',
+    agnes: 'shared',
   };
   const calls = [];
   const audit = await createAudit(path);
@@ -650,6 +896,7 @@ test('unified catalog and inference route canonical provider/account/model IDs w
   assert(catalog.data.some(model => model.id === 'msft-ghe/shared/msft-ghe-model'));
   assert(catalog.data.some(model => model.id === 'github-emu/emu-user/github-emu-model'));
   assert(catalog.data.some(model => model.id === 'm365/m365-a/m365-model'));
+  assert(catalog.data.some(model => model.id === 'agnes/shared/agnes-model' && !model.githubAccount));
   assert(catalog.data.some(model => model.id === 'github-personal/github-personal-model'
     && model.isDefaultAlias));
   const landing = await fetch(`${gateway.url}/admin`);

@@ -9,9 +9,11 @@ const routes = {
 };
 
 // A credential identifies an integration, not the process that presented it.
-export function clientKey(key, client) {
+export function clientKey(key, client, scope = '') {
   if (!Object.hasOwn(routes, client)) throw new ProxyError('INVALID_CLIENT', 400);
-  return Buffer.from(hkdfSync('sha256', key, 'rockfox-client-v1', client, 32)).toString('base64url');
+  // A mapped profile must not authorize a different target or the native endpoints.
+  const identity = scope ? `${client}:${scope}` : client;
+  return Buffer.from(hkdfSync('sha256', key, 'rockfox-client-v1', identity, 32)).toString('base64url');
 }
 
 export async function provisionVSCodeKey({ directory, key }) {
@@ -20,15 +22,24 @@ export async function provisionVSCodeKey({ directory, key }) {
 
 export function clientAuthenticator(key) {
   const keys = Object.keys(routes).map(client => [client, Buffer.from(clientKey(key, client))]);
-  return req => {
+  return (req, mapping) => {
     const value = req.headers.authorization === undefined
       ? req.headers['x-api-key'] : req.headers.authorization?.replace(/^Bearer /, '');
     const bytes = Buffer.from(typeof value === 'string' ? value : '');
-    return keys.find(([, expected]) => bytes.length === expected.length && timingSafeEqual(bytes, expected))?.[0];
+    const candidates = mapping ? [['claude', Buffer.from(clientKey(key, 'claude', mapping.path))]] : keys;
+    return candidates.find(([, expected]) => bytes.length === expected.length && timingSafeEqual(bytes, expected))?.[0];
   };
 }
 
+export function modelLookupPath(path, client) {
+  // Claude's SDK can send a full gateway model ID with either literal or escaped slashes.
+  if (client === 'claude' && path.length <= '/v1/models/'.length + 3 * 200) {
+    return /^\/v1\/models\/([^/]+(?:\/[^/]+\/[^/]+)?)$/.exec(path);
+  }
+  return /^\/v1\/models\/([^/]{1,200})$/.exec(path);
+}
+
 export function allowsClientPath(id, path, method) {
-  if (method === 'GET') return path === '/v1/models' || /^\/v1\/models\/[^/]+$/.test(path);
+  if (method === 'GET') return path === '/v1/models' || Boolean(modelLookupPath(path, id));
   return method === 'POST' && routes[id].includes(path);
 }
