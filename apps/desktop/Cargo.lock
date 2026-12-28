@@ -2837,6 +2837,7 @@ dependencies = [
  "hex",
  "minisign-verify",
  "objc2-app-kit",
+ "objc2-foundation",
  "open",
  "reqwest",
  "semver",
