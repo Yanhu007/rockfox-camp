@@ -94,6 +94,7 @@ flowchart TD
 |---|---|---|
 | Codex | 选供应商；自动准备默认模型，可展开只读模型列表 | 从模型目录明确指定时保留该目标；同路由原模型仍兼容时不更换 |
 | Claude Desktop | 选供应商；可展开只读模型列表，模型在 Claude Desktop 内选择 | 仅含 Claude 系列时沿用动态发现；包含其他 Messages 模型时按真实 ID 写入完整列表，不伪造 Claude 身份 |
+| Claude Code | 选供应商；写入 `~/.claude/settings.json` 的 `env`（专用密钥 + Messages 网关地址 + 默认模型），独立终端新建会话 | 保留用户其他配置与权限规则，写入前自动备份并支持恢复 |
 | VS Code Copilot | 只选供应商；用户仅需在 VS Code 中建 `Rockfox Camp` 组并填原生密钥，随后由 Rockfox 一键备份并自动写入/同步 `chatLanguageModels.json` 模型数组 | 原生 Secret Storage 密钥不可代填；非标准目录保留折叠的手动复制和检测备用入口。写入/检测通过不等于推理成功 |
 | Antigravity App / CLI | 选供应商；默认提供该路由下全部兼容 Chat Completions 的模型 | 限定单模型属于可选的模型范围设置；超过 32 个或原指定模型失效时才须明确选择 |
 
@@ -135,6 +136,7 @@ flowchart TD
 | ChatGPT / Codex | 核对官方桌面发行包、应用标识及签名 | 区分桌面应用和 CLI；使用 Responses |
 | Codex CLI | 六种系统与架构组合使用官方 `codex-package` 完整包；校验 SHA-256、包布局和平台身份，按用户安装 | 独立探测 `codex` 可执行文件与版本，共用 `~/.codex/config.toml` 与 Responses 模型目录；主操作为独立终端「新建会话」 |
 | Claude Desktop | 核对官方桌面发行包与安装器 | 独立 Claude-3p 配置，使用 Messages |
+| Claude Code | 六种系统与架构组合使用官方原生发布清单（`claude-code-releases/latest` + `manifest.json`）；校验 SHA-256 与平台签名，按用户安装 | 独立探测 `claude` 可执行文件与版本，管理 `~/.claude/settings.json` 与 Messages 专用密钥；主操作为独立终端「新建会话」 |
 | VS Code Copilot | 分别检测编辑器和扩展，核对各自官方渠道 | 即使可安装，也不代填原生 Secret Storage，保留配置指引 |
 | Google Antigravity App | 核对 Google 官方安装包与签名 | Enterprise Gateway 的 `openai` 协议；尊重企业托管设置 |
 | Google Antigravity CLI | 优先验证官方发布清单和对应架构的制品 | `agy` 单独检测，不能用已安装 App 代替；独立终端 |
@@ -174,8 +176,10 @@ flowchart TD
 | `POST /run` | 只允许个人列表中已安装的客户端；启动前复核配置与完整目录，失效时阻止启动。打开已有窗口只聚焦，不因目录异常阻止用户返回原窗口，不改配置或退出进程 |
 | `POST /connect/preview`、`POST /connect` | 生成接入摘要并返回单次 `planId`（5 分钟，当前 Server 最近 128 个计划）；提交绑定客户端及确认项，服务端重新核验 `revision`。旧 HTTP 调用仍可回传完整目标与摘要。能直接配置时同步执行，否则由安装任务接续配置和启动 |
 | `POST /members`、`DELETE /members/{clientId}` | 仅为已验证 VS Code 配置入列，或移除个人列表项；不可凭 ID 任意添加 |
-| `POST /install/preview` | 返回可行安装方式、来源、版本、目标范围和计划摘要 |
+| `POST /install/preview` | 返回可行安装方式、来源、最新官方版本、目标范围和计划摘要 |
 | `POST /install` | 显式确认并复核计划；同一客户端仅允许一个活动安装任务，重复提交返回已有任务 |
+| `POST /updates/check` | 检查已添加客户端（或指定客户端）的官方最新版本，缓存结果并标记可一键升级状态 |
+| `POST /upgrade/preview`、`POST /upgrade` | 预览并执行客户端原地一键升级；桌面应用运行中时须明确同意退出并在升级后重启，完成后保留原有网关配置与成员关系 |
 | `GET /jobs`、`GET /jobs/{jobId}`、`POST /jobs/{jobId}/cancel` | 列出最近任务、按 ID 查询进度或请求取消；不能安全取消的系统步骤需说明原因 |
 
 计划绑定客户端、平台架构、版本、来源、校验信息和安装范围。前端不提交任意下载 URL、文件路径、命令或安装参数。服务端限制来源及重定向、制品类型、下载大小、时间和解压范围；校验官方摘要和适用的平台签名、发布者身份。使用私有临时目录，优先当前用户安装，不静默提权、不绕过系统信任或企业策略。

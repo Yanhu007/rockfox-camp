@@ -105,12 +105,16 @@ export function installationLabel(member) {
 }
 
 export function jobSummary(job) {
-  const name = { codex: 'ChatGPT / Codex', 'codex-cli': 'Codex CLI', claude: 'Claude Desktop', vscode: 'VS Code',
+  const name = { codex: 'ChatGPT / Codex', 'codex-cli': 'Codex CLI', claude: 'Claude Desktop',
+    'claude-code': 'Claude Code', vscode: 'VS Code',
     'antigravity-app': 'Google Antigravity App', 'antigravity-cli': 'Google Antigravity CLI' }[job.client];
   const p = job.progress;
   const hasPercent = job.phase === 'downloading' && p?.totalBytes > 0 && Number.isFinite(p.percent);
   const summary = formatProgressSummary(job);
-  const phase = job.outcome === 'launch_failed' ? '已配置，启动失败' : phases[job.phase];
+  const phase = job.outcome === 'launch_failed' ? '已配置，启动失败'
+    : job.mode === 'upgrade' && job.phase === 'completed' ? '升级完成'
+      : job.mode === 'upgrade' && job.phase === 'installing' ? '正在升级'
+        : phases[job.phase];
   const label = `${name} · ${phase}${hasPercent ? ` ${p.percent}%` : ''}${summary ? `（${summary}）` : ''}`;
   return { label, hasPercent, active: Boolean(isActive(job)) };
 }
@@ -200,7 +204,7 @@ export function createHubUI({ store, elements, api, post, openDrawer, closeDrawe
 
   function renderResults(box) {
     box.innerHTML = search.entries.map(item => {
-      const logo = item.id.startsWith('antigravity-') ? 'antigravity' : item.id === 'codex-cli' ? 'codex' : item.id;
+      const logo = item.id.startsWith('antigravity-') ? 'antigravity' : item.id === 'codex-cli' ? 'codex' : item.id === 'claude-code' ? 'claude' : item.id;
       return `<button class="hub-option" data-action="hub-select" data-client="${esc(item.id)}" ${item.supported || item.added ? '' : 'disabled'}>
         <span class="client-logo">${icon(`client-${esc(logo)}`)}</span>
         <span><strong>${esc(item.name)}</strong><small>${esc(item.publisher)} · ${esc(kinds[item.kind])}</small></span>
@@ -356,7 +360,7 @@ export function createHubUI({ store, elements, api, post, openDrawer, closeDrawe
         };
         return;
       }
-      const all = `全部 ${plan.modelCount} 个兼容的 ${codex ? 'Responses' : item.id === 'claude' ? 'Messages' : 'Chat Completions'} 模型`;
+      const all = `全部 ${plan.modelCount} 个兼容的 ${codex ? 'Responses' : (item.id === 'claude' || item.id === 'claude-code') ? 'Messages' : 'Chat Completions'} 模型`;
       const mappedSingle = Boolean(plan.mappedModel);
       const mappedCatalog = Boolean(plan.mappedCatalog);
       const mapped = mappedSingle || mappedCatalog;
@@ -391,13 +395,15 @@ export function createHubUI({ store, elements, api, post, openDrawer, closeDrawe
         <dl class="key-value-list">${details}${logDetailRow('下载地址', release.url)}</dl></details>` : ''}
       ${conflict ? `<label class="hub-confirm"><input type="checkbox" id="hubReplace">当前使用其他配置，确认切换到 ${store.snapshot.gateway.development ? 'Rockfox Camp Dev' : 'Rockfox Camp'}</label>` : ''}
       ${action === 'restart' && launch ? '<label class="hub-confirm"><input type="checkbox" id="hubRestart">应用正在运行，我已保存工作并同意重启</label>' : ''}
-      ${codex || (item.id === 'claude' && !mappedSingle) ? clientModelList(choices) : ''}
+      ${codex || item.id === 'claude-code' || (item.id === 'claude' && !mappedSingle) ? clientModelList(choices) : ''}
       <details class="hub-advanced" ${advanced ? 'open' : ''}><summary>高级配置</summary>
         ${mappedSingle && choices.length > 1
           ? clientModelPicker('hubModel', '映射到的真实模型', choices, model, { required: true })
-          : !codex && item.id !== 'claude'
-            ? clientModelPicker('hubModel', '模型范围', choices.filter(Boolean), model,
-              { emptyLabel: choices.includes(null) ? all : '' }) : ''}
+          : item.id === 'claude-code' && choices.length > 1
+            ? clientModelPicker('hubModel', '默认模型', choices, model, { required: true })
+            : !codex && item.id !== 'claude' && item.id !== 'claude-code'
+              ? clientModelPicker('hubModel', '模型范围', choices.filter(Boolean), model,
+                { emptyLabel: choices.includes(null) ? all : '' }) : ''}
         ${action ? `<label class="hub-confirm"><input type="checkbox" id="hubLaunch" ${launch ? 'checked' : ''}>配置完成后${next}</label>` : ''}
         ${files.map(file => `<p class="field-note">${esc(file.path)}</p>${codeBlock(file.diff)}`).join('')}
       </details>`;
@@ -421,6 +427,22 @@ export function createHubUI({ store, elements, api, post, openDrawer, closeDrawe
   }
 
   async function finish(result) {
+    if (result.mode === 'upgrade') {
+      const restarted = result.outcome === 'restarted';
+      const failed = result.outcome === 'launch_failed';
+      search = null;
+      show(failed ? '升级已完成，重启未成功' : '客户端升级完成', `
+        <dl class="key-value-list">
+          ${result.previousVersion ? logDetailRow('原版本', result.previousVersion) : ''}
+          ${logDetailRow('当前版本', result.version || selected?.installation?.version || '')}
+          ${logDetailRow('配置', '保留原有网关配置与成员关系')}
+          ${logDetailRow('运行状态', failed ? errorMessage({ code: result.code || 'CLIENT_OPEN_FAILED' })
+            : restarted ? '已重新启动应用' : '已就绪')}
+        </dl>`,
+      '<button class="button" data-action="close-drawer">完成</button>');
+      await loadState({ silent: true });
+      return;
+    }
     const messages = {
       started: '已配置并启动应用。', restarted: '已配置并重启应用。',
       terminal: '已配置并请求打开新终端，请在终端确认运行状态。', saved: '配置已保存。',
@@ -659,6 +681,13 @@ export function createHubUI({ store, elements, api, post, openDrawer, closeDrawe
       } else if (action === 'hub-install-editor') {
         const job = await post(`${path}/install`, { client: id, revision: plan.release.revision, confirm: true });
         if (current(seq)) return follow(job);
+      } else if (action === 'hub-confirm-upgrade') {
+        const restart = Boolean(elements.drawerBody.querySelector('#hubUpgradeRestart')?.checked);
+        button.textContent = '升级中…';
+        const job = await post(`${path}/upgrade`, {
+          client: id, revision: plan.upgrade.revision, restart, confirm: true,
+        });
+        if (current(seq)) return follow(job);
       } else if (action === 'hub-connect') {
         const { planId } = plan;
         const restart = Boolean(elements.drawerBody.querySelector('#hubRestart')?.checked);
@@ -733,6 +762,70 @@ export function createHubUI({ store, elements, api, post, openDrawer, closeDrawe
       show('从我的客户端移除？', '<p>只移除列表条目。不会卸载应用、停止进程、删除配置或备份，也不会撤销授权或停止已有同步。</p>',
         cancel + command('confirm-remove', '确认移除'));
     },
+    async checkUpdates(button) {
+      if (!store.snapshot?.clientHub?.members?.length) return;
+      const original = button?.innerHTML;
+      if (button) {
+        button.disabled = true;
+        button.textContent = '检查更新中…';
+      }
+      try {
+        const { results } = await post(`${path}/updates/check`, { force: true });
+        await loadState({ silent: true });
+        const list = Object.values(results || {}).filter(Boolean);
+        const updatable = list.filter(item => item.updateAvailable);
+        const failed = list.filter(item => item.error);
+        if (updatable.length) {
+          showToast(`发现 ${updatable.length} 个客户端有新版本`, '可在对应客户端的「更多」菜单中一键升级。');
+        } else if (failed.length) {
+          showToast('部分客户端更新检查失败', '请检查网络连接后重试。', true);
+        } else {
+          showToast('所有客户端均为最新版本', '当前已安装的客户端无需升级。');
+        }
+      } catch (error) {
+        showToast('检查更新失败', errorMessage(error), true);
+      } finally {
+        if (button) {
+          button.disabled = false;
+          button.innerHTML = original;
+        }
+      }
+    },
+    async upgrade(id) {
+      clearTimeout(timer);
+      selected = store.snapshot.clientHub.members.find(item => item.id === id);
+      if (!selected) return;
+      const seq = show(`升级 ${selected.name}`, '<p role="status">正在核对官方最新版本与安装条件…</p>', cancel);
+      try {
+        const release = await post(`${path}/upgrade/preview`, { client: id });
+        if (!current(seq)) return;
+        plan = { upgrade: release };
+        const body = `
+          <div class="callout">${icon('info')}<span>升级会从 ${esc(selected.publisher)} 官方渠道下载并校验签名/摘要，完成后保留原有 Rockfox 网关配置。</span></div>
+          <dl class="key-value-list" style="margin-top:14px">
+            ${logDetailRow('当前版本', release.currentVersion)}
+            ${logDetailRow('最新版本', release.version)}
+            ${logDetailRow('安装位置', release.target)}
+            ${logDetailRow('下载来源', new URL(release.url).hostname)}
+          </dl>
+          ${release.requiresQuit ? '<label class="hub-confirm" style="margin-top:14px"><input type="checkbox" id="hubUpgradeRestart">应用正在运行，我已保存工作并同意关闭应用进行升级后重启</label>' : ''}`;
+        show(`一键升级 ${selected.name}`, body, cancel + command('confirm-upgrade', '一键升级'));
+        const updateBtn = () => {
+          const btn = elements.drawerFooter.querySelector('[data-action="hub-confirm-upgrade"]');
+          if (btn) btn.disabled = Boolean(elements.drawerBody.querySelector('#hubUpgradeRestart:not(:checked)'));
+        };
+        updateBtn();
+        elements.drawerBody.onchange = updateBtn;
+      } catch (error) {
+        if (!current(seq)) return;
+        if (error.code === 'CLIENT_MANUAL_INSTALL_REQUIRED') {
+          show(`更新 ${selected.name}`, `<p class="callout">该平台暂不支持自动原地升级，请前往官方下载页面更新最新版本，完成后点击「重新检测」。</p>
+            <p><a href="${esc(selected.url)}" target="_blank" rel="noopener noreferrer">前往 ${esc(selected.publisher)} 官方下载页面 ↗</a></p>`, cancel);
+          return;
+        }
+        show('无法升级客户端', `<p role="alert">${esc(errorMessage(error))}</p>`, cancel);
+      }
+    },
     async run(button) {
       const id = button.dataset.client;
       const runType = button.dataset.run;
@@ -790,6 +883,13 @@ export function createHubUI({ store, elements, api, post, openDrawer, closeDrawe
           const member = hub.members.find(item => item.id === result.id);
           if (member) Object.assign(member, result, { lastCall: result.health.lastCall });
         }
+        void post(`${path}/updates/check`, { force: false }, { signal }).then(({ results }) => {
+          if (store.snapshot?.clientHub !== hub || !results) return;
+          for (const member of hub.members) {
+            if (Object.hasOwn(results, member.id)) member.update = results[member.id];
+          }
+          if (store.view === 'clients') renderCurrent();
+        }).catch(() => {});
       } catch (error) {
         if (!signal.aborted) showToast('检测失败', errorMessage(error), true);
       } finally {

@@ -24,6 +24,10 @@ export const CLIENT_REGISTRY = [
     url: 'https://github.com/openai/codex' },
   { id: 'claude', name: 'Claude Desktop', publisher: 'Anthropic', kind: 'desktop', platforms: desktop,
     url: 'https://claude.com/download', ...macApp('claude'), team: 'Q6L2SF6YDW', installer: 'mac-app' },
+  { id: 'claude-code', name: 'Claude Code', publisher: 'Anthropic', kind: 'cli',
+    platforms: ['darwin-arm64', 'darwin-x64', 'win32-x64', 'win32-arm64', 'linux-x64', 'linux-arm64'],
+    aliases: ['claude', 'claude cli', 'claude code', 'anthropic claude code'], installer: 'claude-code',
+    url: 'https://code.claude.com/docs/en/overview' },
   { id: 'vscode', name: 'VS Code Copilot', publisher: 'Microsoft', kind: 'ide', platforms: [...desktop, 'linux'],
     aliases: ['visual studio code', 'github copilot'], url: 'https://code.visualstudio.com/download',
     bundle: 'com.microsoft.VSCode', app: '/Applications/Visual Studio Code.app', team: 'UBF8T346G9', installer: 'mac-app' },
@@ -128,13 +132,24 @@ export async function verifyAgy(file, platform = process.platform) {
     '=anchor apple generic and certificate leaf[subject.OU] = "EQHXZ8M8AV"', file], { timeout: 15000 });
 }
 
+export function compareVersions(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string') return null;
+  if (!/^\d+(?:\.\d+)*$/.test(a) || !/^\d+(?:\.\d+)*$/.test(b)) return null;
+  const left = a.split('.').map(Number);
+  const right = b.split('.').map(Number);
+  const length = Math.max(left.length, right.length);
+  for (let i = 0; i < length; i++) {
+    const l = left[i] ?? 0;
+    const r = right[i] ?? 0;
+    if (l !== r) return l > r ? 1 : -1;
+  }
+  return 0;
+}
+
 export function compatibleVersion(version, minimum) {
   if (!/^\d+\.\d+\.\d+$/.test(version)) return false;
-  const parts = version.split('.').map(Number);
-  for (const [i, required] of minimum.split('.').map(Number).entries()) {
-    if (parts[i] !== required) return parts[i] > required;
-  }
-  return true;
+  const diff = compareVersions(version, minimum);
+  return diff !== null && diff >= 0;
 }
 
 async function inspectMacApp(entry, home) {
@@ -361,6 +376,152 @@ export async function openCodexCliSession({ directory, home = homedir(), platfor
   }
 }
 
+const verifiedClaudeCode = new Map();
+const verifiedAgyVersion = new Map();
+
+export async function findClaudeCode(home = homedir(), env = process.env, platform = process.platform) {
+  if (platform === 'win32') {
+    const local = env.LOCALAPPDATA || win32.join(home, 'AppData', 'Local');
+    const roaming = env.APPDATA || win32.join(home, 'AppData', 'Roaming');
+    const paths = [
+      win32.join(local, 'claude-code', 'bin'),
+      win32.join(home, '.local', 'bin'),
+      ...(env.PATH || env.Path || '').split(';').map(p => p.trim().replace(/^"|"$/g, '')),
+      win32.join(roaming, 'npm'),
+    ];
+    for (const dir of new Set(paths.filter(p => p && win32.isAbsolute(p)))) {
+      for (const name of ['claude.exe', 'claude.cmd', 'claude.ps1']) {
+        const file = win32.join(dir, name);
+        try { await lstat(file); }
+        catch (error) {
+          if (error.code === 'ENOENT') continue;
+          throw error;
+        }
+        if ((await stat(file)).isFile()) return file;
+      }
+    }
+    return null;
+  }
+  const paths = [join(home, '.local', 'bin'), ...(env.PATH || '').split(':')];
+  if (home === homedir()) paths.push('/opt/homebrew/bin', '/usr/local/bin');
+  for (const dir of new Set(paths.filter(isAbsolute))) {
+    const file = join(dir, 'claude');
+    try { await lstat(file); }
+    catch (error) {
+      if (error.code === 'ENOENT') continue;
+      throw error;
+    }
+    if (!(await stat(file)).isFile()) continue;
+    await access(file, constants.X_OK);
+    return file;
+  }
+  return null;
+}
+
+async function readCliVersion(file, cache, platform = process.platform) {
+  const info = await stat(file);
+  const cached = cache.get(file);
+  if (cached && cached.size === info.size && cached.mtimeMs === info.mtimeMs) return cached.version;
+  let stdout = '';
+  try {
+    if (platform === 'win32' && /\.cmd$/i.test(file)) {
+      ({ stdout } = await execute(process.env.ComSpec || 'cmd.exe', ['/d', '/c', file, '--version'], { timeout: 10000, windowsHide: true }));
+    } else if (platform === 'win32' && /\.ps1$/i.test(file)) {
+      ({ stdout } = await execute('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', file, '--version'], { timeout: 10000, windowsHide: true }));
+    } else {
+      ({ stdout } = await execute(file, ['--version'], { timeout: 10000, windowsHide: true }));
+    }
+  } catch {
+    return null;
+  }
+  const version = stdout.match(/\d+\.\d+\.\d+/)?.[0] || null;
+  cache.set(file, { size: info.size, mtimeMs: info.mtimeMs, version });
+  return version;
+}
+
+export async function verifyClaudeCode(file, platform = process.platform) {
+  if (platform === 'win32') {
+    const result = JSON.parse(await runPowerShell(`
+      $sig = Get-AuthenticodeSignature -LiteralPath $env:ROCKFOX_CLAUDE
+      @{ valid = ($sig.Status -eq 'Valid'); publisher = if ($sig.SignerCertificate) {
+           $sig.SignerCertificate.GetNameInfo('SimpleName', $false) } else { $null } } | ConvertTo-Json -Compress
+    `, { vars: { ROCKFOX_CLAUDE: file }, timeout: 15000 }));
+    if (!result.valid || !['Anthropic, PBC', 'Anthropic PBC'].includes(result.publisher)) {
+      throw new ProxyError('CLIENT_SIGNATURE_FAILED', 502);
+    }
+    return;
+  }
+  if (platform === 'darwin') {
+    await execute('/usr/bin/codesign', ['--verify', '--strict', '-R',
+      '=anchor apple generic and identifier "com.anthropic.claude-code" and certificate leaf[subject.OU] = "Q6L2SF6YDW"',
+      file], { timeout: 15000 });
+  }
+}
+
+export async function openClaudeCodeSession({ directory, home = homedir(), platform = process.platform, env = process.env }) {
+  if (home !== homedir() || platform !== process.platform) {
+    throw new ProxyError('CLIENT_OPEN_UNAVAILABLE', 409);
+  }
+  const file = await findClaudeCode(home, env, platform);
+  if (!file) throw new ProxyError('CLIENT_OPEN_UNAVAILABLE', 409);
+  if (platform === 'win32') {
+    const quoteCmd = value => `"${String(value).replaceAll('"', '""')}"`;
+    const scriptPath = join(directory || home, `claude-code-${randomUUID()}.cmd`);
+    const invoke = /\.ps1$/i.test(file)
+      ? `powershell.exe -NoProfile -ExecutionPolicy Bypass -File ${quoteCmd(file)}`
+      : /\.cmd$/i.test(file) ? `call ${quoteCmd(file)}` : quoteCmd(file);
+    const lines = [
+      '@echo off',
+      'setlocal',
+      `cd /d ${quoteCmd(home)}`,
+      `set "PATH=${dirname(file)};%PATH%"`,
+      invoke,
+      'set "RC=%ERRORLEVEL%"',
+      'if not "%RC%"=="0" (echo.& echo Claude Code exited with code %RC%.& pause)',
+      'del /f /q "%~f0" >nul 2>&1',
+      'exit /b %RC%',
+      '',
+    ].join('\r\n');
+    await writeFile(scriptPath, lines, { flag: 'wx' });
+    const child = spawn(process.env.ComSpec || 'cmd.exe',
+      ['/c', 'start', '"Claude Code"', 'cmd.exe', '/c', quoteCmd(scriptPath)], {
+        cwd: home, detached: true, stdio: 'ignore', windowsVerbatimArguments: true,
+      });
+    await once(child, 'spawn');
+    child.unref();
+    void focusWindowsProcess({ title: 'Claude Code', waitMs: 3000 });
+    return;
+  }
+  if (platform === 'linux') {
+    const child = spawn('/usr/bin/x-terminal-emulator', ['-e', file], {
+      cwd: home, env: { ...process.env, PATH: `${dirname(file)}:${process.env.PATH || ''}` },
+      detached: true, stdio: 'ignore',
+    });
+    await once(child, 'spawn');
+    child.unref();
+    return;
+  }
+  const quote = value => `'${value.replaceAll("'", "'\\''")}'`;
+  const scriptPath = join(directory || home, `claude-code-${randomUUID()}.command`);
+  const script = ['#!/bin/sh', 'set -eu', '/bin/rm -f "$0"', 'cd "$HOME"',
+    `export PATH=${quote(dirname(file))}:"$PATH"`, `exec ${quote(file)}`, ''].join('\n');
+  await writeFile(scriptPath, script, { mode: 0o700, flag: 'wx' });
+  try {
+    await execute('/usr/bin/open', ['-b', 'com.apple.Terminal', scriptPath], { timeout: 10000 });
+    for (let i = 0; i < 50; i++) {
+      try { await access(scriptPath); }
+      catch (error) {
+        if (error.code === 'ENOENT') return;
+        throw error;
+      }
+      await delay(200);
+    }
+    throw new ProxyError('CLIENT_OPEN_FAILED', 504);
+  } finally {
+    await rm(scriptPath, { force: true });
+  }
+}
+
 export async function detectClient(entry, { home, platform, env }) {
   if (home !== homedir() || platform !== process.platform) return { status: 'unknown' };
   if (entry.id === 'codex-cli') {
@@ -372,15 +533,25 @@ export async function detectClient(entry, { home, platform, env }) {
       : (file.startsWith(`${home}/`) ? `~${file.slice(home.length)}` : file);
     return { status: 'installed', path: display, ...(version ? { version } : {}) };
   }
+  if (entry.id === 'claude-code') {
+    const file = await findClaudeCode(home, env, platform);
+    if (!file) return { status: 'missing' };
+    const version = await readCliVersion(file, verifiedClaudeCode, platform);
+    const display = platform === 'win32'
+      ? (file.toLowerCase().startsWith(`${home.toLowerCase()}\\`) ? `~${file.slice(home.length)}` : file)
+      : (file.startsWith(`${home}/`) ? `~${file.slice(home.length)}` : file);
+    return { status: 'installed', path: display, ...(version ? { version } : {}) };
+  }
   if (entry.id.startsWith('antigravity-')) await checkGatewaySettings();
   if (entry.id === 'antigravity-cli') {
     const file = await findAgy(home, env, platform);
     if (!file) return { status: 'missing' };
     if (platform === 'darwin' || platform === 'win32') await verifyAgy(file, platform);
+    const version = await readCliVersion(file, verifiedAgyVersion, platform);
     const display = platform === 'win32'
       ? (file.toLowerCase().startsWith(`${home.toLowerCase()}\\`) ? `~${file.slice(home.length)}` : file)
       : (file.startsWith(`${home}/`) ? `~${file.slice(home.length)}` : file);
-    return { status: 'installed', path: display };
+    return { status: 'installed', path: display, ...(version ? { version } : {}) };
   }
   return inspectDesktop(entry, { home, platform, env });
 }

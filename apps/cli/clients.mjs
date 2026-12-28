@@ -196,6 +196,39 @@ export const clientCommands = {
       return follow(context, { job });
     },
   },
+  'clients updates': {
+    help: '检查已添加客户端是否有新版本', flags: 'client force',
+    ops: ['clients.updates.check'],
+    run: ({ call, values }) => call('clients.updates.check', {
+      ...(values.client ? { client: values.client } : {}),
+      ...(values.force ? { force: true } : {}),
+    }),
+    format: ({ results }) => Object.entries(results || {}).map(([id, info]) => {
+      if (!info) return `${id} · 未安装或无版本信息`;
+      if (info.error) return `${id} · 检查失败（${info.error}）`;
+      return info.updateAvailable
+        ? `${id} · 有新版本 ${info.installedVersion} → ${info.latestVersion}${info.canUpgrade ? '（支持一键升级）' : '（需手动升级）'}`
+        : `${id} · 已是最新（${info.installedVersion}）`;
+    }).join('\n') || '还没有已添加的客户端。',
+  },
+  'clients upgrade': {
+    ...clientArg, help: '一键升级已安装的客户端到最新版本', flags: 'confirm allow-restart plan wait',
+    ops: ['clients.upgrade.preview', 'clients.upgrade', 'jobs.show'],
+    async run(context) {
+      const { call, confirm, values, positionals: [client] } = context;
+      const plan = await call('clients.upgrade.preview', { client });
+      if (values.plan) return plan;
+      let restart = Boolean(values['allow-restart']);
+      if (plan.requiresQuit) {
+        await confirm('请先保存工作。升级前需要关闭正在运行的应用并在升级后重启，是否继续？', 'allow-restart');
+        restart = true;
+      }
+      await confirm(`升级 ${client}：${plan.currentVersion} → ${plan.version}（${plan.target}）？`);
+      const job = await call('clients.upgrade', { client, revision: plan.revision, restart, confirm: true });
+      return follow(context, { job });
+    },
+    format: resultLabel,
+  },
   'clients backups': { ...clientArg, help: '查看可恢复的备份', ops: ['clients.backups'],
     run: ({ call, positionals: [client] }) => call('clients.backups', { client }) },
   'clients restore': {

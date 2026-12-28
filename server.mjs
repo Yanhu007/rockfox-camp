@@ -4,7 +4,7 @@ import { once } from 'node:events';
 import { AUDIT_SOURCE, ProxyError } from './state.mjs';
 import { requestJson, requestObject } from './inferenceRequest.mjs';
 import { createAntigravityEndpoint } from './antigravity.mjs';
-import { allowsClientPath, clientAuthenticator, modelLookupPath } from './clientIdentity.mjs';
+import { allowsClientPath, clientAuthenticator, isClaudeCredential, modelLookupPath } from './clientIdentity.mjs';
 import { limitedJson } from './providers.mjs';
 import { upstreamRejection } from './upstreamErrors.mjs';
 import { claudeAliasName, claudeSlots, decodeClaudeAlias, mappedClaudeModel, parseClaudeMapping } from './packages/core/claude-mapping.mjs';
@@ -285,7 +285,7 @@ export async function startGateway({
         throw new ProxyError('INVALID_BETA_QUERY', 400);
       }
       const modelLookup = modelLookupPath(path, credential);
-      const messagesOnly = Boolean(claudeRoute) || credential === 'claude';
+      const messagesOnly = Boolean(claudeRoute) || isClaudeCredential(credential);
       const isCatalog = path === '/v1/models';
       if ([...query.keys()].some(name => name !== 'beta'
         && (!isCatalog || !['limit', 'after_id', 'before_id', 'category', 'include_others'].includes(name)))) {
@@ -544,8 +544,8 @@ export async function startGateway({
           }
         }
         if (modelLookup) {
-          const lookup = credential === 'claude' ? decodeSegment(modelLookup[1], 'INVALID_MODEL') : modelLookup[1];
-          if (!provider && (credential !== 'claude' || lookup.split('/').length !== 3)) {
+          const lookup = isClaudeCredential(credential) ? decodeSegment(modelLookup[1], 'INVALID_MODEL') : modelLookup[1];
+          if (!provider && (!isClaudeCredential(credential) || lookup.split('/').length !== 3)) {
             throw new ProxyError('SCOPED_MODEL_LOOKUP_REQUIRED', 400);
           }
           const model = all.find(item => item.id === lookup);

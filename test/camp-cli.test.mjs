@@ -280,7 +280,9 @@ test('CLI previews, applies and reuses Codex without implicit restarts or duplic
   });
   const target = ['--provider', 'github', '--account', 'demo'];
   const catalog = await cli(['clients', 'catalog']);
-  assert.equal(catalog.entries.length, 6);
+  assert.equal(catalog.entries.length, 7);
+  const updates = await cli(['clients', 'updates', '--force']);
+  assert.deepEqual(updates.results, {});
   assert.equal((await cli(['clients', 'inspect', 'codex-cli'])).added, false);
   assert.deepEqual(await cli(['clients', 'list']), []);
   const plan = await cli(['clients', 'connect', 'codex-cli', ...target, '--plan']);

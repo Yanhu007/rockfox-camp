@@ -1165,7 +1165,7 @@ base_url = "${windows.url}/github/v1"
     await search.fill('');
     const agy = page.locator('.hub-option[data-client="antigravity-cli"]');
     await agy.waitFor();
-    const supported = ['antigravity-app', 'antigravity-cli', 'claude', 'codex', 'codex-cli', 'vscode'];
+    const supported = ['antigravity-app', 'antigravity-cli', 'claude', 'claude-code', 'codex', 'codex-cli', 'vscode'];
     assert.deepEqual(await catalogIds(), supported);
     assert(await agy.isEnabled());
     assert.equal(await page.locator('.hub-option:disabled').count(), 0);

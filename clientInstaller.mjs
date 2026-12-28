@@ -2,12 +2,14 @@ import { execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { createWriteStream } from 'node:fs';
-import { chmod, link, lstat, mkdir, mkdtemp, open, readFile, rename, rm, rmdir, symlink } from 'node:fs/promises';
-import { basename, join, win32 } from 'node:path';
+import { chmod, link, lstat, mkdir, mkdtemp, open, readFile, realpath, rename, rm, rmdir, symlink } from 'node:fs/promises';
+import { basename, dirname, join, win32 } from 'node:path';
 import { tmpdir } from 'node:os';
 import { promisify } from 'node:util';
 import { pipeline } from 'node:stream/promises';
-import { compatibleVersion, findAgy, findCodexCli, verifyAgy } from './clientRegistry.mjs';
+import {
+  compareVersions, compatibleVersion, findAgy, findClaudeCode, findCodexCli, verifyAgy, verifyClaudeCode,
+} from './clientRegistry.mjs';
 import { limitedJson } from './providers.mjs';
 import { ProxyError } from './state.mjs';
 import { runPowerShell } from './windows.mjs';
@@ -15,6 +17,12 @@ import { runPowerShell } from './windows.mjs';
 const manifests = 'https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/';
 const linuxPin = '30b9f46b8d3574f6b264ea4599d98ef026e32b46e0bcb1605221d8e2796968adf7ab5e5fafefde73719bca5fc3cc481fdc2716061d0463c76961533e3ebcf2c0';
 const source = 'https://storage.googleapis.com/antigravity-public/antigravity-cli/';
+const claudeCodeSource = 'https://storage.googleapis.com/claude-code-dist-86c565f3-f756-42ad-8dfa-d59b1c096819/claude-code-releases/';
+const codexCliLatestApi = 'https://api.github.com/repos/openai/codex/releases/latest';
+const codexDesktopAppcast = 'https://persistent.oaistatic.com/codex-app-prod/appcast.xml';
+const claudeDesktopMacReleases = 'https://downloads.claude.ai/releases/darwin/universal/RELEASES.json';
+const vscodeUpdateBase = 'https://update.code.visualstudio.com/api/update/';
+const antigravityUpdateBase = 'https://antigravity-auto-updater-974169037036.us-central1.run.app/api/update/';
 const maxBytes = 256 * 1024 * 1024;
 const execute = promisify(execFile);
 
@@ -124,37 +132,267 @@ const codexCliReleases = {
   },
 };
 
+function withRevision(plan) {
+  return { ...plan, revision: createHash('sha256').update(JSON.stringify(plan)).digest('hex') };
+}
+
+function assertPlanRevision(plan) {
+  if (!plan || typeof plan !== 'object') throw new ProxyError('CLIENT_RELEASE_INVALID', 409);
+  const { revision, ...rest } = plan;
+  if (typeof revision !== 'string' || revision !== createHash('sha256').update(JSON.stringify(rest)).digest('hex')) {
+    throw new ProxyError('CLIENT_RELEASE_CHANGED', 409);
+  }
+}
+
 export function resolveClientRelease(entry, platform = process.platform, arch = process.arch) {
   if (entry.installer === 'agy-darwin-arm64') return resolveAgyRelease(entry, download, platform, arch);
+  if (entry.installer === 'claude-code') return resolveClaudeCodeRelease(entry, download, platform, arch);
   if (entry.installer === 'codex-cli') {
     const key = `${platform}-${arch}`;
     const release = codexCliReleases[key];
     if (!release) throw new ProxyError('CLIENT_MANUAL_INSTALL_REQUIRED', 409);
-    const plan = {
+    return withRevision({
       client: entry.id, platform: key, version: codexCliVersion, sha256: release.sha256,
       url: `https://github.com/openai/codex/releases/download/rust-v${codexCliVersion}/codex-package-${release.triple}.tar.gz`,
       target: platform === 'win32' ? '%LOCALAPPDATA%\\codex\\bin\\codex.exe' : '~/.local/bin/codex',
-    };
-    return { ...plan, revision: createHash('sha256').update(JSON.stringify(plan)).digest('hex') };
+    });
   }
   if (platform === 'win32') {
     const release = windowsDesktopReleases[entry.id]?.[arch];
     if (!release) throw new ProxyError('CLIENT_MANUAL_INSTALL_REQUIRED', 409);
     const { args: _args, publisher: _publisher, ...publicRelease } = release;
-    const plan = { client: entry.id, platform: `win32-${arch}`, ...publicRelease };
-    return { ...plan, revision: createHash('sha256').update(JSON.stringify(plan)).digest('hex') };
+    return withRevision({ client: entry.id, platform: `win32-${arch}`, ...publicRelease });
   }
   if (platform !== 'darwin') throw new ProxyError('CLIENT_MANUAL_INSTALL_REQUIRED', 409);
   const release = desktopReleases[entry.id];
   if (!release) throw new ProxyError('CLIENT_MANUAL_INSTALL_REQUIRED', 409);
-  const plan = { client: entry.id, platform: 'darwin-arm64', ...release, target: entry.app };
-  return { ...plan, revision: createHash('sha256').update(JSON.stringify(plan)).digest('hex') };
+  return withRevision({ client: entry.id, platform: 'darwin-arm64', ...release, target: entry.app });
 }
 
-async function download(url, signal) {
-  const response = await fetch(url, { redirect: 'error', signal });
+async function download(url, signal, headers) {
+  const response = await fetch(url, { redirect: 'error', signal, ...(headers ? { headers } : {}) });
   if (!response.ok || !response.body) throw new ProxyError('CLIENT_DOWNLOAD_FAILED', 502);
   return response;
+}
+
+async function limitedText(response, limit) {
+  const reader = response.body.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > limit) throw new ProxyError('CLIENT_RELEASE_INVALID', 502);
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+export async function resolveClaudeCodeRelease(entry, fetchRelease = download, platform = process.platform, arch = process.arch) {
+  const key = `${platform}-${arch}`;
+  const supported = new Set(['darwin-arm64', 'darwin-x64', 'win32-x64', 'win32-arm64', 'linux-x64', 'linux-arm64']);
+  if (!supported.has(key)) throw new ProxyError('CLIENT_MANUAL_INSTALL_REQUIRED', 409);
+  const latestResp = await fetchRelease(`${claudeCodeSource}latest`, AbortSignal.timeout(15000));
+  const version = (await limitedText(latestResp, 64)).trim();
+  if (!/^\d+\.\d+\.\d+$/.test(version)) throw new ProxyError('CLIENT_RELEASE_INVALID', 502);
+  const manifestResp = await fetchRelease(`${claudeCodeSource}${version}/manifest.json`, AbortSignal.timeout(15000));
+  const manifest = await limitedJson(manifestResp, 64 * 1024);
+  const asset = manifest?.platforms?.[key];
+  const expectedBinary = platform === 'win32' ? 'claude.exe' : 'claude';
+  if (manifest?.version !== version || asset?.binary !== expectedBinary
+    || typeof asset?.checksum !== 'string' || !/^[a-f0-9]{64}$/.test(asset.checksum)) {
+    throw new ProxyError('CLIENT_RELEASE_INVALID', 502);
+  }
+  return withRevision({
+    client: entry.id,
+    platform: key,
+    version,
+    sha256: asset.checksum,
+    url: `${claudeCodeSource}${version}/${key}/${expectedBinary}`,
+    target: platform === 'win32' ? '%LOCALAPPDATA%\\claude-code\\bin\\claude.exe' : '~/.local/bin/claude',
+  });
+}
+
+export async function resolveCodexCliLatestRelease(entry, fetchRelease = download, platform = process.platform, arch = process.arch) {
+  const key = `${platform}-${arch}`;
+  const release = codexCliReleases[key];
+  if (!release) throw new ProxyError('CLIENT_MANUAL_INSTALL_REQUIRED', 409);
+  const response = await fetchRelease(codexCliLatestApi, AbortSignal.timeout(15000), {
+    Accept: 'application/vnd.github+json',
+    'User-Agent': 'rockfox-camp',
+  });
+  const data = await limitedJson(response, 512 * 1024);
+  const match = typeof data?.tag_name === 'string' && /^rust-v(\d+\.\d+\.\d+)$/.exec(data.tag_name);
+  if (!match) throw new ProxyError('CLIENT_RELEASE_INVALID', 502);
+  const version = match[1];
+  const assetName = `codex-package-${release.triple}.tar.gz`;
+  const asset = Array.isArray(data.assets) && data.assets.find(item => item?.name === assetName);
+  const url = asset?.browser_download_url;
+  const digest = typeof asset?.digest === 'string' && /^sha256:([a-f0-9]{64})$/.exec(asset.digest)?.[1];
+  const expectedUrl = `https://github.com/openai/codex/releases/download/rust-v${version}/${assetName}`;
+  if (url !== expectedUrl || !digest) throw new ProxyError('CLIENT_RELEASE_INVALID', 502);
+  return withRevision({
+    client: entry.id,
+    platform: key,
+    version,
+    sha256: digest,
+    url,
+    target: platform === 'win32' ? '%LOCALAPPDATA%\\codex\\bin\\codex.exe' : '~/.local/bin/codex',
+  });
+}
+
+export async function resolveVSCodeLatestRelease(entry, fetchRelease = download, platform = process.platform, arch = process.arch) {
+  const map = {
+    'darwin-arm64': { channel: 'darwin-arm64', target: entry.app },
+    'darwin-x64': { channel: 'darwin', target: entry.app },
+    'win32-x64': { channel: 'win32-x64-user', target: '%LOCALAPPDATA%\\Programs\\Microsoft VS Code\\Code.exe' },
+    'win32-arm64': { channel: 'win32-arm64-user', target: '%LOCALAPPDATA%\\Programs\\Microsoft VS Code\\Code.exe' },
+  };
+  const key = `${platform}-${arch}`;
+  const spec = map[key];
+  if (!spec) throw new ProxyError('CLIENT_MANUAL_INSTALL_REQUIRED', 409);
+  const response = await fetchRelease(`${vscodeUpdateBase}${spec.channel}/stable/latest`, AbortSignal.timeout(15000));
+  const data = await limitedJson(response, 64 * 1024);
+  const version = data?.productVersion || data?.name;
+  const url = data?.url;
+  const sha256 = data?.sha256hash;
+  if (typeof version !== 'string' || !/^\d+\.\d+\.\d+$/.test(version)
+    || typeof url !== 'string' || !url.startsWith('https://vscode.download.prss.microsoft.com/')
+    || typeof sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(sha256)) {
+    throw new ProxyError('CLIENT_RELEASE_INVALID', 502);
+  }
+  return withRevision({
+    client: entry.id,
+    platform: key,
+    version,
+    url,
+    sha256,
+    target: spec.target,
+  });
+}
+
+export async function resolveCodexDesktopLatestRelease(entry, fetchRelease = download, platform = process.platform, arch = process.arch) {
+  if (platform !== 'darwin' || arch !== 'arm64') throw new ProxyError('CLIENT_MANUAL_INSTALL_REQUIRED', 409);
+  const response = await fetchRelease(codexDesktopAppcast, AbortSignal.timeout(15000));
+  const xml = await limitedText(response, 512 * 1024);
+  const item = /<item>[\s\S]*?<\/item>/.exec(xml)?.[0] || '';
+  const version = /<sparkle:shortVersionString>([^<]+)<\/sparkle:shortVersionString>/.exec(item)?.[1]?.trim();
+  const url = /<enclosure\b[^>]*\burl="([^"]+)"/.exec(item)?.[1]?.trim();
+  if (!version || !/^\d+(?:\.\d+)+$/.test(version)
+    || !url || !url.startsWith('https://persistent.oaistatic.com/codex-app-prod/ChatGPT-darwin-arm64-')
+    || !url.endsWith('.zip')) {
+    throw new ProxyError('CLIENT_RELEASE_INVALID', 502);
+  }
+  return withRevision({
+    client: entry.id,
+    platform: 'darwin-arm64',
+    version,
+    url,
+    target: entry.app,
+  });
+}
+
+export async function resolveClaudeDesktopLatestRelease(
+  entry,
+  fetchRelease = download,
+  platform = process.platform,
+  arch = process.arch,
+  { detectManualUpgrade = true } = {},
+) {
+  if (platform === 'darwin' && arch === 'arm64') {
+    const response = await fetchRelease(claudeDesktopMacReleases, AbortSignal.timeout(15000));
+    const data = await limitedJson(response, 128 * 1024);
+    const version = data?.currentRelease;
+    const match = Array.isArray(data?.releases) && data.releases.find(item => item?.version === version);
+    const url = match?.updateTo?.url;
+    if (typeof version !== 'string' || !/^\d+(?:\.\d+)+$/.test(version)
+      || typeof url !== 'string'
+      || !url.startsWith(`https://downloads.claude.ai/releases/darwin/universal/${version}/Claude-`)
+      || !url.endsWith('.zip')) {
+      throw new ProxyError('CLIENT_RELEASE_INVALID', 502);
+    }
+    return withRevision({
+      client: entry.id,
+      platform: 'darwin-arm64',
+      version,
+      url,
+      target: entry.app,
+    });
+  }
+  if (platform === 'win32' && ['x64', 'arm64'].includes(arch)) {
+    const pinned = resolveClientRelease(entry, platform, arch);
+    if (!detectManualUpgrade) return pinned;
+    try {
+      const response = await fetchRelease(`https://downloads.claude.ai/releases/win32/${arch}/RELEASES`, AbortSignal.timeout(15000));
+      const text = await limitedText(response, 64 * 1024);
+      const versions = [...text.matchAll(/AnthropicClaude-(\d+\.\d+\.\d+)-full\.nupkg/g)].map(m => m[1]);
+      const latest = versions.sort((a, b) => compareVersions(b, a) ?? 0)[0];
+      if (latest && (compareVersions(latest, pinned.version) ?? 0) > 0) {
+        return { ...pinned, version: latest, manualUpgrade: true };
+      }
+    } catch {}
+    return pinned;
+  }
+  throw new ProxyError('CLIENT_MANUAL_INSTALL_REQUIRED', 409);
+}
+
+export async function resolveAntigravityAppLatestRelease(entry, fetchRelease = download, platform = process.platform, arch = process.arch) {
+  const pinned = resolveClientRelease(entry, platform, arch);
+  const channel = platform === 'darwin' && arch === 'arm64' ? 'darwin-arm64'
+    : platform === 'win32' && arch === 'x64' ? 'win32-x64-user'
+      : platform === 'win32' && arch === 'arm64' ? 'win32-arm64-user' : null;
+  if (!channel) return pinned;
+  try {
+    const response = await fetchRelease(`${antigravityUpdateBase}${channel}/stable/latest`, AbortSignal.timeout(15000));
+    const data = await limitedJson(response, 64 * 1024);
+    const version = data?.productVersion || data?.name;
+    const url = data?.url;
+    const sha256 = data?.sha256hash;
+    if (typeof version === 'string' && /^\d+\.\d+\.\d+$/.test(version)
+      && (compareVersions(version, pinned.version) ?? -1) > 0
+      && typeof url === 'string' && url.startsWith('https://storage.googleapis.com/antigravity-public/antigravity-hub/')
+      && typeof sha256 === 'string' && /^[a-f0-9]{64}$/.test(sha256)) {
+      return withRevision({
+        client: entry.id,
+        platform: `${platform}-${arch}`,
+        version,
+        url,
+        sha256,
+        target: pinned.target,
+      });
+    }
+  } catch {}
+  return pinned;
+}
+
+export async function resolveLatestClientRelease(
+  entry,
+  platform = process.platform,
+  arch = process.arch,
+  { fetchRelease = download, allowFallback = false } = {},
+) {
+  if (entry.installer === 'agy-darwin-arm64') return resolveAgyRelease(entry, fetchRelease, platform, arch);
+  if (entry.installer === 'claude-code') return resolveClaudeCodeRelease(entry, fetchRelease, platform, arch);
+  try {
+    if (entry.installer === 'codex-cli') return await resolveCodexCliLatestRelease(entry, fetchRelease, platform, arch);
+    if (entry.id === 'vscode') return await resolveVSCodeLatestRelease(entry, fetchRelease, platform, arch);
+    if (entry.id === 'codex') return await resolveCodexDesktopLatestRelease(entry, fetchRelease, platform, arch);
+    if (entry.id === 'claude') {
+      return await resolveClaudeDesktopLatestRelease(entry, fetchRelease, platform, arch, {
+        detectManualUpgrade: !allowFallback,
+      });
+    }
+    if (entry.id === 'antigravity-app') return await resolveAntigravityAppLatestRelease(entry, fetchRelease, platform, arch);
+  } catch (error) {
+    if (!allowFallback || error?.code === 'CLIENT_MANUAL_INSTALL_REQUIRED') throw error;
+    return resolveClientRelease(entry, platform, arch);
+  }
+  return resolveClientRelease(entry, platform, arch);
 }
 
 export async function resolveAgyRelease(entry, fetchRelease = download, platform = 'darwin', arch = process.arch) {
@@ -230,7 +468,7 @@ async function verifyLinuxBinary(binary, arch) {
   }
 }
 
-export async function installAgy({ plan, home, env, signal, phase, progress }, fetchRelease = download, verify = verifyAgy) {
+export async function installAgy({ plan, home, env, signal, phase, progress, upgrade = false }, fetchRelease = download, verify = verifyAgy) {
   if (plan.platform.startsWith('win32-')) {
     const local = env.LOCALAPPDATA || win32.join(home, 'AppData', 'Local');
     const bin = win32.join(local, 'agy', 'bin');
@@ -250,9 +488,12 @@ export async function installAgy({ plan, home, env, signal, phase, progress }, f
       catch { throw new ProxyError('CLIENT_SIGNATURE_FAILED', 502); }
       signal.throwIfAborted();
       await phase('installing');
-      if (await findAgy(home, env, 'win32')) throw new ProxyError('CLIENT_ALREADY_INSTALLED', 409);
+      const existing = await findAgy(home, env, 'win32');
+      if (!upgrade && existing) throw new ProxyError('CLIENT_ALREADY_INSTALLED', 409);
       signal.throwIfAborted();
-      await link(binary, win32.join(bin, 'agy.exe'));
+      const target = upgrade && existing ? existing : win32.join(bin, 'agy.exe');
+      if (upgrade) await rename(binary, target);
+      else await link(binary, target);
     } finally {
       await rm(temp, { recursive: true, force: true });
     }
@@ -293,10 +534,64 @@ export async function installAgy({ plan, home, env, signal, phase, progress }, f
     }
     signal.throwIfAborted();
     await phase('installing');
-    if (await findAgy(home, env)) throw new ProxyError('CLIENT_ALREADY_INSTALLED', 409);
+    const existing = await findAgy(home, env);
+    if (!upgrade && existing) throw new ProxyError('CLIENT_ALREADY_INSTALLED', 409);
     signal.throwIfAborted();
-    // Atomic publication without overwriting a concurrent user installation.
-    await link(binary, join(bin, 'agy'));
+    const target = upgrade && existing?.startsWith(`${home}/`) ? existing : join(bin, 'agy');
+    if (upgrade) await rename(binary, target);
+    else await link(binary, target);
+  } finally {
+    await rm(temp, { recursive: true, force: true });
+  }
+}
+
+export async function installClaudeCode(
+  { plan, home, env, signal, phase, progress, upgrade = false },
+  fetchRelease = download,
+  verify = verifyClaudeCode,
+) {
+  assertPlanRevision(plan);
+  if (plan.client !== 'claude-code' || plan.platform !== `${process.platform}-${process.arch}`
+    || typeof plan.url !== 'string' || !plan.url.startsWith(`${claudeCodeSource}${plan.version}/${plan.platform}/`)
+    || typeof plan.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(plan.sha256)) {
+    throw new ProxyError('CLIENT_RELEASE_INVALID', 409);
+  }
+  const windows = process.platform === 'win32';
+  const bin = windows
+    ? win32.join(env.LOCALAPPDATA || win32.join(home, 'AppData', 'Local'), 'claude-code', 'bin')
+    : join(home, '.local', 'bin');
+  await mkdir(bin, { recursive: true, mode: 0o700 });
+  const temp = await mkdtemp(join(bin, '.rockfox-claude-'));
+  const binaryName = windows ? 'claude.exe' : 'claude';
+  const binary = join(temp, binaryName);
+  try {
+    await phase('downloading');
+    const response = await fetchRelease(plan.url, signal);
+    const totalBytes = contentLength(response);
+    progress?.({ bytes: 0, totalBytes });
+    const hash = createHash('sha256');
+    await saveStream(response.body, binary, 4 * maxBytes, signal, hash, bytes => progress?.({ bytes, totalBytes }));
+    await phase('verifying');
+    if (hash.digest('hex') !== plan.sha256) throw new ProxyError('CLIENT_CHECKSUM_FAILED', 502);
+    if (!windows) await chmod(binary, 0o700);
+    if (process.platform === 'linux') {
+      await verifyLinuxBinary(binary, process.arch);
+    } else {
+      try { await verify(binary, process.platform); }
+      catch { throw new ProxyError('CLIENT_SIGNATURE_FAILED', 502); }
+    }
+    signal.throwIfAborted();
+    await phase('installing');
+    const existing = await findClaudeCode(home, env, process.platform);
+    if (!upgrade && existing) throw new ProxyError('CLIENT_ALREADY_INSTALLED', 409);
+    signal.throwIfAborted();
+    const target = upgrade && existing && (windows
+      ? /\.exe$/i.test(existing) && win32.dirname(existing).toLowerCase() === bin.toLowerCase()
+      : existing.startsWith(`${home}/`))
+      ? existing
+      : join(bin, binaryName);
+    if (upgrade) await rename(binary, target);
+    else await link(binary, target);
   } finally {
     await rm(temp, { recursive: true, force: true });
   }
@@ -330,12 +625,29 @@ async function verifyWindowsPublisher(file, publisher) {
   }
 }
 
-export async function withVerifiedWindowsInstaller({ entry, plan: expectedPlan, signal, phase, progress }, useInstaller) {
+function isAllowedDesktopUrl(id, platform, url) {
+  if (typeof url !== 'string') return false;
+  if (id === 'vscode') return url.startsWith('https://vscode.download.prss.microsoft.com/');
+  if (id === 'antigravity-app') return url.startsWith('https://storage.googleapis.com/antigravity-public/antigravity-hub/');
+  if (id === 'claude') {
+    return platform === 'win32'
+      ? url.startsWith('https://downloads.claude.ai/releases/win32/')
+      : url.startsWith('https://downloads.claude.ai/releases/darwin/universal/');
+  }
+  if (id === 'codex') return platform === 'darwin' && url.startsWith('https://persistent.oaistatic.com/codex-app-prod/ChatGPT-darwin-arm64-');
+  return false;
+}
+
+export async function withVerifiedWindowsInstaller({ entry, plan, signal, phase, progress }, useInstaller) {
   if (process.platform !== 'win32') throw new ProxyError('CLIENT_RELEASE_INVALID', 409);
   const release = windowsDesktopReleases[entry.id]?.[process.arch];
   if (!release) throw new ProxyError('CLIENT_RELEASE_INVALID', 409);
-  const plan = resolveClientRelease(entry, 'win32', process.arch);
-  if (plan.revision !== expectedPlan.revision) throw new ProxyError('CLIENT_RELEASE_CHANGED', 409);
+  assertPlanRevision(plan);
+  if (plan.client !== entry.id || plan.platform !== `win32-${process.arch}`
+    || !isAllowedDesktopUrl(entry.id, 'win32', plan.url)
+    || typeof plan.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(plan.sha256)) {
+    throw new ProxyError('CLIENT_RELEASE_CHANGED', 409);
+  }
   const stage = await mkdtemp(join(tmpdir(), 'rockfox-win-install-'));
   const installer = join(stage, entry.id === 'claude' ? 'ClaudeSetup.exe' : 'installer.exe');
   try {
@@ -377,21 +689,21 @@ async function downloadGitHubRelease(url, signal) {
   throw new ProxyError('CLIENT_DOWNLOAD_FAILED', 502);
 }
 
-async function unpackCodexPackage(archive, root, triple, signal) {
+async function unpackCodexPackage(archive, root, triple, expectedVersion, signal) {
   const windows = process.platform === 'win32';
   const systemRoot = process.env.SystemRoot || 'C:\\Windows';
   const tar = windows ? join(systemRoot, 'System32', 'tar.exe') : '/usr/bin/tar';
   const suffix = windows ? '.exe' : '';
   const binaries = ['codex', 'codex-exec-server', 'codex-code-mode-host'].map(name => `bin/${name}${suffix}`);
   try {
-    // Only the pinned archive is unpacked. The daemon locates helpers relative to this manifest.
+    // Only the verified archive is unpacked. The daemon locates helpers relative to this manifest.
     await execute(tar, ['-xzf', archive, '-C', root, '--no-same-owner', '--no-same-permissions',
       'bin', 'codex-package.json', 'codex-path', 'codex-resources'], {
       env: windows ? { SystemRoot: systemRoot, PATH: join(systemRoot, 'System32') } : { PATH: '/usr/bin:/bin' },
       windowsHide: true, timeout: 120000, signal,
     });
     const manifest = JSON.parse(await readFile(join(root, 'codex-package.json'), 'utf8'));
-    if (manifest.layoutVersion !== 1 || manifest.variant !== 'codex' || manifest.version !== codexCliVersion
+    if (manifest.layoutVersion !== 1 || manifest.variant !== 'codex' || manifest.version !== expectedVersion
       || manifest.target !== triple || manifest.entrypoint !== binaries[0] || manifest.execServer !== binaries[1]
       || manifest.resourcesDir !== 'codex-resources' || manifest.pathDir !== 'codex-path') {
       throw new ProxyError('CLIENT_ARCHIVE_INVALID', 502);
@@ -425,12 +737,16 @@ async function unpackCodexPackage(archive, root, triple, signal) {
   }
 }
 
-async function installCodexCli({ entry, plan: expectedPlan, home, env, signal, phase, progress }) {
+async function installCodexCli({ entry, plan, home, env, signal, phase, progress, upgrade = false }) {
   const key = `${process.platform}-${process.arch}`;
   const release = codexCliReleases[key];
   if (!release) throw new ProxyError('CLIENT_RELEASE_INVALID', 409);
-  const plan = resolveClientRelease(entry, process.platform, process.arch);
-  if (plan.revision !== expectedPlan.revision) throw new ProxyError('CLIENT_RELEASE_CHANGED', 409);
+  assertPlanRevision(plan);
+  const expectedUrl = `https://github.com/openai/codex/releases/download/rust-v${plan.version}/codex-package-${release.triple}.tar.gz`;
+  if (plan.client !== entry.id || plan.platform !== key || plan.url !== expectedUrl
+    || typeof plan.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(plan.sha256)) {
+    throw new ProxyError('CLIENT_RELEASE_CHANGED', 409);
+  }
   const windows = process.platform === 'win32';
   const parent = windows ? env.LOCALAPPDATA || join(home, 'AppData', 'Local') : join(home, '.local', 'lib');
   await mkdir(parent, { recursive: true, mode: 0o700 });
@@ -446,21 +762,60 @@ async function installCodexCli({ entry, plan: expectedPlan, home, env, signal, p
     await saveStream(response.body, archive, maxBytes, signal, hash, bytes => progress?.({ bytes, totalBytes }));
     await phase('verifying');
     if (hash.digest('hex') !== plan.sha256) throw new ProxyError('CLIENT_CHECKSUM_FAILED', 502);
-    await unpackCodexPackage(archive, root, release.triple, signal);
+    await unpackCodexPackage(archive, root, release.triple, plan.version, signal);
     await rm(archive);
     signal.throwIfAborted();
     await phase('installing');
-    if (await findCodexCli(home, env, process.platform)) throw new ProxyError('CLIENT_ALREADY_INSTALLED', 409);
+    const existing = await findCodexCli(home, env, process.platform);
+    if (!upgrade && existing) throw new ProxyError('CLIENT_ALREADY_INSTALLED', 409);
     signal.throwIfAborted();
     if (windows) {
-      await rename(root, join(parent, 'codex'));
+      const targetDir = join(parent, 'codex');
+      if (upgrade) {
+        const backupDir = join(parent, `.rockfox-codex-old-${Date.now()}`);
+        let movedOld = false;
+        try {
+          await rename(targetDir, backupDir);
+          movedOld = true;
+        } catch (error) {
+          if (error.code !== 'ENOENT') throw error;
+        }
+        try {
+          await rename(root, targetDir);
+          published = true;
+        } catch (error) {
+          if (movedOld) await rename(backupDir, targetDir).catch(() => {});
+          throw error;
+        }
+        if (movedOld) await rm(backupDir, { recursive: true, force: true }).catch(() => {});
+      } else {
+        await rename(root, targetDir);
+        published = true;
+      }
     } else {
       const bin = join(home, '.local', 'bin');
       await mkdir(bin, { recursive: true, mode: 0o700 });
-      // Codex resolves the symlink to locate the package. A hard link loses that information.
-      await symlink(join(root, 'bin', 'codex'), join(bin, 'codex'));
+      const linkPath = join(bin, 'codex');
+      let oldPackageDir = null;
+      if (upgrade) {
+        try {
+          const resolved = await realpath(linkPath);
+          const candidate = dirname(dirname(resolved));
+          if (candidate.startsWith(join(parent, 'rockfox-codex-'))) oldPackageDir = candidate;
+        } catch {}
+        const tempLink = join(bin, `.codex-next-${Date.now()}`);
+        await symlink(join(root, 'bin', 'codex'), tempLink);
+        await rename(tempLink, linkPath);
+        published = true;
+        if (oldPackageDir && oldPackageDir !== root) {
+          await rm(oldPackageDir, { recursive: true, force: true }).catch(() => {});
+        }
+      } else {
+        // Codex resolves the symlink to locate the package. A hard link loses that information.
+        await symlink(join(root, 'bin', 'codex'), linkPath);
+        published = true;
+      }
     }
-    published = true;
   } finally {
     if (!published) await rm(root, { recursive: true, force: true });
   }
@@ -469,18 +824,23 @@ async function installCodexCli({ entry, plan: expectedPlan, home, env, signal, p
 // Only the isolated acceptance harness supplies a destination. HTTP requests
 // never select a filesystem location.
 export async function installClient(options, applicationDir = '/Applications') {
-  const { entry, signal, phase, progress } = options;
+  const { entry, plan, signal, phase, progress, upgrade = false, beforeInstall } = options;
   if (entry.installer === 'agy-darwin-arm64') {
-    if (options.plan.platform !== `${process.platform}-${process.arch}`) throw new ProxyError('CLIENT_RELEASE_INVALID', 409);
+    if (plan.platform !== `${process.platform}-${process.arch}`) throw new ProxyError('CLIENT_RELEASE_INVALID', 409);
     return installAgy(options);
   }
+  if (entry.installer === 'claude-code') {
+    if (plan.platform !== `${process.platform}-${process.arch}`) throw new ProxyError('CLIENT_RELEASE_INVALID', 409);
+    return installClaudeCode(options);
+  }
   if (entry.installer === 'codex-cli') {
-    if (options.plan.platform !== `${process.platform}-${process.arch}`) throw new ProxyError('CLIENT_RELEASE_INVALID', 409);
+    if (plan.platform !== `${process.platform}-${process.arch}`) throw new ProxyError('CLIENT_RELEASE_INVALID', 409);
     return installCodexCli(options);
   }
   if (process.platform === 'win32' && windowsDesktopReleases[entry.id]?.[process.arch]) {
     return withVerifiedWindowsInstaller(options, async (installer, args) => {
       await phase('installing');
+      if (upgrade && beforeInstall) await beforeInstall();
       // Claude Setup handles the native authorization and the option to install without Cowork.
       const interactive = windowsDesktopReleases[entry.id][process.arch].interactive;
       await execute(installer, args, { signal, timeout: 300000, windowsHide: !interactive });
@@ -489,20 +849,23 @@ export async function installClient(options, applicationDir = '/Applications') {
   if (process.platform !== 'darwin' || process.arch !== 'arm64' || entry.installer !== 'mac-app') {
     throw new ProxyError('CLIENT_RELEASE_INVALID', 409);
   }
-  const plan = resolveClientRelease(entry);
-  if (plan.revision !== options.plan.revision) throw new ProxyError('CLIENT_RELEASE_CHANGED', 409);
+  assertPlanRevision(plan);
+  if (plan.client !== entry.id || plan.platform !== 'darwin-arm64'
+    || !isAllowedDesktopUrl(entry.id, 'darwin', plan.url)) {
+    throw new ProxyError('CLIENT_RELEASE_CHANGED', 409);
+  }
   const stage = await mkdtemp(join(applicationDir, '.rockfox-'));
   const bundle = join(stage, basename(entry.app));
   const archive = join(stage, plan.url.endsWith('.dmg') ? 'client.dmg' : 'client.zip');
   try {
     await phase('downloading');
-    const hash = createHash('sha256');
+    const hash = plan.sha256 ? createHash('sha256') : null;
     const response = await download(plan.url, signal);
     const totalBytes = contentLength(response);
     progress?.({ bytes: 0, totalBytes });
     await saveStream(response.body, archive, 4 * maxBytes, signal, hash, bytes => progress?.({ bytes, totalBytes }));
     await phase('verifying');
-    if (hash.digest('hex') !== plan.sha256) throw new ProxyError('CLIENT_CHECKSUM_FAILED', 502);
+    if (hash && hash.digest('hex') !== plan.sha256) throw new ProxyError('CLIENT_CHECKSUM_FAILED', 502);
     await unpackDesktop(archive, stage, entry, signal);
     if (!(await lstat(bundle)).isDirectory()) throw new ProxyError('CLIENT_ARCHIVE_INVALID', 502);
     try {
@@ -518,6 +881,26 @@ export async function installClient(options, applicationDir = '/Applications') {
     }
     await phase('installing');
     signal.throwIfAborted();
+    if (upgrade && beforeInstall) await beforeInstall();
+    signal.throwIfAborted();
+    const targetApp = join(applicationDir, basename(entry.app));
+    if (upgrade) {
+      const backupApp = join(stage, `previous-${basename(entry.app)}`);
+      let movedOld = false;
+      try {
+        await rename(targetApp, backupApp);
+        movedOld = true;
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+      }
+      try {
+        await rename(bundle, targetApp);
+      } catch (error) {
+        if (movedOld) await rename(backupApp, targetApp).catch(() => {});
+        throw error;
+      }
+      return;
+    }
     // Target the containing directory, not a possibly pre-existing bundle.
     await execute('/bin/mv', ['-n', bundle, applicationDir], { timeout: 30000 });
     try { await lstat(bundle); }

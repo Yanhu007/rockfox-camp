@@ -1085,7 +1085,7 @@ function renderClients() {
       <header class="client-workspace-head">
         <div><h2>我的客户端（${members.length}）</h2><p>已配置不代表调用成功。仅统计近 24 小时可归属的调用。${unattributed ? `另有 ${unattributed} 次未归属。` : ''}</p>
           ${notice ? `<p>${esc(notice)}</p>` : ''}</div>
-        ${members.length ? `<button class="button small secondary" data-action="hub-refresh">${icon('refresh')}重新检测</button>` : ''}
+        ${members.length ? `<div class="actions-inline"><button class="button small secondary" data-action="hub-check-updates">检查更新</button><button class="button small secondary" data-action="hub-refresh">${icon('refresh')}重新检测</button></div>` : ''}
       </header>
       ${hubError ? emptyState('无法读取我的客户端', errorMessage({ code: hubError }))
         : rows.length ? renderClientRows(rows, providerName) : emptyState('还没有添加客户端', '从支持目录中选择客户端，检查本机安装情况并配置网关。', add)}
@@ -2754,6 +2754,8 @@ function handlePageClick(event) {
   }
   if (action === 'hub-refresh') return loadState({ silent: true, clientRefresh: button });
   if (action === 'hub-repair') return clientHub.inspect(button.dataset.client, true);
+  if (action === 'hub-check-updates') return clientHub.checkUpdates(button);
+  if (action === 'client-upgrade') return clientHub.upgrade(button.dataset.client);
   if (action === 'hub-check-run') return clientHub.act(button);
   if (action === 'client-restart') return confirmClientRestart(button.dataset.client);
   if (action === 'client-run') return clientHub.run(button);
