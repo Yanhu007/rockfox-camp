@@ -14,7 +14,7 @@
 
 ## CLI 独立候选包
 
-在根目录依次执行 `npm run pack:cli` 和 `npm run verify:cli`。第一步校验源文件，将运行模块、Portal、说明和许可打入 `dist/rockfox-camp-cli-<version>.tgz`。第二步在临时全局前缀中实际安装同一个包，核对 `rockfox-camp` 单一命令、离线状态、模拟服务、管理页面与六个客户端，并验证卸载保留私有数据。自定义输出目录用 `npm run pack:cli -- --out DIR`，验证时用 `npm run verify:cli -- ARCHIVE`。这些命令不发布 npm 包或修改正式服务。
+在根目录依次执行 `npm run pack:cli` 和 `npm run verify:cli`。第一步校验源文件，将运行模块、Portal、说明和许可打入 `dist/rockfox-camp-cli-<version>.tgz`。第二步在临时全局前缀中实际安装同一个包，核对 `rockfox-camp` 单一命令、离线状态、模拟服务、管理页面及七个客户端目录项（包含 Claude Code），并验证卸载保留私有数据。自定义输出目录用 `npm run pack:cli -- --out DIR`，验证时用 `npm run verify:cli -- ARCHIVE`。这些命令不发布 npm 包或修改正式服务。
 
 ### 跨版本升级演练
 

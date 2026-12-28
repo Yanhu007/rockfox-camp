@@ -4,7 +4,7 @@ import { access, cp, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'nod
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { cliInstallation, upgradeBaseline } from './cli-install.mjs';
+import { assertClientCatalog, cliInstallation, upgradeBaseline } from './cli-install.mjs';
 import { desktopEnvironment } from './desktop-environment.mjs';
 import { verifyPayload } from '../packages/bootstrap/payload.mjs';
 import { verifyCliArchive, verifyNativeModules } from '../scripts/release.mjs';
@@ -58,7 +58,7 @@ try {
   assert.equal(url, `${instance.url}/admin#clients`);
   assert.match(await (await fetch(url)).text(), /Rockfox Camp/);
   const clients = JSON.parse(await run('rockfox-camp', 'clients', 'catalog', '--all', '--json')).data.entries;
-  assert.equal(clients.length, 6);
+  assertClientCatalog(clients, { allowBeforeClaudeCode: Boolean(upgrade) });
   const port = Number(new URL(instance.url).port);
   const key = await readFile(join(directory, 'proxy.key'), 'utf8');
   const { writeProviderAccountState, writeGithubDefaultAccount, addM365Account, writePrivate } =

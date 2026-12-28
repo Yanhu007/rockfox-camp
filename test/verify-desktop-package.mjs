@@ -13,7 +13,7 @@ import { artifactName, desktopPaths, nativeTarget, recordApp, verifyCliArchive, 
 import { writeInventory } from '../scripts/inventory.mjs';
 import { updateFile } from '../scripts/production/identity.mjs';
 import { copyDesktopDriver, desktopEnvironment, desktopHome } from './desktop-environment.mjs';
-import { cliInstallation, upgradeBaseline } from './cli-install.mjs';
+import { assertClientCatalog, cliInstallation, upgradeBaseline } from './cli-install.mjs';
 import source from '../package.json' with { type: 'json' };
 
 const windows = process.platform === 'win32';
@@ -265,13 +265,13 @@ for (const first of mixed ? ['cli', 'app'] : ['app']) {
         const info = await cli.command('status');
         assert.equal(info.instanceId, retained.instanceId);
         assert.equal(info.payloadSha256, baseline.payloadSha256);
-        assert.equal((await cli.command('clients', 'catalog', '--all')).entries.length, 6);
+        assertClientCatalog((await cli.command('clients', 'catalog', '--all')).entries, { allowBeforeClaudeCode: true });
         await retained.server.close();
         console.log(`${target}: App upgrade, CLI rollback and service survival after removing both source installations verified.`);
       }
       assert.equal((await cli.command('status')).status, 'stopped');
       const server = await isolatedServer(cli.root, home);
-      try { assert.equal((await cli.command('clients', 'catalog', '--all')).entries.length, 6); }
+      try { assertClientCatalog((await cli.command('clients', 'catalog', '--all')).entries); }
       finally { await server.close(); }
       cli.uninstall();
     }
