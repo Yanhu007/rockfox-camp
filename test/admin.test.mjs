@@ -2051,6 +2051,20 @@ test('Claude Code onboarding writes settings.json with dedicated key, supports b
   assert.equal(cc.attributed, true);
   assert(!JSON.stringify(state).includes(clientKey(key, 'claude-code')));
 
+  const ccKey = clientKey(key, 'claude-code');
+  const ccModelsResp = await fetch(`${f.gateway.url}/v1/models`, {
+    headers: { 'x-api-key': ccKey },
+  });
+  assert.equal(ccModelsResp.status, 200);
+  const ccModels = await ccModelsResp.json();
+  assert(ccModels.data.length > 0);
+  assert(ccModels.data.every(item => item.id.includes('claude')));
+  const ccLookupResp = await fetch(`${f.gateway.url}/v1/models/${encodeURIComponent(ccModels.data[0].id)}`, {
+    headers: { 'x-api-key': ccKey },
+  });
+  assert.equal(ccLookupResp.status, 200);
+  assert.equal((await ccLookupResp.json()).id, ccModels.data[0].id);
+
   const updatesResp = await f.admin('/admin/api/clients/updates/check', {
     method: 'POST',
     headers: { Origin: f.gateway.url, 'Content-Type': 'application/json' },
@@ -2082,5 +2096,60 @@ test('Claude Code onboarding writes settings.json with dedicated key, supports b
     await new Promise(resolve => setTimeout(resolve, 10));
   }
   assert.equal(installedVersion, '2.1.358');
+});
+
+test('upgrading a running VS Code desktop client quits gracefully and relaunches via openDesktop', async t => {
+  let version = '1.151.0';
+  let running = true;
+  let quitCalls = 0;
+  let opened = 0;
+  const f = await fixture(t, {
+    detect: async entry => entry.id === 'vscode'
+      ? { status: 'installed', path: '/Applications/Visual Studio Code.app', version, running, pid: running ? 900 : null, startedAt: running ? 1000 : null }
+      : { status: 'missing' },
+    resolveLatest: async entry => entry.id === 'vscode'
+      ? {
+        client: 'vscode', platform: 'darwin-arm64', version: '1.152.0',
+        url: 'https://vscode.download.prss.microsoft.com/dbazure/download/stable/abc/VSCode-darwin-arm64.zip',
+        sha256: 'b'.repeat(64), target: '/Applications/Visual Studio Code.app', revision: 'rev-vs-152',
+      }
+      : null,
+    quit: async () => { quitCalls++; running = false; },
+    install: async ({ plan, upgrade, beforeInstall }) => {
+      assert.equal(upgrade, true);
+      await beforeInstall?.();
+      assert.equal(running, false);
+      version = plan.version;
+    },
+    open: async entry => {
+      assert.equal(entry.id, 'vscode');
+      opened++;
+      running = true;
+    },
+  });
+  const preview = await (await f.admin('/admin/api/clients/upgrade/preview', {
+    method: 'POST',
+    headers: { Origin: f.gateway.url, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ client: 'vscode' }),
+  })).json();
+  assert.equal(preview.requiresQuit, true);
+  const upResp = await f.admin('/admin/api/clients/upgrade', {
+    method: 'POST',
+    headers: { Origin: f.gateway.url, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ client: 'vscode', revision: preview.revision, restart: true, confirm: true }),
+  });
+  assert.equal(upResp.status, 202);
+  const job = await upResp.json();
+  let done;
+  for (const deadline = Date.now() + 5000; Date.now() < deadline;) {
+    done = await (await f.admin(`/admin/api/clients/jobs/${job.id}`)).json();
+    if (done.phase === 'completed') break;
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  assert.equal(done.phase, 'completed');
+  assert.equal(done.outcome, 'restarted');
+  assert.equal(quitCalls, 1);
+  assert.equal(opened, 1);
+  assert.equal(version, '1.152.0');
 });
 

@@ -28,7 +28,7 @@ import {
   restoreClientBackup,
 } from './clients.mjs';
 import { restartClientApp } from './clientApps.mjs';
-import { CLIENT_REGISTRY, openClaudeCodeSession, openCodexCliSession } from './clientRegistry.mjs';
+import { CLIENT_REGISTRY, openClaudeCodeSession, openCodexCliSession, openDesktop } from './clientRegistry.mjs';
 import { quitWindowsApp } from './desktopPlatform.mjs';
 import { lifecycleIssue, primaryClientAction, sameDesktopState } from './admin/modules/lifecycle.js';
 import { createAntigravityClients } from './antigravityClients.mjs';
@@ -2327,7 +2327,21 @@ export function createAdminConsole({
             throwAdmin('CLIENT_QUIT_TIMEOUT', 409);
           }
         },
-        startApp: () => applyDesktopLifecycle(body.client, 'start'),
+        startApp: async () => {
+          const def = CLIENT_REGISTRY.find(entry => entry.id === body.client);
+          if (!def) return { outcome: 'launch_failed', code: 'CLIENT_OPEN_FAILED' };
+          const latest = (await hub.inspect(body.client)).installation;
+          const issue = lifecycleIssue(latest, 'start');
+          if (issue) return { outcome: 'launch_failed', code: issue };
+          try {
+            const opener = clientHubOptions?.open ?? openDesktop;
+            await opener(def, { home, platform, env, running: false, expected: latest, verified: true });
+            void hub.inspect(body.client).catch(() => {});
+            return { outcome: 'started' };
+          } catch (error) {
+            return { outcome: 'launch_failed', code: error instanceof ProxyError ? error.code : 'CLIENT_OPEN_FAILED' };
+          }
+        },
       }));
     }
     if (id === 'jobs.list') return { data: [hub.currentJob()].filter(Boolean) };

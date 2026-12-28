@@ -32,9 +32,13 @@ export function clientAuthenticator(key) {
   };
 }
 
+export function isClaudeCredential(client) {
+  return client === 'claude' || client === 'claude-code';
+}
+
 export function modelLookupPath(path, client) {
   // Claude's SDK can send a full gateway model ID with either literal or escaped slashes.
-  if ((client === 'claude' || client === 'claude-code') && path.length <= '/v1/models/'.length + 3 * 200) {
+  if (isClaudeCredential(client) && path.length <= '/v1/models/'.length + 3 * 200) {
     return /^\/v1\/models\/([^/]+(?:\/[^/]+\/[^/]+)?)$/.exec(path);
   }
   return /^\/v1\/models\/([^/]{1,200})$/.exec(path);

@@ -157,7 +157,7 @@ export const commands = {
 };
 
 const booleanFlags = new Set(['json', 'no-input', 'help', 'print-url', 'confirm', 'refresh',
-  'plan', 'allow-replace', 'allow-restart', 'no-launch', 'wait', 'all', 'key-stdin']);
+  'plan', 'allow-replace', 'allow-restart', 'no-launch', 'wait', 'all', 'key-stdin', 'force']);
 const globalFlags = ['port', 'json', 'no-input', 'help'];
 
 export function managementHelp(group = '') {

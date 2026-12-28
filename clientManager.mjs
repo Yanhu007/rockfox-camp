@@ -346,11 +346,10 @@ export function createClientManager({
       await persist({ ...data, job: { ...job, phase: name, code } });
     });
     try {
-      if (wasRunning && quitApp) {
-        await phase('installing');
-        await quitApp();
-      }
-      await install({ entry: entry(job.client), plan: release, home, env, signal, phase, progress, upgrade: true });
+      await install({
+        entry: entry(job.client), plan: release, home, env, signal, phase, progress, upgrade: true,
+        beforeInstall: wasRunning && quitApp ? quitApp : undefined,
+      });
       await phase('inspecting');
       const result = await inspect(job.client);
       if (result.status !== 'installed' || (result.version && result.version !== release.version)) {

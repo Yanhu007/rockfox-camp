@@ -297,7 +297,13 @@ export async function resolveCodexDesktopLatestRelease(entry, fetchRelease = dow
   });
 }
 
-export async function resolveClaudeDesktopLatestRelease(entry, fetchRelease = download, platform = process.platform, arch = process.arch) {
+export async function resolveClaudeDesktopLatestRelease(
+  entry,
+  fetchRelease = download,
+  platform = process.platform,
+  arch = process.arch,
+  { detectManualUpgrade = true } = {},
+) {
   if (platform === 'darwin' && arch === 'arm64') {
     const response = await fetchRelease(claudeDesktopMacReleases, AbortSignal.timeout(15000));
     const data = await limitedJson(response, 128 * 1024);
@@ -320,6 +326,7 @@ export async function resolveClaudeDesktopLatestRelease(entry, fetchRelease = do
   }
   if (platform === 'win32' && ['x64', 'arm64'].includes(arch)) {
     const pinned = resolveClientRelease(entry, platform, arch);
+    if (!detectManualUpgrade) return pinned;
     try {
       const response = await fetchRelease(`https://downloads.claude.ai/releases/win32/${arch}/RELEASES`, AbortSignal.timeout(15000));
       const text = await limitedText(response, 64 * 1024);
@@ -375,11 +382,15 @@ export async function resolveLatestClientRelease(
     if (entry.installer === 'codex-cli') return await resolveCodexCliLatestRelease(entry, fetchRelease, platform, arch);
     if (entry.id === 'vscode') return await resolveVSCodeLatestRelease(entry, fetchRelease, platform, arch);
     if (entry.id === 'codex') return await resolveCodexDesktopLatestRelease(entry, fetchRelease, platform, arch);
-    if (entry.id === 'claude') return await resolveClaudeDesktopLatestRelease(entry, fetchRelease, platform, arch);
+    if (entry.id === 'claude') {
+      return await resolveClaudeDesktopLatestRelease(entry, fetchRelease, platform, arch, {
+        detectManualUpgrade: !allowFallback,
+      });
+    }
     if (entry.id === 'antigravity-app') return await resolveAntigravityAppLatestRelease(entry, fetchRelease, platform, arch);
   } catch (error) {
     if (!allowFallback || error?.code === 'CLIENT_MANUAL_INSTALL_REQUIRED') throw error;
-    return { ...resolveClientRelease(entry, platform, arch), fallback: true };
+    return resolveClientRelease(entry, platform, arch);
   }
   return resolveClientRelease(entry, platform, arch);
 }
@@ -575,7 +586,7 @@ export async function installClaudeCode(
     if (!upgrade && existing) throw new ProxyError('CLIENT_ALREADY_INSTALLED', 409);
     signal.throwIfAborted();
     const target = upgrade && existing && (windows
-      ? existing.toLowerCase().startsWith(`${home.toLowerCase()}\\`)
+      ? /\.exe$/i.test(existing) && win32.dirname(existing).toLowerCase() === bin.toLowerCase()
       : existing.startsWith(`${home}/`))
       ? existing
       : join(bin, binaryName);
@@ -813,7 +824,7 @@ async function installCodexCli({ entry, plan, home, env, signal, phase, progress
 // Only the isolated acceptance harness supplies a destination. HTTP requests
 // never select a filesystem location.
 export async function installClient(options, applicationDir = '/Applications') {
-  const { entry, plan, signal, phase, progress, upgrade = false } = options;
+  const { entry, plan, signal, phase, progress, upgrade = false, beforeInstall } = options;
   if (entry.installer === 'agy-darwin-arm64') {
     if (plan.platform !== `${process.platform}-${process.arch}`) throw new ProxyError('CLIENT_RELEASE_INVALID', 409);
     return installAgy(options);
@@ -829,6 +840,7 @@ export async function installClient(options, applicationDir = '/Applications') {
   if (process.platform === 'win32' && windowsDesktopReleases[entry.id]?.[process.arch]) {
     return withVerifiedWindowsInstaller(options, async (installer, args) => {
       await phase('installing');
+      if (upgrade && beforeInstall) await beforeInstall();
       // Claude Setup handles the native authorization and the option to install without Cowork.
       const interactive = windowsDesktopReleases[entry.id][process.arch].interactive;
       await execute(installer, args, { signal, timeout: 300000, windowsHide: !interactive });
@@ -868,6 +880,8 @@ export async function installClient(options, applicationDir = '/Applications') {
       throw new ProxyError('CLIENT_SIGNATURE_FAILED', 502);
     }
     await phase('installing');
+    signal.throwIfAborted();
+    if (upgrade && beforeInstall) await beforeInstall();
     signal.throwIfAborted();
     const targetApp = join(applicationDir, basename(entry.app));
     if (upgrade) {

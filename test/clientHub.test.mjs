@@ -452,6 +452,28 @@ test('dynamic latest release resolvers validate vendor feeds for Claude Code, Co
   await assert.rejects(resolveLatestClientRelease(byId('vscode'), 'darwin', 'arm64', {
     fetchRelease: async () => Response.json({ productVersion: '1.152.0', url: 'https://evil.example/code.zip', sha256hash: sha }),
   }), { code: 'CLIENT_RELEASE_INVALID' });
+
+  const fallbackPlan = await resolveLatestClientRelease(byId('codex-cli'), 'darwin', 'arm64', {
+    fetchRelease: async () => { throw new Error('network down'); },
+    allowFallback: true,
+  });
+  assert.equal('fallback' in fallbackPlan, false);
+  const { revision: fbRev, ...fbBody } = fallbackPlan;
+  assert.equal(fbRev, createHash('sha256').update(JSON.stringify(fbBody)).digest('hex'));
+
+  const winClaudeCheck = await resolveLatestClientRelease(byId('claude'), 'win32', 'x64', {
+    fetchRelease: async () => new Response('AAA AnthropicClaude-21.0.0-full.nupkg 123\n'),
+    allowFallback: false,
+  });
+  assert.equal(winClaudeCheck.version, '21.0.0');
+  assert.equal(winClaudeCheck.manualUpgrade, true);
+  const winClaudeInstall = await resolveLatestClientRelease(byId('claude'), 'win32', 'x64', {
+    fetchRelease: async () => new Response('AAA AnthropicClaude-21.0.0-full.nupkg 123\n'),
+    allowFallback: true,
+  });
+  assert.equal(winClaudeInstall.manualUpgrade, undefined);
+  const { revision: wcRev, ...wcBody } = winClaudeInstall;
+  assert.equal(wcRev, createHash('sha256').update(JSON.stringify(wcBody)).digest('hex'));
 });
 
 test('Claude Code installs with checksum and signature verification and upgrades atomically in place', {
@@ -505,8 +527,10 @@ test('client update monitor detects new versions and one-click upgrade enforces 
     ...options,
     detect: async () => ({ status: 'installed', version: installedVersion, running, pid: 100, startedAt: 1000 }),
     resolveLatest: async () => latestRelease,
-    install: async ({ upgrade, plan }) => {
+    install: async ({ upgrade, plan, beforeInstall }) => {
       assert.equal(upgrade, true);
+      assert.equal(running, true);
+      await beforeInstall?.();
       assert.equal(running, false);
       installedVersion = plan.version;
     },
