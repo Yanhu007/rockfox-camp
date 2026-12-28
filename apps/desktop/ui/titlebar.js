@@ -1,9 +1,18 @@
 // Installed by the desktop shell at document start, including on an older Server's Portal.
-function installTitlebar(css, macOS) {
+function installTitlebar(css, macOS, customCaption = true) {
   if (window !== window.top) return;
-  const sheet = new CSSStyleSheet();
-  sheet.replaceSync(css);
-  document.adoptedStyleSheets.push(sheet);
+  if (customCaption) {
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync(css);
+    document.adoptedStyleSheets.push(sheet);
+  } else {
+    const hintCss = css.indexOf('#campCloseHint');
+    if (hintCss >= 0) {
+      const sheet = new CSSStyleSheet();
+      sheet.replaceSync(css.slice(hintCss));
+      document.adoptedStyleSheets.push(sheet);
+    }
+  }
 
   function label(button, text) {
     button.title = text;
@@ -12,9 +21,10 @@ function installTitlebar(css, macOS) {
 
   let pendingCloseHint = false;
   let closeHintLayer = null;
+  let reportFailed = null;
   const invokeWindowAction = action => window.__TAURI__.core.invoke('window_action', { action });
 
-  function showCloseHint(onFailed) {
+  function showCloseHint() {
     if (!document.body) {
       pendingCloseHint = true;
       return;
@@ -83,7 +93,7 @@ function installTitlebar(css, macOS) {
       confirm.disabled = true;
       dismiss();
       try { await invokeWindowAction('confirm-close'); }
-      catch { onFailed?.(); }
+      catch { reportFailed?.(); }
     });
 
     actions.append(cancel, confirm);
@@ -95,9 +105,33 @@ function installTitlebar(css, macOS) {
     confirm.focus();
   }
 
-  let reportFailed = null;
-  window.__campShowCloseHint = () => showCloseHint(reportFailed);
+  window.__campShowCloseHint = () => showCloseHint();
 
+  function installDesktopNav(invoke, error, failed) {
+    const nav = document.querySelector('.sidebar .primary-nav');
+    if (!nav || nav.querySelector('[data-camp-desktop-nav]')) return;
+    const heading = document.createElement('p');
+    heading.className = 'nav-label';
+    heading.dataset.campDesktopNav = '';
+    heading.textContent = '桌面应用';
+    nav.append(heading);
+
+    function item(action, text, icon) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'nav-item';
+      button.dataset.campAction = action;
+      button.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${icon}</svg><span>${text}</span>`;
+      button.addEventListener('click', async () => {
+        error.textContent = '';
+        try { await invoke(action); }
+        catch { failed(); }
+      });
+      nav.append(button);
+    }
+    item('check-updates', '检查更新', '<path d="M12 3v12m-4-4 4 4 4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>');
+    item('desktop-settings', '桌面设置', '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>');
+  }
   function installWindowsControls(bar, invoke, error, failed) {
     const controls = document.createElement('div');
     controls.id = 'campWindowControls';
@@ -142,18 +176,10 @@ function installTitlebar(css, macOS) {
   }
 
   document.addEventListener('DOMContentLoaded', () => {
-    let bar = document.querySelector('.topbar, main > header');
-    if (!bar) {
-      bar = document.createElement('header');
-      bar.textContent = 'Rockfox Camp';
-      document.body.prepend(bar);
-    }
-    bar.id = 'campTitlebar';
     const invoke = invokeWindowAction;
     const error = document.createElement('div');
     error.id = 'campWindowError';
     error.setAttribute('role', 'alert');
-    bar.after(error);
     function failed() {
       error.textContent = macOS ? '窗口操作失败，请通过菜单栏重新打开工作台。'
         : '窗口操作失败，请通过系统托盘重新打开工作台。';
@@ -161,8 +187,23 @@ function installTitlebar(css, macOS) {
     reportFailed = failed;
     if (pendingCloseHint) {
       pendingCloseHint = false;
-      showCloseHint(failed);
+      showCloseHint();
     }
+    if (!customCaption) {
+      const topbar = document.querySelector('.topbar');
+      if (topbar) topbar.after(error);
+      else document.body.prepend(error);
+      installDesktopNav(invoke, error, failed);
+      return;
+    }
+    let bar = document.querySelector('.topbar, main > header');
+    if (!bar) {
+      bar = document.createElement('header');
+      bar.textContent = 'Rockfox Camp';
+      document.body.prepend(bar);
+    }
+    bar.id = 'campTitlebar';
+    bar.after(error);
     if (macOS) {
       bar.dataset.macos = '';
       // The page heading is rendered outside the bar and replaced on navigation.
@@ -177,6 +218,7 @@ function installTitlebar(css, macOS) {
     } else {
       installWindowsControls(bar, invoke, error, failed);
     }
+    installDesktopNav(invoke, error, failed);
 
     const page = document.querySelector('#pageContent');
     if (!page) return;

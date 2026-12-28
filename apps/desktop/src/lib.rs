@@ -506,18 +506,19 @@ pub fn build(
                     .hidden_title(true)
                     // Wry offsets the titlebar container, not the button center.
                     .traffic_light_position(tauri::LogicalPosition::new(16.0, 26.0))
-                    .initialization_script(titlebar::script()?)
+                    .initialization_script(titlebar::script(true)?)
             };
             #[cfg(windows)]
-            let builder = if titlebar::supported() {
+            let builder = {
                 app.manage(titlebar::Origins::default());
-                builder
-                    .decorations(false)
-                    .shadow(true)
-                    .initialization_script(titlebar::script()?)
-            } else {
-                eprintln!("CAMP_NATIVE_TITLEBAR_FALLBACK");
-                builder
+                let custom = titlebar::supported();
+                let builder = if custom {
+                    builder.decorations(false).shadow(true)
+                } else {
+                    eprintln!("CAMP_NATIVE_TITLEBAR_FALLBACK");
+                    builder
+                };
+                builder.initialization_script(titlebar::script(custom)?)
             };
             builder
                 .title(app_title(app.handle()))
