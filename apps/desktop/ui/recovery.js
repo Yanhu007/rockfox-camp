@@ -27,18 +27,19 @@ const notices = {
   PORTAL_UNAVAILABLE: ['工作台未能打开', '请重新检测本机服务。'],
 };
 
-async function connect(requestStart) {
+async function connect(requestStart, openWithoutUpdate = false) {
   const pending = requestStart ? previousPlan : null;
   const proof = pending?.id ?? null;
-  const action = pending?.kind ?? null;
+  const action = openWithoutUpdate ? 'open' : pending?.kind ?? null;
   previousPlan = null;
   start.hidden = retry.hidden = true;
   start.textContent = '启动本机服务';
+  retry.textContent = '重新检测';
   heading.textContent = action === 'update' ? '正在升级本机服务…'
     : proof ? '正在切换本机服务…'
       : requestStart ? '正在启动本机服务…' : '正在连接本机服务…';
   detail.textContent = action === 'update'
-    ? '正在备份状态、核验新版服务并切换端口。'
+    ? '正在备份状态、核验新版服务并在原端口启动。'
     : '正在检查这台电脑上运行的 Camp。';
   try {
     const offer = await window.__TAURI__.core.invoke('connect', { start: requestStart, proof, action });
@@ -47,8 +48,9 @@ async function connect(requestStart) {
       heading.textContent = `本机服务仍为旧版 ${offer.from}`;
       detail.textContent = `当前桌面应用为 ${offer.to}。确认后会在原端口 ${offer.port} 将本机服务升级至 ${offer.to}，保留账户与配置；过程会短暂中断模型接入。`;
       start.textContent = `升级至 ${offer.to} 并打开`;
+      retry.textContent = '暂不升级，打开工作台';
       start.hidden = retry.hidden = false;
-      start.focus();
+      retry.focus();
     } else if (offer?.planId) {
       previousPlan = { id: offer.planId, kind: 'legacy' };
       heading.textContent = `旧版 Camp ${offer.version} 仍在运行`;
@@ -70,5 +72,5 @@ async function connect(requestStart) {
 }
 
 start.onclick = () => connect(true);
-retry.onclick = () => connect(false);
+retry.onclick = () => connect(false, previousPlan?.kind === 'update');
 void connect(false);

@@ -185,6 +185,10 @@ async fn connect(
     if window.label() != "main" || !window.url().is_ok_and(|url| recovery(&url)) {
         return Err("NOT_RECOVERY_PAGE".into());
     }
+    let reuse = action.as_deref() == Some("open");
+    if reuse && (start || proof.is_some()) {
+        return Err("RUNTIME_PLAN_CHANGED".into());
+    }
     let dev = development(window.app_handle());
     if dev && start {
         return Err("DEV_SERVER_REQUIRED".into());
@@ -234,7 +238,7 @@ async fn connect(
         }
         result => result?,
     };
-    if !dev && needs_service_update(&value, CURRENT) {
+    if !dev && !reuse && needs_service_update(&value, CURRENT) {
         let offer = tauri::async_runtime::spawn_blocking(move || {
             cli(&runtime, &["service", "update", "--plan"])
                 .ok()

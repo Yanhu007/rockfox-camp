@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { access, copyFile, cp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { access, copyFile, mkdir, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -9,7 +9,7 @@ import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { verifyNativeModules } from '../scripts/release.mjs';
 import { cliInstallation } from './cli-install.mjs';
-import { desktopEnvironment, desktopHome } from './desktop-environment.mjs';
+import { copyDesktopDriver, desktopEnvironment, desktopHome } from './desktop-environment.mjs';
 
 const windows = process.platform === 'win32';
 const build = resolve('apps', 'desktop', 'target', 'debug');
@@ -30,8 +30,6 @@ const cli = mixed && cliInstallation(values['cli-prefix'], directory, home);
 const runtime = values['app-runtime'] ?? join(build, 'runtime');
 const owner = values.first === 'cli' ? cli.root : runtime;
 const suffix = windows ? '.exe' : '';
-const driver = mixed ? join(home, 'driver') : build;
-const exe = join(driver, `verify-webview-${process.pid}${suffix}`);
 const gate = Promise.withResolvers();
 let installed = false;
 let downloads = 0;
@@ -196,9 +194,14 @@ async function checkUpdateRecovery(browser) {
   try {
     await page.addInitScript(() => {
       window.calls = [];
-      window.__TAURI__ = { core: { invoke: async (name, { start, proof }) => {
+      window.__TAURI__ = { core: { invoke: async (name, { start, proof, action }) => {
         if (name !== 'connect') throw new Error(name);
-        window.calls.push([start, proof]);
+        window.calls.push([start, proof, action]);
+        if (window.managed) {
+          if (action === 'open') return null;
+          if (start && proof) throw 'RUNTIME_PLAN_CHANGED';
+          return { kind: 'update', planId: 'managed', from: '0.1.3', to: '0.1.10', port: 18189 };
+        }
         if (!start) throw 'SERVER_NOT_RUNNING';
         if (proof) throw 'RUNTIME_PLAN_CHANGED';
         if (window.unknown) throw 'SERVER_PORT_IN_USE';
@@ -212,17 +215,30 @@ async function checkUpdateRecovery(browser) {
     await page.getByText('旧版 Camp 0.1.0 仍在运行').waitFor();
     assert.match(await page.locator('#detail').textContent(), /登录自启将转到新版.*旧数据会保留/);
     assert(await page.locator('#retry:focus').isVisible());
-    assert.deepEqual(await page.evaluate(() => window.calls), [[false, null], [true, null]]);
+    assert.deepEqual(await page.evaluate(() => window.calls), [[false, null, null], [true, null, null]]);
     await page.locator('#retry').click();
     await start.click();
     await replace.click();
     await page.getByText('服务或启动项已变化').waitFor();
-    assert.deepEqual(await page.evaluate(() => window.calls.slice(-3)), [[false, null], [true, null], [true, 'verified']]);
+    assert.deepEqual(await page.evaluate(() => window.calls.slice(-3)), [[false, null, null], [true, null, null], [true, 'verified', 'legacy']]);
     await page.evaluate(() => { window.unknown = true; });
     await page.locator('#retry').click();
     await start.click();
     await page.getByText('服务端口已被占用').waitFor();
     assert(await replace.isHidden());
+    await page.evaluate(() => { window.managed = true; });
+    await page.locator('#retry').click();
+    const upgrade = page.getByRole('button', { name: '升级至 0.1.10 并打开' });
+    const open = page.getByRole('button', { name: '暂不升级，打开工作台' });
+    await page.getByText('本机服务仍为旧版 0.1.3').waitFor();
+    assert(await open.evaluate(button => button === document.activeElement));
+    await upgrade.click();
+    await page.getByText('服务或启动项已变化').waitFor();
+    assert.deepEqual(await page.evaluate(() => window.calls.at(-1)), [true, 'managed', 'update']);
+    await page.locator('#retry').click();
+    await open.click();
+    assert.deepEqual(await page.evaluate(() => window.calls.slice(-2)), [[false, null, null], [false, null, 'open']]);
+    assert(await upgrade.isHidden());
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   } finally { await page.close(); }
 }
@@ -246,16 +262,18 @@ try {
   const { serviceStatus } = await import(pathToFileURL(join(runtime, 'packages', 'bootstrap', 'service.mjs')));
   const { callCamp } = await import(pathToFileURL(join(runtime, 'packages', 'control-client', 'index.mjs')));
   const call = (op, input) => callCamp(op, input, { directory });
+  let exe;
   if (mixed) {
     // The test-only driver must not modify the installed application or use the checkout's runtime.
-    await mkdir(driver);
-    await cp(runtime, windows ? join(driver, 'runtime') : join(home, 'Resources', 'runtime'), { recursive: true });
+    exe = await copyDesktopDriver(home, runtime);
     const { chromium } = await import('playwright');
     browser = await chromium.launch();
     if (!settings) await checkPreferences(browser);
+  } else {
+    exe = join(build, `verify-webview-${process.pid}${suffix}`);
+    await copyFile(join(build, 'examples', `webview${suffix}`), exe);
   }
   const page = await browser?.newPage();
-  await copyFile(join(build, 'examples', `webview${suffix}`), exe);
   const args = mixed ? [] : ['--menu-only'];
   if (measure) args.push('--timings');
   app = spawn(exe, args, { cwd: home, env, stdio: ['pipe', 'pipe', 'inherit'], timeout: measure ? 200_000 : 150_000 });

@@ -2829,7 +2829,7 @@ dependencies = [
 
 [[package]]
 name = "rockfox-camp"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "base64 0.23.1",
  "fastrand",

@@ -423,6 +423,18 @@ fn check(window: &WebviewWindow) -> Result<()> {
     checkpoint("session")
 }
 
+fn check_service_upgrade_offer(window: &WebviewWindow) -> Result<()> {
+    wait_for(
+        window,
+        "document.querySelector('#start:not([hidden])')?.textContent.startsWith('升级至 ') && document.querySelector('#retry:focus:not([hidden])')?.textContent === '暂不升级，打开工作台'",
+    )?;
+    window.eval("document.querySelector('#retry').click()")?;
+    wait_for(
+        window,
+        "location.pathname === '/admin' && document.querySelector('h1')?.textContent.trim() === '总览'",
+    )
+}
+
 fn main() -> Result<()> {
     if std::env::var_os("ROCKFOX_CAMP_HOME").is_none() {
         return Err("Run npm run verify:desktop".into());
@@ -430,7 +442,12 @@ fn main() -> Result<()> {
     let mut context = tauri::generate_context!();
     let id: u32 = std::env::var("CAMP_WEBVIEW_TEST_ID")?.parse()?;
     context.config_mut().identifier = format!("com.rockfox.camp.test{id}");
-    rockfox_camp::build(context, |_, text| println!("notice:{text}"))?.run(|app, event| {
+    let check = if std::env::args_os().any(|arg| arg == "--service-upgrade-offer") {
+        check_service_upgrade_offer
+    } else {
+        check
+    };
+    rockfox_camp::build(context, |_, text| println!("notice:{text}"))?.run(move |app, event| {
         if !matches!(event, tauri::RunEvent::Ready) {
             rockfox_camp::on_event(app, event);
             return;

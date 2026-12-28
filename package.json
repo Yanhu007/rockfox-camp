@@ -1,6 +1,6 @@
 {
   "name": "rockfox-camp",
-  "version": "0.1.9",
+  "version": "0.1.10",
   "description": "Standalone loopback GitHub Copilot, Microsoft 365 Copilot, Zhipu GLM and Agnes AI inference gateway",
   "type": "module",
   "license": "MIT",

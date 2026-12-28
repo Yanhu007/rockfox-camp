@@ -1,4 +1,4 @@
-import { mkdtemp, realpath } from 'node:fs/promises';
+import { copyFile, cp, mkdir, mkdtemp, realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { githubEnvironment } from '../auth.mjs';
@@ -6,6 +6,17 @@ import { githubEnvironment } from '../auth.mjs';
 export async function desktopHome(prefix) {
   // On macOS /var is a link. Tauri rejects executable paths containing symlinks.
   return mkdtemp(join(await realpath(tmpdir()), prefix));
+}
+
+export async function copyDesktopDriver(home, runtime) {
+  const windows = process.platform === 'win32';
+  const driver = join(home, 'driver');
+  const suffix = windows ? '.exe' : '';
+  const exe = join(driver, `verify-webview-${process.pid}${suffix}`);
+  await mkdir(driver);
+  await cp(runtime, windows ? join(driver, 'runtime') : join(home, 'Resources', 'runtime'), { recursive: true });
+  await copyFile(join('apps', 'desktop', 'target', 'debug', 'examples', `webview${suffix}`), exe);
+  return exe;
 }
 
 export function desktopEnvironment(home) {

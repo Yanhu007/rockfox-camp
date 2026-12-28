@@ -12,7 +12,7 @@ import { verifyPayload } from '../packages/bootstrap/payload.mjs';
 import { artifactName, desktopPaths, nativeTarget, recordApp, verifyCliArchive, verifyNativeModules } from '../scripts/release.mjs';
 import { writeInventory } from '../scripts/inventory.mjs';
 import { updateFile } from '../scripts/production/identity.mjs';
-import { desktopEnvironment, desktopHome } from './desktop-environment.mjs';
+import { copyDesktopDriver, desktopEnvironment, desktopHome } from './desktop-environment.mjs';
 import { cliInstallation, upgradeBaseline } from './cli-install.mjs';
 import source from '../package.json' with { type: 'json' };
 
@@ -198,7 +198,11 @@ async function verifyAppUpgrade(home, install, port) {
   try {
     const first = await startService(options);
     assert.equal(first.payloadSha256, baseline.payloadSha256);
-    await verifyWindow(home, install, { existing: server });
+    const driver = await copyDesktopDriver(home, runtime);
+    const window = spawn(driver, ['--service-upgrade-offer'], { cwd: home, stdio: 'inherit', timeout: 60_000,
+      env: { ...env, ROCKFOX_CAMP_HOME: directory, CAMP_WEBVIEW_TEST_ID: String(process.pid) } });
+    assert.deepEqual(await once(window, 'exit'), [0, null], 'The compatible service must open without an upgrade');
+    assert.equal((await appCommand(home, install, 'status')).instanceId, first.instanceId);
     const plan = await appCommand(home, install, 'service', 'update', '--plan');
     assert.equal(plan.instanceId, first.instanceId);
     assert.equal(plan.to.payloadSha256, receipt.payloadSha256);
