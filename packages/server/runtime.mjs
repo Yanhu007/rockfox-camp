@@ -58,6 +58,27 @@ export async function serveCamp({ directory = stateDirectory(), port, runtimeSlo
   for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, stop);
 }
 
+function acceptableCandidateCatalog(catalog) {
+  if (!catalog?.ok || catalog.stale || catalog.hasMore || !catalog.models?.length) return false;
+  if (catalog.complete) return true;
+  return catalog.reason === 'partial_catalog'
+    && Array.isArray(catalog.errors) && catalog.errors.length > 0
+    && catalog.errors.every(error => error?.code === 'COPILOT_FEATURE_NOT_AUTHORIZED');
+}
+
+function acceptableCandidateSkip(row, catalogs) {
+  const targets = Array.isArray(row.skippedTargets) && row.skippedTargets.length
+    ? row.skippedTargets
+    : [{ target: row.target, reason: row.reason }];
+  return targets.every(({ target, reason }) => {
+    const catalog = catalogs.get(target);
+    if (reason === 'partial_catalog') return acceptableCandidateCatalog(catalog);
+    return reason === 'catalog_http_error' && catalog?.status === 401
+      && ['M365_LOGIN_REQUIRED', 'GITHUB_LOGIN_REQUIRED', 'ZHIPU_LOGIN_REQUIRED', 'AGNES_LOGIN_REQUIRED']
+        .includes(catalog?.code);
+  });
+}
+
 async function validateCandidate({ gateway, key, home, platform, env, providers }) {
   const { url, fetchProbe } = gateway;
   const signal = AbortSignal.timeout(60_000);
@@ -69,16 +90,22 @@ async function validateCandidate({ gateway, key, home, platform, env, providers 
   await gateway.validateClients();
   await providers.beginValidation?.();
   const { data } = await gateway.invoke('accounts.list');
-  const getCatalog = (provider, account) => fetchCompleteCatalog({ url, key, provider, account, signal, fetchImpl: fetchProbe });
+  const catalogs = new Map();
+  const getCatalog = async (provider, account) => {
+    const result = await fetchCompleteCatalog({ url, key, provider, account, signal, fetchImpl: fetchProbe });
+    catalogs.set(account ? `${provider}/${account}` : provider, result);
+    return result;
+  };
   const known = Object.values(providers.catalogSnapshot?.() ?? {})
     .some(item => item.account && providers.isSupported?.(item.provider) !== false);
   if (known || data.some(item => item.supported !== false && item.accounts.length)) {
     const catalog = await getCatalog('unified');
-    if (!catalog.complete || !catalog.models.length) throw new ProxyError('RUNTIME_CATALOG_FAILED', 409);
+    if (!acceptableCandidateCatalog(catalog)) throw new ProxyError('RUNTIME_CATALOG_FAILED', 409);
   }
   const isProviderSupported = provider => providers.isSupported?.(provider) !== false;
   const preview = await syncClientModelCatalogs({ url, home, platform, env, getCatalog, isProviderSupported, dryRun: true });
-  if (preview.results.some(row => row.failed || row.skipped
+  if (preview.results.some(row => row.failed
+    || (row.skipped && !acceptableCandidateSkip(row, catalogs))
     || ['invalid_json', 'invalid_catalog_path', 'provider_missing'].includes(row.reason))) {
     throw new ProxyError('RUNTIME_SYNC_CHECK_FAILED', 409);
   }

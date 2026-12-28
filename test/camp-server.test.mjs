@@ -419,6 +419,68 @@ test('candidate checks an unconfigured installation without catalog traffic but 
   assert.equal((await serviceStatus(options)).status, 'stopped');
 });
 
+test('candidate validation allows policy-blocked accounts and unauthenticated client groups without writing client files', async t => {
+  const f = await fixture(t);
+  let policyCode = 'COPILOT_FEATURE_NOT_AUTHORIZED';
+  let policyStatus = 403;
+  Object.assign(f.providers, {
+    providerIds: () => ['microsoft-ghe', 'github-personal', 'm365'],
+    providerDefinitions: () => [
+      { id: 'microsoft-ghe', kind: 'github', host: 'microsoft.ghe.com', name: 'Microsoft GHE' },
+      { id: 'github-personal', kind: 'github', host: 'github.com', name: 'GitHub Personal' },
+      { id: 'm365', kind: 'm365', host: null, name: 'Microsoft 365' },
+    ],
+    isSupported: () => true,
+    providerAccountLists: async () => [
+      { providerId: 'microsoft-ghe', defaultAccount: 'blocked', accounts: [{ login: 'blocked', state: 'success' }], supported: true, error: null },
+      { providerId: 'github-personal', defaultAccount: 'healthy', accounts: [{ login: 'healthy', state: 'success' }], supported: true, error: null },
+      { providerId: 'm365', defaultAccount: null, accounts: [], supported: true, error: 'M365_LOGIN_REQUIRED' },
+    ],
+    providerAccountList: async provider => {
+      if (provider === 'm365') throw new ProxyError('M365_LOGIN_REQUIRED', 401);
+      return {
+        providerId: provider,
+        defaultAccount: provider === 'microsoft-ghe' ? 'blocked' : 'healthy',
+        accounts: [{ login: provider === 'microsoft-ghe' ? 'blocked' : 'healthy', state: 'success' }],
+      };
+    },
+    models: async provider => {
+      if (provider === 'microsoft-ghe') throw new ProxyError(policyCode, policyStatus);
+      if (provider === 'm365') throw new ProxyError('M365_LOGIN_REQUIRED', 401);
+      return [{ id: 'gpt-6.1-sol', supported_endpoints: ['/responses'] }];
+    },
+  });
+  const first = await startCampServer(f);
+  const key = await readGatewayKey(f.directory);
+  const config = await configureCodex({
+    home: f.home, url: first.url, key: clientKey(key, 'codex'), provider: 'unified',
+    model: 'github-personal/healthy/gpt-6.1-sol',
+    catalog: [{ id: 'github-personal/healthy/gpt-6.1-sol', supported_endpoints: ['/responses'] }],
+  });
+  const vscode = vscodeModelsPath(f.home, f.platform, f.env);
+  await mkdir(dirname(vscode), { recursive: true });
+  const vscodeBefore = JSON.stringify([{
+    vendor: 'customendpoint', name: 'Rockfox Camp', apiKey: 'secret://native',
+    models: [{ id: 'gpt-61-sol', url: `${first.url}/m365/v1/responses` }],
+  }]);
+  await writeFile(vscode, vscodeBefore);
+  const codexBefore = await readFile(config.catalogPath, 'utf8');
+  const port = Number(new URL(first.url).port);
+  await first.close();
+
+  const candidate = await startCampServer({ ...f, port, validate: true });
+  t.after(candidate.close);
+  assert.equal((await serviceStatus({ directory: f.directory })).status, 'validating');
+  assert.equal(await readFile(config.catalogPath, 'utf8'), codexBefore);
+  assert.equal(await readFile(vscode, 'utf8'), vscodeBefore);
+  await candidate.close();
+
+  // Transient upstream outages must still block candidate activation.
+  policyCode = 'CATALOG_HTTP_503';
+  policyStatus = 503;
+  await assert.rejects(startCampServer({ ...f, port, validate: true }), { code: 'RUNTIME_CATALOG_FAILED' });
+});
+
 test('a refresh startup failure releases providers and the listener', async t => {
   const f = await fixture(t);
   const previous = await startCampServer(f);
