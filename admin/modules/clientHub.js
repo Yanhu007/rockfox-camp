@@ -381,7 +381,7 @@ export function createHubUI({ store, elements, api, post, openDrawer, closeDrawe
           : issue ? errorMessage({ code: issue }) : !action ? '应用已运行，无需重启' : '不启动或重启应用')}
       </ol>
       ${release?.interactive ? '<p class="callout">请在 Claude 安装窗口按提示授权或选择不安装 Cowork。安装完成后，Camp 会自动检测并继续配置。</p>' : ''}
-      ${mapped ? `<p class="field-note">Claude Desktop 兼容模式：Sonnet、Opus、Haiku 三个档位均映射到真实模型 <strong>${esc(model)}</strong>（经本机 Chat Completions 适配层调用，计为 1 个真实模型）。</p>` : ''}
+      ${mapped ? `<p class="field-note">Claude Desktop 兼容模式：Sonnet、Opus、Haiku 三个档位均映射到真实模型 <strong>${esc(model)}</strong>（${provider === 'agnes' || String(model || '').startsWith('agnes/') ? '经本机 Chat Completions 适配层调用' : '经本机网关直接转发 Messages 请求'}，计为 1 个真实模型）。</p>` : ''}
       ${plan.explicitModelList ? `<p class="field-note">Claude Desktop 启动时先检查 <strong>${esc(choices[0])}</strong>。Camp 会按真实 ID 写入完整列表，目录变化后需重新配置。</p>` : ''}
       ${modelChange ? `<p class="callout warning">原模型 ${esc(modelChange.previous)} 已不可用。确认接入后，默认模型将改为 ${esc(modelChange.next)}。</p>` : ''}
       ${release ? `<details class="hub-advanced"><summary>安装详情 · ${esc(release.target)}</summary>

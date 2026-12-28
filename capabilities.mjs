@@ -126,9 +126,9 @@ function supportsAgentWire(model, wire) {
     && supportsWire(model, wire);
 }
 
-function supportsAgentChat(model, unified) {
+function supportsScopedAgentModel(model, wire, unified) {
   const id = unified ? model?.catalogModelId : model?.id;
-  return isAgentModelId(id) && supportsAgentWire(model, 'chat')
+  return isAgentModelId(id) && supportsAgentWire(model, wire)
     && (unified
       ? model.id === `${model.provider}/${model.providerAccount}/${id}`
         && /^[a-z0-9-]+$/.test(model.provider) && /^[a-z0-9][a-z0-9_.-]{0,99}$/i.test(model.providerAccount)
@@ -136,19 +136,27 @@ function supportsAgentChat(model, unified) {
       : model.catalogModelId == null || model.catalogModelId === id);
 }
 
+function supportsAgentChat(model, unified) {
+  return supportsScopedAgentModel(model, 'chat', unified);
+}
+
 export function supportsAntigravity(model, unified = false) {
   return supportsAgentChat(model, unified);
 }
 
+export function isClaudeMappedProvider(provider) {
+  return provider === 'agnes' || provider === 'zhipu';
+}
+
 export function supportsClaudeMapping(model, provider) {
   const owner = provider === 'unified' ? model?.provider : provider;
-  if (owner !== 'agnes') return false;
+  if (!isClaudeMappedProvider(owner)) return false;
   const unified = provider === 'unified' || (Boolean(model?.catalogModelId) && model.id !== model.catalogModelId);
-  return supportsAgentChat(model, unified);
+  return supportsScopedAgentModel(model, owner === 'agnes' ? 'chat' : 'messages', unified);
 }
 
 export function supportsClaudeDesktop(model, provider) {
-  return (provider === 'unified' ? model?.provider : provider) === 'agnes'
+  return isClaudeMappedProvider(provider === 'unified' ? model?.provider : provider)
     ? supportsClaudeMapping(model, provider) : supportsClaudeMessages(model);
 }
 

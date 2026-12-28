@@ -46,7 +46,7 @@ function planLabel(plan) {
     plan.release && `安装 ${plan.client} ${plan.release.version} → ${plan.release.target}`,
     plan.release?.interactive && '请在 Claude 安装窗口按提示授权或选择不安装 Cowork，安装完成后将自动继续配置。',
     route && `${plan.client} · ${route} · ${plan.modelCount} 个兼容模型`,
-    plan.mappedSlots && `Claude Desktop 兼容模式：Sonnet / Opus / Haiku → ${plan.model}（经 Chat Completions 适配，计为 1 个真实模型）`,
+    plan.mappedSlots && `Claude Desktop 兼容模式：Sonnet / Opus / Haiku → ${plan.model}（${plan.provider === 'agnes' || String(plan.model || '').startsWith('agnes/') ? '经 Chat Completions 适配' : '经网关直接转发 Messages'}，计为 1 个真实模型）`,
     plan.explicitModelList && `Claude Desktop 启动时先检查 ${plan.choices[0]}；目录变化后需重新配置。`,
     plan.modelChange && `默认模型将从 ${plan.modelChange.previous} 切换到 ${plan.modelChange.next}`,
     plan.client === 'codex-cli' && '与桌面版共用 Codex 配置',

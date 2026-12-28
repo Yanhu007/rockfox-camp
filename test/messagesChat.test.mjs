@@ -384,3 +384,126 @@ test('Claude Desktop mapped configuration preview, sealed key continuity, and in
   const repair = await invoke('preview', { client: 'claude', launch: false });
   assert.deepEqual(repair.modelChange, { previous: raw, next: 'agnes-3.0-pro' });
 });
+
+test('Zhipu mapped Claude routes forward native Messages and configure Claude Desktop with Anthropic slots', async t => {
+  const home = await mkdtemp(join(tmpdir(), 'camp-zhipu-claude-'));
+  const calls = [];
+  const records = [];
+  const zhipuAccount = 'key-1';
+  const zhipuCatalog = [
+    { id: 'glm-5.4', supported_endpoints: ['/responses', '/v1/messages', '/chat/completions'],
+      capabilities: { supports: { streaming: true, tool_calls: true, vision: true } } },
+    { id: 'glm-5.3-flash', supported_endpoints: ['/v1/messages', '/chat/completions'],
+      capabilities: { supports: { streaming: true, tool_calls: true, vision: true } } },
+    { id: 'glm-5-turbo', supported_endpoints: ['/responses', '/chat/completions'],
+      capabilities: { supports: { streaming: true, tool_calls: true, vision: false } } },
+  ];
+  const providers = {
+    providerIds: () => ['zhipu', 'github'],
+    providerDefinitions: () => [
+      { id: 'zhipu', name: '智谱 GLM', shortName: '智谱 GLM', kind: 'api-key' },
+      { id: 'github', name: 'GitHub Copilot', shortName: 'GitHub', kind: 'github' },
+    ],
+    isSupported: id => ['zhipu', 'github'].includes(id),
+    providerAccountList: async provider => ({
+      providerId: provider, defaultAccount: provider === 'zhipu' ? zhipuAccount : 'octocat',
+      accounts: provider === 'zhipu' ? [{ id: zhipuAccount, state: 'success' }]
+        : [{ login: 'octocat', state: 'success' }],
+    }),
+    models: async (provider, _signal, reqAccount, meta = {}) => {
+      meta.providerAccount = reqAccount || (provider === 'zhipu' ? zhipuAccount : 'octocat');
+      return provider === 'zhipu' ? zhipuCatalog
+        : [{ id: 'claude-sonnet-4.5', supported_endpoints: ['/v1/messages'] }];
+    },
+    async send(provider, endpoint, body, _signal, headers) {
+      calls.push({ provider, endpoint, body, headers });
+      if (endpoint.startsWith('/v1/messages/count_tokens')) return Response.json({ input_tokens: 12 });
+      return Response.json({
+        id: 'msg_zhipu_1', type: 'message', role: 'assistant', model: body.model,
+        content: [{ type: 'text', text: 'OK' }], stop_reason: 'end_turn',
+        usage: { input_tokens: 5, output_tokens: 2 },
+      });
+    },
+  };
+  const gateway = await startGateway({
+    key, providers, port: 0, home, directory: home, env: {}, platform: 'win32',
+    audit: async record => records.push(record),
+    clientHubOptions: {
+      detect: async () => ({ status: 'installed', running: false }),
+      open: async () => {},
+      restart: async () => ({ restarted: true }),
+    },
+  });
+  t.after(async () => { await gateway.close(); await rm(home, { recursive: true, force: true }); });
+  const invoke = (op, args = {}) => gateway.invoke(`clients.${op}`, args);
+
+  // Scoped Zhipu preview maps glm-5.4 to Anthropic-named slots and excludes glm-5-turbo (no /v1/messages).
+  const plan = await invoke('preview', { client: 'claude', provider: 'zhipu', account: zhipuAccount, launch: false });
+  assert.equal(plan.model, 'glm-5.4');
+  assert.equal(plan.mappedModel, 'glm-5.4');
+  assert.equal(plan.modelCount, 1);
+  assert.deepEqual(plan.mappedSlots, claudeSlots('glm-5.4'));
+  assert.deepEqual(plan.choices, ['glm-5.4', 'glm-5.3-flash']);
+
+  await invoke('connect', { client: 'claude', planId: plan.planId, confirm: true });
+  const same = await invoke('preview', { client: 'claude', launch: false });
+  assert.equal(same.unchanged, true);
+  assert.equal(same.provider, 'zhipu');
+  assert.equal(same.account, zhipuAccount);
+  assert.equal(same.model, 'glm-5.4');
+
+  // Unified route keeps native Claude discovery clean (no glm-* leaked) and supports explicit mapped Zhipu selection.
+  const unifiedNative = await invoke('preview', { client: 'claude', provider: 'unified', launch: false });
+  assert.equal(unifiedNative.mappedSlots, undefined);
+  assert.deepEqual(unifiedNative.choices, ['github/octocat/claude-sonnet-4.5']);
+  const unifiedMapped = await invoke('preview', {
+    client: 'claude', provider: 'unified', model: `zhipu/${zhipuAccount}/glm-5.3-flash`, launch: false,
+  });
+  assert.equal(unifiedMapped.mappedModel, 'glm-5.3-flash');
+  assert.deepEqual(unifiedMapped.mappedSlots, claudeSlots('glm-5.3-flash'));
+
+  // Scoped mapped gateway route exposes 3 slots and forwards /v1/messages and /v1/messages/count_tokens natively.
+  const zhipuScoped = `/providers/zhipu/accounts/${zhipuAccount}/claude/compat/glm-5.4`;
+  const token = clientKey(key, 'claude', zhipuScoped);
+  const modelsRes = await fetch(`${gateway.url}${zhipuScoped}/v1/models`, {
+    headers: { 'x-api-key': token },
+  });
+  assert.equal(modelsRes.status, 200);
+  const listed = await modelsRes.json();
+  assert.deepEqual(listed.data.map(m => [m.id, m.display_name]), [
+    [sonnet, 'glm-5.4 · Sonnet'],
+    [opus, 'glm-5.4 · Opus'],
+    [haiku, 'glm-5.4 · Haiku'],
+  ]);
+
+  const msgRes = await fetch(`${gateway.url}${zhipuScoped}/v1/messages`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-api-key': token },
+    body: JSON.stringify({ model: sonnet, max_tokens: 64, messages: [{ role: 'user', content: 'hi' }] }),
+  });
+  assert.equal(msgRes.status, 200);
+  assert.equal(msgRes.headers.get('x-rockfox-upstream-wire'), null);
+  assert.equal(calls.at(-1).provider, 'zhipu');
+  assert.equal(calls.at(-1).endpoint, '/v1/messages');
+  assert.equal(calls.at(-1).body.model, 'glm-5.4');
+
+  const countRes = await fetch(`${gateway.url}${zhipuScoped}/v1/messages/count_tokens`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-api-key': token },
+    body: JSON.stringify({ model: opus, messages: [{ role: 'user', content: 'hi' }] }),
+  });
+  assert.equal(countRes.status, 200);
+  assert.equal((await countRes.json()).input_tokens, 12);
+  assert.equal(calls.at(-1).endpoint, '/v1/messages/count_tokens');
+  assert.equal(calls.at(-1).body.model, 'glm-5.4');
+
+  // Non-Messages Zhipu model (glm-5-turbo) is rejected on mapped route.
+  const turboPath = `/providers/zhipu/accounts/${zhipuAccount}/claude/compat/glm-5-turbo`;
+  const turboRes = await fetch(`${gateway.url}${turboPath}/v1/messages`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-api-key': clientKey(key, 'claude', turboPath) },
+    body: JSON.stringify({ model: sonnet, max_tokens: 64, messages: [{ role: 'user', content: 'hi' }] }),
+  });
+  assert.equal(turboRes.status, 400);
+  assert.equal(records.at(-1).code, 'MODEL_WIRE_NOT_SUPPORTED');
+});

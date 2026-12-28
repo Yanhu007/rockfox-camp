@@ -346,7 +346,9 @@ export async function planClientConfiguration({
       ...(mapped ? { mappedModel: mapped.raw, mappedSlots: profile.inferenceModels }
         : { explicitModelList: Boolean(profile.inferenceModels) }),
       compatibilityNote: mapped
-        ? `Claude Desktop 兼容模式：将 Sonnet、Opus、Haiku 档位映射到真实模型 ${mapped.model}，经本机 Chat Completions 适配层调用上游。写入前自动备份。`
+        ? (mapped.targetProvider === 'agnes'
+          ? `Claude Desktop 兼容模式：将 Sonnet、Opus、Haiku 档位映射到真实模型 ${mapped.model}，经本机 Chat Completions 适配层调用上游。写入前自动备份。`
+          : `Claude Desktop 兼容模式：将 Sonnet、Opus、Haiku 档位映射到真实模型 ${mapped.model}，经本机网关直接转发 Messages 请求。写入前自动备份。`)
         : profile.inferenceModels
           ? '将所有兼容 Messages 的模型按真实 ID 写入 Claude Desktop 模型列表。目录变化后请重新配置，写入前自动备份。'
           : 'Claude Desktop 通过 /v1/models 动态发现模型，写入前自动备份 _meta.json。',

@@ -16,13 +16,14 @@ export function claudeSlots(raw) {
 }
 
 export function parseClaudeMapping(path) {
-  const unified = /^\/claude\/compat\/agnes\/([\w.-]{1,100})\/([a-z0-9][\w.:-]{0,199})(?=\/|$)/i.exec(path);
-  const match = unified || /^\/providers\/agnes\/accounts\/([\w.-]{1,100})\/claude\/compat\/([a-z0-9][\w.:-]{0,199})(?=\/|$)/i.exec(path);
+  const unified = /^\/claude\/compat\/(agnes|zhipu)\/([\w.-]{1,100})\/([a-z0-9][\w.:-]{0,199})(?=\/|$)/i.exec(path);
+  const match = unified || /^\/providers\/(agnes|zhipu)\/accounts\/([\w.-]{1,100})\/claude\/compat\/([a-z0-9][\w.:-]{0,199})(?=\/|$)/i.exec(path);
   if (!match) return null;
-  const [prefix, targetAccount, raw] = match;
+  const [prefix, rawProvider, targetAccount, raw] = match;
+  const targetProvider = rawProvider.toLowerCase();
   return {
-    path: prefix, targetAccount, raw, provider: unified ? 'unified' : 'agnes',
-    account: unified ? null : targetAccount, model: unified ? `agnes/${targetAccount}/${raw}` : raw,
+    path: prefix, targetProvider, targetAccount, raw, provider: unified ? 'unified' : targetProvider,
+    account: unified ? null : targetAccount, model: unified ? `${targetProvider}/${targetAccount}/${raw}` : raw,
   };
 }
 
@@ -32,7 +33,7 @@ export function claudeMapping(provider, account, model) {
   const mapping = parseClaudeMapping(path);
   if (!mapping || mapping.path !== path || mapping.provider !== provider || mapping.account !== account
     || mapping.model !== model || model.length > 200) throw new ProxyError('INVALID_MODEL', 400);
-  validateProviderAccount('agnes', mapping.targetAccount);
+  validateProviderAccount(mapping.targetProvider, mapping.targetAccount);
   return mapping;
 }
 
@@ -41,6 +42,6 @@ export function mappedClaudeModel(models, mapping, account, stale) {
   if (account && account !== mapping.targetAccount) throw new ProxyError('AMBIGUOUS_PROVIDER_ACCOUNT', 400);
   const target = models.find(item => item.id === mapping.raw);
   if (!target) throw new ProxyError('MODEL_NOT_FOUND', 404);
-  if (!supportsClaudeMapping(target, 'agnes')) throw new ProxyError('MODEL_WIRE_NOT_SUPPORTED', 400);
+  if (!supportsClaudeMapping(target, mapping.targetProvider)) throw new ProxyError('MODEL_WIRE_NOT_SUPPORTED', 400);
   return target;
 }
