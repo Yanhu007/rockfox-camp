@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { clientKey } from '../clientIdentity.mjs';
 import { isClaudeNativeModel, supportsClaudeDesktop, supportsClaudeMapping } from '../capabilities.mjs';
-import { claudeSlots, parseClaudeMapping } from '../packages/core/claude-mapping.mjs';
+import { claudeAliasName, claudeSlots, parseClaudeMapping } from '../packages/core/claude-mapping.mjs';
 import { startGateway } from '../server.mjs';
 
 const key = 'local-fixture';
@@ -346,8 +346,19 @@ test('Claude Desktop mapped configuration preview, sealed key continuity, and in
   });
   const invoke = (op, args = {}) => f.gateway.invoke(`clients.${op}`, args);
 
-  // Account-scoped Agnes configures mapped mode with Flash preferred and modelCount === 1.
-  const plan = await invoke('preview', { client: 'claude', provider: 'agnes', account, launch: false });
+  // Account-scoped Agnes defaults to multi-model mapped catalog with Flash ordered first.
+  const catalogPlan = await invoke('preview', { client: 'claude', provider: 'agnes', account, launch: false });
+  assert.equal(catalogPlan.mappedCatalog, true);
+  assert.equal(catalogPlan.model, null);
+  assert.equal(catalogPlan.modelCount, 2);
+  assert.deepEqual(catalogPlan.choices, [raw, 'agnes-3.0-pro']);
+  assert.deepEqual(catalogPlan.mappedSlots, [
+    { name: claudeAliasName(raw), labelOverride: raw, anthropicFamilyTier: 'sonnet' },
+    { name: claudeAliasName('agnes-3.0-pro'), labelOverride: 'agnes-3.0-pro', anthropicFamilyTier: 'sonnet' },
+  ]);
+
+  // Explicit single-model binding still uses 3 slots with modelCount === 1.
+  const plan = await invoke('preview', { client: 'claude', provider: 'agnes', account, model: raw, launch: false });
   assert.equal(plan.model, raw);
   assert.equal(plan.mappedModel, raw);
   assert.equal(plan.modelCount, 1);
@@ -355,7 +366,7 @@ test('Claude Desktop mapped configuration preview, sealed key continuity, and in
   assert.deepEqual(plan.choices, [raw, 'agnes-3.0-pro']);
 
   await invoke('connect', { client: 'claude', planId: plan.planId, confirm: true });
-  const same = await invoke('preview', { client: 'claude', launch: false });
+  const same = await invoke('preview', { client: 'claude', model: raw, launch: false });
   assert.equal(same.unchanged, true);
   assert.equal(same.provider, 'agnes');
   assert.equal(same.account, account);
@@ -383,20 +394,21 @@ test('Claude Desktop mapped configuration preview, sealed key continuity, and in
   await assert.rejects(invoke('run', { client: 'claude', action: 'start', confirm: true }),
     { code: 'MODEL_NOT_FOUND' });
   const repair = await invoke('preview', { client: 'claude', launch: false });
-  assert.deepEqual(repair.modelChange, { previous: raw, next: 'agnes-3.0-pro' });
+  assert.equal(repair.mappedCatalog, true);
+  assert.deepEqual(repair.choices, ['agnes-3.0-pro']);
 });
 
-test('Zhipu mapped Claude routes forward native Messages and configure Claude Desktop with Anthropic slots', async t => {
+test('Zhipu mapped Claude routes forward native Messages and configure Claude Desktop with all compatible models', async t => {
   const home = await mkdtemp(join(tmpdir(), 'camp-zhipu-claude-'));
   const calls = [];
   const records = [];
   const zhipuAccount = 'key-1';
   const zhipuCatalog = [
-    { id: 'glm-5.4', supported_endpoints: ['/responses', '/v1/messages', '/chat/completions'],
+    { id: 'glm-5.4', display_name: 'GLM-5.4', supported_endpoints: ['/responses', '/v1/messages', '/chat/completions'],
       capabilities: { supports: { streaming: true, tool_calls: true, vision: true } } },
-    { id: 'glm-5.3-flash', supported_endpoints: ['/v1/messages', '/chat/completions'],
+    { id: 'glm-5.3-flash', display_name: 'GLM-5.3-Flash', supported_endpoints: ['/v1/messages', '/chat/completions'],
       capabilities: { supports: { streaming: true, tool_calls: true, vision: true } } },
-    { id: 'glm-5-turbo', supported_endpoints: ['/responses', '/chat/completions'],
+    { id: 'glm-5-turbo', display_name: 'GLM-5-Turbo', supported_endpoints: ['/responses', '/chat/completions'],
       capabilities: { supports: { streaming: true, tool_calls: true, vision: false } } },
   ];
   const providers = {
@@ -438,72 +450,98 @@ test('Zhipu mapped Claude routes forward native Messages and configure Claude De
   t.after(async () => { await gateway.close(); await rm(home, { recursive: true, force: true }); });
   const invoke = (op, args = {}) => gateway.invoke(`clients.${op}`, args);
 
-  // Scoped Zhipu preview maps glm-5.4 to Anthropic-named slots and excludes glm-5-turbo (no /v1/messages).
+  // Scoped Zhipu preview exposes ALL Messages-capable GLM models (excluding glm-5-turbo).
   const plan = await invoke('preview', { client: 'claude', provider: 'zhipu', account: zhipuAccount, launch: false });
-  assert.equal(plan.model, 'glm-5.4');
-  assert.equal(plan.mappedModel, 'glm-5.4');
-  assert.equal(plan.modelCount, 1);
-  assert.deepEqual(plan.mappedSlots, claudeSlots('glm-5.4'));
+  assert.equal(plan.mappedCatalog, true);
+  assert.equal(plan.model, null);
+  assert.equal(plan.modelCount, 2);
   assert.deepEqual(plan.choices, ['glm-5.4', 'glm-5.3-flash']);
+  assert.deepEqual(plan.mappedSlots, [
+    { name: claudeAliasName('glm-5.4'), labelOverride: 'GLM-5.4', anthropicFamilyTier: 'sonnet' },
+    { name: claudeAliasName('glm-5.3-flash'), labelOverride: 'GLM-5.3-Flash', anthropicFamilyTier: 'sonnet' },
+  ]);
 
   await invoke('connect', { client: 'claude', planId: plan.planId, confirm: true });
   const same = await invoke('preview', { client: 'claude', launch: false });
   assert.equal(same.unchanged, true);
   assert.equal(same.provider, 'zhipu');
   assert.equal(same.account, zhipuAccount);
-  assert.equal(same.model, 'glm-5.4');
 
-  // Unified route keeps native Claude discovery clean (no glm-* leaked) and supports explicit mapped Zhipu selection.
-  const unifiedNative = await invoke('preview', { client: 'claude', provider: 'unified', launch: false });
-  assert.equal(unifiedNative.mappedSlots, undefined);
-  assert.deepEqual(unifiedNative.choices, ['github/octocat/claude-sonnet-4.5']);
-  const unifiedMapped = await invoke('preview', {
-    client: 'claude', provider: 'unified', model: `zhipu/${zhipuAccount}/glm-5.3-flash`, launch: false,
-  });
-  assert.equal(unifiedMapped.mappedModel, 'glm-5.3-flash');
-  assert.deepEqual(unifiedMapped.mappedSlots, claudeSlots('glm-5.3-flash'));
+  // Unified route exposes both native claude-* models and aliased Zhipu models together.
+  const unifiedPlan = await invoke('preview', { client: 'claude', provider: 'unified', launch: false });
+  assert.equal(unifiedPlan.mappedCatalog, true);
+  assert.deepEqual(unifiedPlan.choices, [
+    `zhipu/${zhipuAccount}/glm-5.4`,
+    `zhipu/${zhipuAccount}/glm-5.3-flash`,
+    'github/octocat/claude-sonnet-4.5',
+  ]);
+  assert.deepEqual(unifiedPlan.mappedSlots, [
+    { name: claudeAliasName(`zhipu/${zhipuAccount}/glm-5.4`), labelOverride: `GLM-5.4 (zhipu/${zhipuAccount})`, anthropicFamilyTier: 'sonnet' },
+    { name: claudeAliasName(`zhipu/${zhipuAccount}/glm-5.3-flash`), labelOverride: `GLM-5.3-Flash (zhipu/${zhipuAccount})`, anthropicFamilyTier: 'sonnet' },
+    { name: 'github/octocat/claude-sonnet-4.5' },
+  ]);
 
-  // Scoped mapped gateway route exposes 3 slots and forwards /v1/messages and /v1/messages/count_tokens natively.
-  const zhipuScoped = `/providers/zhipu/accounts/${zhipuAccount}/claude/compat/glm-5.4`;
-  const token = clientKey(key, 'claude', zhipuScoped);
-  const modelsRes = await fetch(`${gateway.url}${zhipuScoped}/v1/models`, {
-    headers: { 'x-api-key': token },
+  // Scoped catalog compat route exposes all aliased GLM models and forwards /v1/messages & count_tokens natively.
+  const zhipuCatalogPath = `/providers/zhipu/accounts/${zhipuAccount}/claude/compat`;
+  const catalogToken = clientKey(key, 'claude', zhipuCatalogPath);
+  const modelsRes = await fetch(`${gateway.url}${zhipuCatalogPath}/v1/models`, {
+    headers: { 'x-api-key': catalogToken },
   });
   assert.equal(modelsRes.status, 200);
   const listed = await modelsRes.json();
   assert.deepEqual(listed.data.map(m => [m.id, m.display_name]), [
-    [sonnet, 'glm-5.4 · Sonnet'],
-    [opus, 'glm-5.4 · Opus'],
-    [haiku, 'glm-5.4 · Haiku'],
+    [claudeAliasName('glm-5.4'), 'GLM-5.4'],
+    [claudeAliasName('glm-5.3-flash'), 'GLM-5.3-Flash'],
   ]);
 
-  const msgRes = await fetch(`${gateway.url}${zhipuScoped}/v1/messages`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'x-api-key': token },
-    body: JSON.stringify({ model: sonnet, max_tokens: 64, messages: [{ role: 'user', content: 'hi' }] }),
-  });
-  assert.equal(msgRes.status, 200);
-  assert.equal(msgRes.headers.get('x-rockfox-upstream-wire'), null);
-  assert.equal(calls.at(-1).provider, 'zhipu');
-  assert.equal(calls.at(-1).endpoint, '/v1/messages');
-  assert.equal(calls.at(-1).body.model, 'glm-5.4');
+  for (const targetId of ['glm-5.4', 'glm-5.3-flash']) {
+    const msgRes = await fetch(`${gateway.url}${zhipuCatalogPath}/v1/messages`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-api-key': catalogToken },
+      body: JSON.stringify({ model: claudeAliasName(targetId), max_tokens: 64, messages: [{ role: 'user', content: 'hi' }] }),
+    });
+    assert.equal(msgRes.status, 200);
+    assert.equal(msgRes.headers.get('x-rockfox-upstream-wire'), null);
+    assert.equal(calls.at(-1).provider, 'zhipu');
+    assert.equal(calls.at(-1).endpoint, '/v1/messages');
+    assert.equal(calls.at(-1).body.model, targetId);
+  }
 
-  const countRes = await fetch(`${gateway.url}${zhipuScoped}/v1/messages/count_tokens`, {
+  const countRes = await fetch(`${gateway.url}${zhipuCatalogPath}/v1/messages/count_tokens`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'x-api-key': token },
-    body: JSON.stringify({ model: opus, messages: [{ role: 'user', content: 'hi' }] }),
+    headers: { 'Content-Type': 'application/json', 'x-api-key': catalogToken },
+    body: JSON.stringify({ model: claudeAliasName('glm-5.3-flash'), messages: [{ role: 'user', content: 'hi' }] }),
   });
   assert.equal(countRes.status, 200);
   assert.equal((await countRes.json()).input_tokens, 12);
   assert.equal(calls.at(-1).endpoint, '/v1/messages/count_tokens');
-  assert.equal(calls.at(-1).body.model, 'glm-5.4');
+  assert.equal(calls.at(-1).body.model, 'glm-5.3-flash');
 
-  // Non-Messages Zhipu model (glm-5-turbo) is rejected on mapped route.
-  const turboPath = `/providers/zhipu/accounts/${zhipuAccount}/claude/compat/glm-5-turbo`;
-  const turboRes = await fetch(`${gateway.url}${turboPath}/v1/messages`, {
+  // Unified catalog compat route routes both aliased Zhipu and native GitHub Claude models.
+  const unifiedToken = clientKey(key, 'claude', '/claude/compat');
+  const unifiedZhipuRes = await fetch(`${gateway.url}/claude/compat/v1/messages`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'x-api-key': clientKey(key, 'claude', turboPath) },
-    body: JSON.stringify({ model: sonnet, max_tokens: 64, messages: [{ role: 'user', content: 'hi' }] }),
+    headers: { 'Content-Type': 'application/json', 'x-api-key': unifiedToken },
+    body: JSON.stringify({ model: claudeAliasName(`zhipu/${zhipuAccount}/glm-5.3-flash`), max_tokens: 64, messages: [{ role: 'user', content: 'hi' }] }),
+  });
+  assert.equal(unifiedZhipuRes.status, 200);
+  assert.equal(calls.at(-1).provider, 'zhipu');
+  assert.equal(calls.at(-1).body.model, 'glm-5.3-flash');
+
+  const unifiedGithubRes = await fetch(`${gateway.url}/claude/compat/v1/messages`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-api-key': unifiedToken },
+    body: JSON.stringify({ model: 'github/octocat/claude-sonnet-4.5', max_tokens: 64, messages: [{ role: 'user', content: 'hi' }] }),
+  });
+  assert.equal(unifiedGithubRes.status, 200);
+  assert.equal(calls.at(-1).provider, 'github');
+  assert.equal(calls.at(-1).body.model, 'claude-sonnet-4.5');
+
+  // Non-Messages Zhipu model (glm-5-turbo) is rejected on catalog compat route.
+  const turboRes = await fetch(`${gateway.url}${zhipuCatalogPath}/v1/messages`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-api-key': catalogToken },
+    body: JSON.stringify({ model: claudeAliasName('glm-5-turbo'), max_tokens: 64, messages: [{ role: 'user', content: 'hi' }] }),
   });
   assert.equal(turboRes.status, 400);
   assert.equal(records.at(-1).code, 'MODEL_WIRE_NOT_SUPPORTED');
@@ -522,13 +560,23 @@ test('Claude Desktop mapping generalizes to any future non-Anthropic provider wh
   assert.equal(supportsClaudeMapping(futureUnified, 'unified'), true);
   assert.equal(supportsClaudeDesktop(futureUnified, 'unified'), true);
 
+  assert.deepEqual(parseClaudeMapping('/claude/compat/v1/messages'), {
+    mode: 'catalog', path: '/claude/compat',
+    targetProvider: null, targetAccount: null, raw: null,
+    provider: 'unified', account: null, model: null,
+  });
+  assert.deepEqual(parseClaudeMapping('/providers/deepseek/accounts/key-1/claude/compat/v1/messages'), {
+    mode: 'catalog', path: '/providers/deepseek/accounts/key-1/claude/compat',
+    targetProvider: 'deepseek', targetAccount: 'key-1', raw: null,
+    provider: 'deepseek', account: 'key-1', model: null,
+  });
   assert.deepEqual(parseClaudeMapping('/claude/compat/deepseek/key-1/deepseek-v4/v1/messages'), {
-    path: '/claude/compat/deepseek/key-1/deepseek-v4',
+    mode: 'single', path: '/claude/compat/deepseek/key-1/deepseek-v4',
     targetProvider: 'deepseek', targetAccount: 'key-1', raw: 'deepseek-v4',
     provider: 'unified', account: null, model: 'deepseek/key-1/deepseek-v4',
   });
   assert.deepEqual(parseClaudeMapping('/providers/deepseek/accounts/key-1/claude/compat/deepseek-v4/v1/messages'), {
-    path: '/providers/deepseek/accounts/key-1/claude/compat/deepseek-v4',
+    mode: 'single', path: '/providers/deepseek/accounts/key-1/claude/compat/deepseek-v4',
     targetProvider: 'deepseek', targetAccount: 'key-1', raw: 'deepseek-v4',
     provider: 'deepseek', account: 'key-1', model: 'deepseek-v4',
   });
@@ -542,6 +590,7 @@ test('Claude Desktop mapping generalizes to any future non-Anthropic provider wh
   assert.equal(supportsClaudeMapping(anthropicCustom, 'anthropic'), false);
   assert.equal(parseClaudeMapping('/claude/compat/anthropic/key-1/claude-sonnet-4-6/v1/messages'), null);
   assert.equal(parseClaudeMapping('/providers/anthropic/accounts/key-1/claude/compat/claude-sonnet-4-6/v1/messages'), null);
+  assert.equal(parseClaudeMapping('/providers/anthropic/accounts/key-1/claude/compat/v1/messages'), null);
 
   assert.equal(isClaudeNativeModel(anthropicModel, 'github-personal'), true);
   assert.equal(supportsClaudeMapping(anthropicModel, 'github-personal'), false);

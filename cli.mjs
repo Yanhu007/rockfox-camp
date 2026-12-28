@@ -15,7 +15,7 @@ import {
 } from './clients.mjs';
 import { restartClientApp } from './clientApps.mjs';
 import { isClaudeNativeModel, smokeRequestSpec, supportsClaudeDesktop, supportsClaudeMapping, supportsClaudeMessages, supportsCodexResponses, validateSmokePayload } from './capabilities.mjs';
-import { claudeMapping } from './packages/core/claude-mapping.mjs';
+import { claudeCatalogMapping, claudeMapping } from './packages/core/claude-mapping.mjs';
 import { PROVIDER_IDS, providerDefinition } from './providerRegistry.mjs';
 import { antigravityControl, launchAntigravity } from './antigravity.mjs';
 import { isManagementCommand, managementHelp, runManagement } from './apps/cli/index.mjs';
@@ -192,25 +192,22 @@ GitHub authentication: existing gh keychain login; injected tokens are ignored.`
     const candidates = catalog.models.filter(item => !item.isDefaultAlias || provider !== 'unified');
     const native = candidates.filter(item => isClaudeNativeModel(item, provider));
     const mapped = candidates.filter(item => supportsClaudeMapping(item, provider));
+    const allDesktop = candidates.filter(item => supportsClaudeDesktop(item, provider));
     let mappedModel = null;
     if (values.model) {
       if (mapped.some(item => item.id === values.model)) mappedModel = values.model;
       else if (!native.some(item => item.id === values.model)) throw new ProxyError('LIVE_CLAUDE_MESSAGES_MODEL_REQUIRED', 400);
-    } else if (!native.length) {
-      if (!mapped.length) throw new ProxyError('LIVE_CLAUDE_MESSAGES_MODEL_REQUIRED', 400);
-      const first = mapped[0];
-      const flash = first.providerAccount ? `agnes/${first.providerAccount}/agnes-3.0-flash` : 'agnes-3.0-flash';
-      mappedModel = (mapped.find(item => item.id === flash) || first).id;
-    } else if (!candidates.some(item => supportsClaudeDesktop(item, provider))) {
+    } else if (!allDesktop.length) {
       throw new ProxyError('LIVE_CLAUDE_MESSAGES_MODEL_REQUIRED', 400);
     }
-    if (mappedModel && provider !== 'unified' && !values.account) {
+    if ((mappedModel || mapped.length > 0) && provider !== 'unified' && !values.account) {
       throw new ProxyError('AMBIGUOUS_PROVIDER_ACCOUNT', 400);
     }
-    const scope = mappedModel ? claudeMapping(provider, values.account || null, mappedModel).path : '';
+    const scope = mappedModel ? claudeMapping(provider, values.account || null, mappedModel).path
+      : mapped.length > 0 ? claudeCatalogMapping(provider, values.account || null).path : '';
     const options = {
       ...state, key: clientKey(state.key, 'claude', scope), url, provider, model: mappedModel,
-      catalog: mappedModel ? catalog.models : native,
+      catalog: mappedModel ? catalog.models : allDesktop,
       githubAccount: provider === 'github' ? values.account : undefined,
       providerAccount: provider !== 'github' ? values.account : undefined,
     };

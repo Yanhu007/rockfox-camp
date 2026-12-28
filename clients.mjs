@@ -5,8 +5,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import { writePrivate, ProxyError } from './state.mjs';
 import { validateGithubAccount } from './githubAccounts.mjs';
-import { isAntigravityModelId, supportsClaudeMessages, supportsCodexResponses, supportsWire, wireForEndpoint } from './capabilities.mjs';
-import { claudeMapping, claudeSlots } from './packages/core/claude-mapping.mjs';
+import { isAntigravityModelId, supportsClaudeMapping, supportsClaudeMessages, supportsCodexResponses, supportsWire, wireForEndpoint } from './capabilities.mjs';
+import { claudeCatalogMapping, claudeCatalogSlots, claudeMapping, claudeSlots } from './packages/core/claude-mapping.mjs';
 import { isProviderId, validateProviderAccount } from './providerRegistry.mjs';
 import {
   catalogPageError,
@@ -190,7 +190,16 @@ export function claudeInferenceModels(catalog = []) {
   return ids;
 }
 
-function claudeProfile(endpoint, key, catalog, mapped = null) {
+function resolveClaudeMapping(provider, account, catalog, model) {
+  if (model) return claudeMapping(provider, account, model);
+  if (Array.isArray(catalog) && catalog.some(item =>
+    (provider !== 'unified' || !item.isDefaultAlias) && supportsClaudeMapping(item, provider))) {
+    return claudeCatalogMapping(provider, account);
+  }
+  return null;
+}
+
+function claudeProfile(endpoint, key, catalog, mapped = null, provider = 'unified') {
   if (mapped) {
     return {
       inferenceProvider: 'gateway',
@@ -199,7 +208,7 @@ function claudeProfile(endpoint, key, catalog, mapped = null) {
       inferenceGatewayAuthScheme: 'bearer',
       modelDiscoveryEnabled: false,
       toolSearchEnabled: false,
-      inferenceModels: claudeSlots(mapped.raw),
+      inferenceModels: mapped.mode === 'catalog' ? claudeCatalogSlots(catalog, provider) : claudeSlots(mapped.raw),
     };
   }
   const inferenceModels = claudeInferenceModels(catalog);
@@ -218,9 +227,9 @@ export async function exportClaude({
 }) {
   const account = selectedAccount(provider, providerAccount, githubAccount);
   const path = claudeExportPath(directory, provider, account);
-  const mapped = model ? claudeMapping(provider, account, model) : null;
+  const mapped = resolveClaudeMapping(provider, account, catalog, model);
   const endpoint = mapped ? `${url}${mapped.path}` : scopedBase(url, provider, account, '/claude');
-  const profile = claudeProfile(endpoint, key, catalog, mapped);
+  const profile = claudeProfile(endpoint, key, catalog, mapped, provider);
   const saved = await backup(path);
   await writePrivate(path, JSON.stringify(profile, null, 2));
   return { path, backup: saved };
@@ -329,29 +338,34 @@ export async function planClientConfiguration({
     const metaHash = await fileContentHash(metaPath);
     const exportPath = claudeExportPath(directory, provider, account);
     const exportHash = await fileContentHash(exportPath);
-    const mapped = model ? claudeMapping(provider, account, model) : null;
+    const mapped = resolveClaudeMapping(provider, account, catalog, model);
     const endpoint = mapped ? `${url}${mapped.path}` : scopedBase(url, provider, account, '/claude');
     const profileName = account
       ? `Local Copilot (${provider}/${account})`
       : `Local Copilot (${provider})`;
-    const profile = claudeProfile(endpoint, '<REDACTED>', catalog, mapped);
+    const profile = claudeProfile(endpoint, '<REDACTED>', catalog, mapped, provider);
     const diffPreview = JSON.stringify(profile, null, 2);
     return {
       client: 'claude',
       provider,
       providerAccount: account,
-      model: mapped ? mapped.model : null,
+      model: mapped?.mode === 'single' ? mapped.model : null,
       endpoint,
       canRestart: true,
-      ...(mapped ? { mappedModel: mapped.raw, mappedSlots: profile.inferenceModels }
-        : { explicitModelList: Boolean(profile.inferenceModels) }),
-      compatibilityNote: mapped
-        ? (mapped.targetProvider === 'agnes'
-          ? `Claude Desktop 兼容模式：将 Sonnet、Opus、Haiku 档位映射到真实模型 ${mapped.model}，经本机 Chat Completions 适配层调用上游。写入前自动备份。`
-          : `Claude Desktop 兼容模式：将 Sonnet、Opus、Haiku 档位映射到真实模型 ${mapped.model}，经本机网关直接转发 Messages 请求。写入前自动备份。`)
-        : profile.inferenceModels
-          ? '将所有兼容 Messages 的模型按真实 ID 写入 Claude Desktop 模型列表。目录变化后请重新配置，写入前自动备份。'
-          : 'Claude Desktop 通过 /v1/models 动态发现模型，写入前自动备份 _meta.json。',
+      ...(mapped?.mode === 'single'
+        ? { mappedModel: mapped.raw, mappedSlots: profile.inferenceModels }
+        : mapped?.mode === 'catalog'
+          ? { mappedCatalog: true, mappedSlots: profile.inferenceModels }
+          : { explicitModelList: Boolean(profile.inferenceModels) }),
+      compatibilityNote: mapped?.mode === 'catalog'
+        ? `Claude Desktop 兼容模式：将全部 ${profile.inferenceModels.length} 个兼容模型映射为 Anthropic 兼容路由写入模型列表，可在客户端直接切换。目录变化后需重新配置，写入前自动备份。`
+        : mapped
+          ? (mapped.targetProvider === 'agnes'
+            ? `Claude Desktop 兼容模式：将 Sonnet、Opus、Haiku 档位映射到真实模型 ${mapped.model}，经本机 Chat Completions 适配层调用上游。写入前自动备份。`
+            : `Claude Desktop 兼容模式：将 Sonnet、Opus、Haiku 档位映射到真实模型 ${mapped.model}，经本机网关直接转发 Messages 请求。写入前自动备份。`)
+          : profile.inferenceModels
+            ? '将所有兼容 Messages 的模型按真实 ID 写入 Claude Desktop 模型列表。目录变化后请重新配置，写入前自动备份。'
+            : 'Claude Desktop 通过 /v1/models 动态发现模型，写入前自动备份 _meta.json。',
       expectedHashes: { meta: metaHash, export: exportHash },
       targetFiles: [
         {
