@@ -7,7 +7,7 @@ import { createAntigravityEndpoint } from './antigravity.mjs';
 import { allowsClientPath, clientAuthenticator, modelLookupPath } from './clientIdentity.mjs';
 import { limitedJson } from './providers.mjs';
 import { upstreamRejection } from './upstreamErrors.mjs';
-import { claudeSlots, mappedClaudeModel, parseClaudeMapping } from './packages/core/claude-mapping.mjs';
+import { claudeAliasName, claudeSlots, decodeClaudeAlias, mappedClaudeModel, parseClaudeMapping } from './packages/core/claude-mapping.mjs';
 import { dispatchProtocol } from './packages/protocols/dispatcher.mjs';
 import { createAdminConsole, isAdminRequest } from './admin.mjs';
 import { createStreamUsageCapture, normalizeInferenceUsage } from './usage.mjs';
@@ -31,7 +31,7 @@ const ROUTES = {
   '/v1/systemone': '/v1/systemone',
 };
 
-import { MODEL_CATEGORIES, classifyModelCategory, supportsClaudeMessages } from './capabilities.mjs';
+import { MODEL_CATEGORIES, classifyModelCategory, supportsClaudeDesktop, supportsClaudeMapping, supportsClaudeMessages } from './capabilities.mjs';
 export { classifyModelCategory };
 
 function authorized(req, key) {
@@ -189,9 +189,11 @@ export async function startGateway({
         /^\/providers\/([^/]+)\/accounts\/([^/]+)(\/claude)?(?=\/)/.exec(path);
       if (mapping) {
         if (!path.startsWith(`${mapping.path}/`)) throw new ProxyError('CLIENT_ROUTE_DENIED', 403);
-        provider = mapping.targetProvider;
-        if (!isProviderId(provider)) throw new ProxyError('INVALID_PROVIDER', 400);
-        accountRoute = validateProviderAccount(provider, mapping.targetAccount);
+        if (mapping.targetProvider) {
+          provider = mapping.targetProvider;
+          if (!isProviderId(provider)) throw new ProxyError('INVALID_PROVIDER', 400);
+          accountRoute = validateProviderAccount(provider, mapping.targetAccount);
+        }
         claudeRoute = '/claude';
         providerPrefix = mapping.path;
       } else if (scopedAccountMatch) {
@@ -509,11 +511,27 @@ export async function startGateway({
           category: model.category || classifyModelCategory(model),
         }));
         if (mapping) {
-          const target = mappedClaudeModel(all, mapping, providerAccount, scopedCatalogMeta?.stale);
-          all = claudeSlots(mapping.raw).map(({ name, labelOverride }) => ({
-            id: name, type: 'model', object: 'model', owned_by: provider, category: 'chat',
-            display_name: labelOverride, created_at: target.created_at, supported_endpoints: ['/v1/messages'],
-          }));
+          if (mapping.mode === 'catalog') {
+            const scope = provider || 'unified';
+            all = all
+              .filter(item => (provider || !item.isDefaultAlias) && supportsClaudeDesktop(item, scope))
+              .map(item => (supportsClaudeMapping(item, scope)
+                ? {
+                  id: claudeAliasName(item.id), type: 'model', object: 'model',
+                  owned_by: item.owned_by || provider, category: 'chat',
+                  display_name: scope === 'unified'
+                    ? `${item.display_name || item.catalogModelId || item.id} (${item.provider}/${item.providerAccount})`
+                    : (item.display_name || item.id),
+                  created_at: item.created_at, supported_endpoints: ['/v1/messages'],
+                }
+                : item));
+          } else {
+            const target = mappedClaudeModel(all, mapping, providerAccount, scopedCatalogMeta?.stale);
+            all = claudeSlots(mapping.raw).map(({ name, labelOverride }) => ({
+              id: name, type: 'model', object: 'model', owned_by: provider, category: 'chat',
+              display_name: labelOverride, created_at: target.created_at, supported_endpoints: ['/v1/messages'],
+            }));
+          }
         } else if (messagesOnly) all = all.filter(supportsClaudeMessages);
         if (isCatalog) {
           const allowOthers = includeOthers === 'true' || category === 'others';
@@ -586,13 +604,24 @@ export async function startGateway({
         let body = await requestJson(req, maximum, controller.signal);
         const clientModel = body.model;
         if (mapping) {
-          const allowedPath = mapping.targetProvider === 'agnes'
-            ? path === '/v1/messages'
-            : path === '/v1/messages' || path === '/v1/messages/count_tokens';
-          if (!allowedPath) throw new ProxyError('MODEL_WIRE_NOT_SUPPORTED', 400);
-          if (!claudeSlots(mapping.raw).some(slot => slot.name === clientModel)) throw new ProxyError('MODEL_NOT_FOUND', 404);
-          clientSlot = clientModel;
-          body.model = mapping.raw;
+          if (mapping.mode === 'catalog') {
+            if (path !== '/v1/messages' && path !== '/v1/messages/count_tokens') {
+              throw new ProxyError('MODEL_WIRE_NOT_SUPPORTED', 400);
+            }
+            const decoded = decodeClaudeAlias(clientModel);
+            if (decoded) {
+              clientSlot = clientModel;
+              body.model = decoded;
+            }
+          } else {
+            const allowedPath = mapping.targetProvider === 'agnes'
+              ? path === '/v1/messages'
+              : path === '/v1/messages' || path === '/v1/messages/count_tokens';
+            if (!allowedPath) throw new ProxyError('MODEL_WIRE_NOT_SUPPORTED', 400);
+            if (!claudeSlots(mapping.raw).some(slot => slot.name === clientModel)) throw new ProxyError('MODEL_NOT_FOUND', 404);
+            clientSlot = clientModel;
+            body.model = mapping.raw;
+          }
         }
         if (!provider) {
           const prefixes = [...new Set([...knownProviders, 'github', 'm365'])]
@@ -673,14 +702,22 @@ export async function startGateway({
           if (providerKind(provider) === 'github') githubAccount = requestedAccount;
         }
         let vision;
+        let mappedDispatch = Boolean(mapping);
         if (messagesOnly) {
           if (!path.startsWith('/v1/messages')) throw new ProxyError('MODEL_WIRE_NOT_SUPPORTED', 400);
           phase = 'catalog';
           const meta = {};
           const models = await providers.models(provider, controller.signal, requestedAccount, meta);
           if (meta.catalogStale) throw new ProxyError('INCOMPLETE_MODEL_CATALOG', 503);
-          if (mapping) {
+          if (mapping?.mode === 'single') {
             vision = mappedClaudeModel(models, mapping, meta.providerAccount)?.capabilities?.supports?.vision;
+          } else if (mapping?.mode === 'catalog') {
+            const target = models.find(item => item.id === model);
+            if (!target) throw new ProxyError('MODEL_NOT_FOUND', 404);
+            if (!supportsClaudeDesktop(target, provider)) throw new ProxyError('MODEL_WIRE_NOT_SUPPORTED', 400);
+            if (provider === 'agnes' && path !== '/v1/messages') throw new ProxyError('MODEL_WIRE_NOT_SUPPORTED', 400);
+            vision = target.capabilities?.supports?.vision;
+            mappedDispatch = supportsClaudeMapping(target, provider);
           } else if (!models.some(item => item.id === model && supportsClaudeMessages(item))) {
             throw new ProxyError('MODEL_WIRE_NOT_SUPPORTED', 400);
           }
@@ -689,7 +726,7 @@ export async function startGateway({
         }
         phase = 'body';
         const protocol = dispatchProtocol(body, {
-          credential, provider, path, claudeRoute, mapped: Boolean(mapping), vision, id, clientModel, maximum,
+          credential, provider, path, claudeRoute, mapped: mappedDispatch, vision, id, clientModel, maximum,
         });
         ({ body, output, diagnostics: adaptation } = protocol);
         const upstreamWire = adaptation?.upstreamWire ?? action;

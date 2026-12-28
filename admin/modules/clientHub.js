@@ -361,7 +361,9 @@ export function createHubUI({ store, elements, api, post, openDrawer, closeDrawe
         return;
       }
       const all = `全部 ${plan.modelCount} 个兼容的 ${codex ? 'Responses' : (item.id === 'claude' || item.id === 'claude-code') ? 'Messages' : 'Chat Completions'} 模型`;
-      const mapped = Boolean(plan.mappedSlots);
+      const mappedSingle = Boolean(plan.mappedModel);
+      const mappedCatalog = Boolean(plan.mappedCatalog);
+      const mapped = mappedSingle || mappedCatalog;
       const details = release ? `${logDetailRow('安装版本', `${item.publisher} · ${release.version}`)}
         ${logDetailRow('安装位置', release.target)}${logDetailRow('下载来源', new URL(release.url).hostname)}` : '';
       const next = action === 'restart' ? '重启应用' : action === 'session' ? '新建终端会话' : '启动应用';
@@ -379,22 +381,23 @@ export function createHubUI({ store, elements, api, post, openDrawer, closeDrawe
         ${step(release ? 'box' : 'check', release?.interactive ? '自动下载并打开官方安装程序' : release ? '自动下载安装' : '已安装',
           release ? `${item.publisher} · ${release.version} · ${release.platform?.startsWith('linux-') ? '校验固定摘要与架构' : '校验摘要与签名'}` : `${item.name} ${item.installation.version || ''}`)}
         ${step('sliders', plan.unchanged ? '沿用已有配置' : '自动备份并配置网关',
-          `${route?.label || [provider, account].filter(Boolean).join(' / ')} · ${codex ? all : mapped ? `兼容映射 → ${model}` : (model || all)}`)}
+          `${route?.label || [provider, account].filter(Boolean).join(' / ')} · ${codex ? all : mappedSingle ? `兼容映射 → ${model}` : (model || all)}`)}
         ${step('bolt', launch ? next : '仅保存配置', launch
           ? (item.kind === 'cli' ? '不打断已有终端会话' : '完成后请在客户端发起一次对话')
           : issue ? errorMessage({ code: issue }) : !action ? '应用已运行，无需重启' : '不启动或重启应用')}
       </ol>
       ${release?.interactive ? '<p class="callout">请在 Claude 安装窗口按提示授权或选择不安装 Cowork。安装完成后，Camp 会自动检测并继续配置。</p>' : ''}
-      ${mapped ? `<p class="field-note">Claude Desktop 兼容模式：Sonnet、Opus、Haiku 三个档位均映射到真实模型 <strong>${esc(model)}</strong>（${provider === 'agnes' || String(model || '').startsWith('agnes/') ? '经本机 Chat Completions 适配层调用' : '经本机网关直接转发 Messages 请求'}，计为 1 个真实模型）。</p>` : ''}
+      ${mappedSingle ? `<p class="field-note">Claude Desktop 兼容模式：Sonnet、Opus、Haiku 三个档位均映射到真实模型 <strong>${esc(model)}</strong>（${provider === 'agnes' || String(model || '').startsWith('agnes/') ? '经本机 Chat Completions 适配层调用' : '经本机网关直接转发 Messages 请求'}，计为 1 个真实模型）。</p>` : ''}
+      ${mappedCatalog ? `<p class="field-note">Claude Desktop 兼容模式：已将全部 <strong>${plan.modelCount}</strong> 个兼容模型映射为 Anthropic 兼容路由写入模型列表，可在 Claude Desktop 内直接切换。目录变化后需重新配置。</p>` : ''}
       ${plan.explicitModelList ? `<p class="field-note">Claude Desktop 启动时先检查 <strong>${esc(choices[0])}</strong>。Camp 会按真实 ID 写入完整列表，目录变化后需重新配置。</p>` : ''}
       ${modelChange ? `<p class="callout warning">原模型 ${esc(modelChange.previous)} 已不可用。确认接入后，默认模型将改为 ${esc(modelChange.next)}。</p>` : ''}
       ${release ? `<details class="hub-advanced"><summary>安装详情 · ${esc(release.target)}</summary>
         <dl class="key-value-list">${details}${logDetailRow('下载地址', release.url)}</dl></details>` : ''}
       ${conflict ? `<label class="hub-confirm"><input type="checkbox" id="hubReplace">当前使用其他配置，确认切换到 ${store.snapshot.gateway.development ? 'Rockfox Camp Dev' : 'Rockfox Camp'}</label>` : ''}
       ${action === 'restart' && launch ? '<label class="hub-confirm"><input type="checkbox" id="hubRestart">应用正在运行，我已保存工作并同意重启</label>' : ''}
-      ${codex || item.id === 'claude-code' || (item.id === 'claude' && !mapped) ? clientModelList(choices) : ''}
+      ${codex || item.id === 'claude-code' || (item.id === 'claude' && !mappedSingle) ? clientModelList(choices) : ''}
       <details class="hub-advanced" ${advanced ? 'open' : ''}><summary>高级配置</summary>
-        ${mapped && choices.length > 1
+        ${mappedSingle && choices.length > 1
           ? clientModelPicker('hubModel', '映射到的真实模型', choices, model, { required: true })
           : item.id === 'claude-code' && choices.length > 1
             ? clientModelPicker('hubModel', '默认模型', choices, model, { required: true })

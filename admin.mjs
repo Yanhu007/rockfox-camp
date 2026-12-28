@@ -37,7 +37,7 @@ import { clientKey } from './clientIdentity.mjs';
 import { createAccountUsage } from './accountUsage.mjs';
 import { ProxyError } from './state.mjs';
 import { controlOperation, portalOperation } from './packages/contracts/operations.mjs';
-import { claudeMapping, claudeSlots, parseClaudeMapping } from './packages/core/claude-mapping.mjs';
+import { claudeCatalogMapping, claudeCatalogSlots, claudeMapping, claudeSlots, parseClaudeMapping } from './packages/core/claude-mapping.mjs';
 import { createConnectionPlans } from './packages/core/connection-plans.mjs';
 import { SERVICE_LABEL, SERVICE_NAME } from './packages/bootstrap/startup.mjs';
 import { isInferenceInRange, summarizeInferenceUsage } from './usage.mjs';
@@ -55,6 +55,7 @@ import {
   smokeRequestSpec,
   supportsAntigravity,
   isClaudeNativeModel,
+  supportsClaudeDesktop,
   supportsClaudeMapping,
   supportsClaudeMessages,
   supportsCodexResponses,
@@ -510,12 +511,22 @@ async function inspectClients({ directory, home, platform, env, url, m365Support
         claude.credentialProtected = await matchesProtectedClaudeProfile(parsed, claude, directory, dedicatedKey);
         claude.attributed = claude.credentialProtected ? null : safeTokenEqual(parsed.inferenceGatewayApiKey, dedicatedKey);
         if (claude.mapped) {
-          const expectedSlots = claudeSlots(claude.mapping.raw);
-          const slotsMatch = JSON.stringify(parsed.inferenceModels) === JSON.stringify(expectedSlots);
-          if (slotsMatch) claude.modelIds = parsed.inferenceModels;
-          claude.valid = (claude.attributed || claude.credentialProtected)
-            && parsed.inferenceProvider === 'gateway' && parsed.inferenceGatewayAuthScheme === 'bearer'
-            && parsed.modelDiscoveryEnabled === false && parsed.toolSearchEnabled === false && slotsMatch;
+          if (claude.mapping.mode === 'catalog') {
+            const slotsValid = Array.isArray(parsed.inferenceModels) && parsed.inferenceModels.length > 0
+              && parsed.inferenceModels.length <= CLAUDE_MODEL_LIMIT
+              && parsed.inferenceModels.every(item => item && typeof item.name === 'string' && item.name);
+            if (slotsValid) claude.modelIds = parsed.inferenceModels;
+            claude.valid = (claude.attributed || claude.credentialProtected)
+              && parsed.inferenceProvider === 'gateway' && parsed.inferenceGatewayAuthScheme === 'bearer'
+              && parsed.modelDiscoveryEnabled === false && parsed.toolSearchEnabled === false && slotsValid;
+          } else {
+            const expectedSlots = claudeSlots(claude.mapping.raw);
+            const slotsMatch = JSON.stringify(parsed.inferenceModels) === JSON.stringify(expectedSlots);
+            if (slotsMatch) claude.modelIds = parsed.inferenceModels;
+            claude.valid = (claude.attributed || claude.credentialProtected)
+              && parsed.inferenceProvider === 'gateway' && parsed.inferenceGatewayAuthScheme === 'bearer'
+              && parsed.modelDiscoveryEnabled === false && parsed.toolSearchEnabled === false && slotsMatch;
+          }
         } else {
           const explicit = Array.isArray(parsed.inferenceModels) && parsed.inferenceModels.length > 0
             && parsed.inferenceModels.length <= CLAUDE_MODEL_LIMIT && parsed.inferenceModels.every(id => typeof id === 'string' && id);
@@ -562,7 +573,10 @@ async function inspectClients({ directory, home, platform, env, url, m365Support
       name: 'Claude Desktop',
       ...summary(claude),
       ...(claude.credentialProtected && { credentialProtected: true }),
-      ...(claude.mapped && { mapped: true, mappedModel: claude.mapping.raw }),
+      ...(claude.mapped && {
+        mapped: true,
+        ...(claude.mapping.mode === 'catalog' ? { mappedCatalog: true } : { mappedModel: claude.mapping.raw }),
+      }),
       model: claude.model || null,
       profile: claude.profile || null,
       path: displayPath(claudePath, home),
@@ -1378,30 +1392,22 @@ export function createAdminConsole({
     if (client === 'claude') {
       const native = claudeNativeModels(candidates, provider);
       const mapped = candidates.filter(item => supportsClaudeMapping(item, provider));
+      const allDesktop = candidates.filter(item => supportsClaudeDesktop(item, provider));
       if (model != null) {
         if (mapped.some(item => item.id === model)) {
-          // Keep explicit mapped model for non-Anthropic model IDs.
+          // Keep explicit single-model mapped route.
         } else if (native.some(item => item.id === model)) {
           model = null;
         } else {
           throwAdmin('LIVE_CLAUDE_MESSAGES_MODEL_REQUIRED', 409);
         }
-      } else {
-        const current = currentClient ?? (await inspectLocalClients(runtime)).clients.find(row => row.id === client);
-        const sameRoute = current?.provider === provider && current?.providerAccount === providerAccount;
-        if (!native.length || (sameRoute && current?.mapped)) {
-          if (!mapped.length) throwAdmin('LIVE_CLAUDE_MESSAGES_MODEL_REQUIRED', 409);
-          const original = sameRoute && current?.mapped ? current.model : null;
-          model = mapped.find(item => item.id === original)?.id ?? preferredMappedClaudeModel(mapped)?.id;
-          if (original && original !== model && model) modelChange = { previous: original, next: model };
-        } else {
-          model = null;
-        }
+      } else if (!allDesktop.length) {
+        throwAdmin('LIVE_CLAUDE_MESSAGES_MODEL_REQUIRED', 409);
       }
-      if (model != null && provider !== 'unified' && !providerAccount) {
+      if ((model != null || mapped.length > 0) && provider !== 'unified' && !providerAccount) {
         throwAdmin('AMBIGUOUS_PROVIDER_ACCOUNT');
       }
-      if (!model) claudeCatalog = native;
+      if (!model) claudeCatalog = allDesktop;
     }
     const options = { client, url: runtime.url, directory, provider, providerAccount, home, platform, env,
       model: client === 'codex' || client === 'claude' || client === 'claude-code' ? (model ?? null) : null,
@@ -1476,7 +1482,8 @@ export function createAdminConsole({
     }
     const configure = client === 'codex' ? configureCodex
       : client === 'claude-code' ? configureClaudeCode : configureClaude;
-    const claudeScope = client === 'claude' && model ? claudeMapping(provider, providerAccount, model).path : '';
+    const claudeScope = client === 'claude' && model ? claudeMapping(provider, providerAccount, model).path
+      : client === 'claude' && plan.mappedCatalog ? claudeCatalogMapping(provider, providerAccount).path : '';
     const result = await configure({ ...options, key: clientKey(key, client, claudeScope) });
     const execution = action ? await applyDesktopLifecycle(client, action, installation)
       : { outcome: 'saved', ...(lifecycle.issue ? { code: lifecycle.issue } : {}) };
@@ -1676,9 +1683,12 @@ export function createAdminConsole({
       target = { provider, account, model: plan.model };
       const native = configClient === 'claude' ? claudeNativeModels(candidates, provider) : [];
       const mapped = configClient === 'claude' ? candidates.filter(item => supportsClaudeMapping(item, provider)) : [];
+      const allDesktop = configClient === 'claude' ? candidates.filter(item => supportsClaudeDesktop(item, provider)) : [];
       const explicitModels = configClient === 'claude' && !plan.mappedSlots ? claudeInferenceModels(native) : null;
       choices = configClient === 'claude'
-        ? (plan.mappedSlots ? mapped.map(m => m.id) : explicitModels ?? native.map(m => m.id))
+        ? (plan.mappedModel ? mapped.map(m => m.id)
+          : plan.mappedCatalog ? allDesktop.map(m => m.id)
+            : explicitModels ?? native.map(m => m.id))
         : configClient === 'claude-code'
           ? candidates.filter(supportsClaudeMessages).map(m => m.id)
           : candidates.filter(supportsCodexResponses).map(m => m.id);
@@ -1686,9 +1696,11 @@ export function createAdminConsole({
         && current.catalogSync !== 'manual'
         && current.provider === provider && current.providerAccount === account
         && (configClient === 'claude'
-          ? (plan.mappedSlots
+          ? (plan.mappedModel
             ? current.mapped === true && current.model === plan.model
-            : !current.mapped && JSON.stringify(inspection.claudeModelIds) === JSON.stringify(explicitModels))
+            : plan.mappedCatalog
+              ? current.mapped === true && !current.model && JSON.stringify(inspection.claudeModelIds) === JSON.stringify(plan.mappedSlots)
+              : !current.mapped && JSON.stringify(inspection.claudeModelIds) === JSON.stringify(explicitModels))
           : current.model === plan.model);
       if (!unchanged) files = plan.targetFiles.map(f => ({ path: displayPath(f.rawPath, home), diff: f.diffPreview }));
       if (!cliClient && unchanged && running) pending = await observeSettings(client, item.installation, inspection);
@@ -1706,10 +1718,14 @@ export function createAdminConsole({
       client, target, proof, running, conflict, unchanged, action, launch, release?.revision,
       desktop?.revision, item.installation.version, item.installation.path,
     ])).digest('hex');
-    const modelCount = prepared?.plan.mappedSlots ? 1 : choices.filter(Boolean).length;
+    const modelCount = prepared?.plan.mappedModel ? 1 : choices.filter(Boolean).length;
     return { summary: { client, ...target, running, conflict, unchanged, choices, modelCount, files, release, revision,
       ...(prepared?.plan.explicitModelList && { explicitModelList: true }),
-      ...(prepared?.plan.mappedSlots && { mappedModel: prepared.plan.mappedModel, mappedSlots: prepared.plan.mappedSlots }),
+      ...(prepared?.plan.mappedCatalog && { mappedCatalog: true }),
+      ...(prepared?.plan.mappedSlots && {
+        ...(prepared.plan.mappedModel && { mappedModel: prepared.plan.mappedModel }),
+        mappedSlots: prepared.plan.mappedSlots,
+      }),
       action, launch, issue, modelChange: prepared?.plan.modelChange }, prepared, session, proof, desktop, installation: item.installation };
   }
   async function connect(runtime, body) {
@@ -1825,8 +1841,17 @@ export function createAdminConsole({
     }
     const list = await models(info.provider, info.providerAccount);
     if (keyId === 'claude' && info.mapped) {
-      const target = list.find(item => item.id === info.model && supportsClaudeMapping(item, info.provider));
-      return { modelCount: target ? 1 : 0, issue: target ? info.configurationIssue : 'MODEL_NOT_FOUND' };
+      if (info.model) {
+        const target = list.find(item => item.id === info.model && supportsClaudeMapping(item, info.provider));
+        return { modelCount: target ? 1 : 0, issue: target ? info.configurationIssue : 'MODEL_NOT_FOUND' };
+      }
+      const compatible = list.filter(item =>
+        (info.provider !== 'unified' || !item.isDefaultAlias) && supportsClaudeDesktop(item, info.provider));
+      if (!compatible.length) return { modelCount: 0, issue: 'MODEL_NOT_FOUND' };
+      if (JSON.stringify(inspection.claudeModelIds) !== JSON.stringify(claudeCatalogSlots(compatible, info.provider))) {
+        return { modelCount: compatible.length, issue: 'CLAUDE_MODEL_LIST_CHANGED' };
+      }
+      return { modelCount: compatible.length, issue: info.configurationIssue };
     }
     const compatible = keyId === 'codex'
       ? list.filter(supportsCodexResponses)

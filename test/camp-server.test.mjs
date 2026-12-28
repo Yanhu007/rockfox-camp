@@ -213,12 +213,10 @@ test('Camp Dev shares client files only on confirmation and keeps its own accoun
   const library = join(f.env.LOCALAPPDATA, 'Claude-3p', 'configLibrary');
   const meta = JSON.parse(await readFile(join(library, '_meta.json'), 'utf8'));
   const profileData = JSON.parse(await readFile(join(library, `${meta.appliedId}.json`), 'utf8'));
-  const mappedPath = `/claude/compat/${full}`;
+  const mappedPath = '/claude/compat';
   assert.equal(profileData.inferenceGatewayBaseUrl, `${dev.url}${mappedPath}`);
   assert.deepEqual(profileData.inferenceModels.map(slot => [slot.name, slot.labelOverride, slot.anthropicFamilyTier]), [
-    ['camp-claude-sonnet-4-6', 'agnes-3.0-flash · Sonnet', 'sonnet'],
-    ['camp-claude-opus-4-6', 'agnes-3.0-flash · Opus', 'opus'],
-    ['camp-claude-haiku-4-5', 'agnes-3.0-flash · Haiku', 'haiku'],
+    [`camp-claude-sonnet-4-6--${full}`, `agnes-3.0-flash (agnes/${account})`, 'sonnet'],
   ]);
   assert.equal(profileData.inferenceGatewayApiKey, clientKey(devKey, 'claude', mappedPath));
   assert.equal(profileData.modelDiscoveryEnabled, false);
