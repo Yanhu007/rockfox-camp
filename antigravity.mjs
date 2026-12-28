@@ -4,7 +4,7 @@ import { once } from 'node:events';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:https';
 import { homedir } from 'node:os';
-import { delimiter, join, win32 } from 'node:path';
+import { dirname, delimiter, join, win32 } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
 import { supportsAntigravity } from './capabilities.mjs';
@@ -15,6 +15,26 @@ import { inspectPortable } from './desktopPlatform.mjs';
 
 const execute = promisify(execFile);
 const maximum = 32 * 1024 * 1024;
+const CATALOG_PATH = '/v1/models-catalog';
+
+function toAntigravityModelEntry(item, provider) {
+  const limits = item.capabilities?.limits;
+  const supports = item.capabilities?.supports;
+  const maxTokens = Number.isSafeInteger(limits?.max_context_window_tokens) && limits.max_context_window_tokens > 0
+    ? limits.max_context_window_tokens : null;
+  const maxOutputTokens = Number.isSafeInteger(limits?.max_output_tokens) && limits.max_output_tokens > 0
+    ? limits.max_output_tokens : null;
+  const reasoning = Array.isArray(supports?.reasoning_effort) && supports.reasoning_effort.length > 0;
+  const vision = supports?.vision === true;
+  return {
+    modelId: item.id,
+    displayName: provider === 'unified' ? item.id : item.display_name || item.name || item.id,
+    ...(maxTokens ? { maxTokens } : {}),
+    ...(maxOutputTokens ? { maxOutputTokens } : {}),
+    ...(reasoning ? { supportsThinking: true } : {}),
+    ...(vision ? { supportsImages: true } : {}),
+  };
+}
 
 function derLen(length) {
   if (length < 0x80) return Buffer.from([length]);
@@ -129,16 +149,18 @@ export async function prepareAntigravity({ url, key, client, provider = 'unified
   if (!models.length) throw new ProxyError('ANTIGRAVITY_CHAT_MODEL_REQUIRED', 409);
   if (models.length > 32) throw new ProxyError('ANTIGRAVITY_TOO_MANY_MODELS', 409, 'Select one Chat Completions model with --model.');
   const ids = models.map(item => item.id);
-  const { environment } = await antigravityControl({ url, key }, 'prepare', {
+  const { environment, listSource, models: granted } = await antigravityControl({ url, key }, 'prepare', {
     client, provider, account, ids,
   });
   if (!/^https:\/\/127\.0\.0\.1:\d+$/.test(environment?.AGY_LLM_GATEWAY_URL)
     || !/^[a-f0-9]{64}$/.test(environment.AGY_LLM_GATEWAY_API_KEY)
-    || !environment.AGY_LLM_GATEWAY_CA_CERT || environment.AGY_LLM_GATEWAY_MODELS !== ids.join(',')
-    || environment.AGY_LLM_GATEWAY_WIRE_PROTOCOL !== 'openai') {
+    || !environment.AGY_LLM_GATEWAY_CA_CERT
+    || environment.AGY_LLM_GATEWAY_WIRE_PROTOCOL !== 'openai'
+    || listSource !== `${environment.AGY_LLM_GATEWAY_URL}${CATALOG_PATH}`
+    || !Array.isArray(granted) || granted.join(',') !== ids.join(',')) {
     throw new ProxyError('ANTIGRAVITY_ENDPOINT_UNAVAILABLE', 503);
   }
-  return { environment };
+  return { environment, listSource, models: ids };
 }
 
 function scopeFor(input) {
@@ -188,15 +210,20 @@ export function createAntigravityEndpoint({ directory, url, key, relayChat = fet
           return json(res, 200, {});
         }
         const listing = req.method === 'GET' && req.url === '/v1/models';
-        if (!listing && !(req.method === 'POST' && req.url === '/v1/chat/completions')) {
+        const catalogListing = req.method === 'GET' && req.url === CATALOG_PATH;
+        const readOnly = listing || catalogListing;
+        if (!readOnly && !(req.method === 'POST' && req.url === '/v1/chat/completions')) {
           throw new ProxyError('ROUTE_NOT_FOUND', 404);
         }
-        if (!listing && !/^application\/json(?:;|$)/i.test(req.headers['content-type'] || '')) {
+        if (!readOnly && !/^application\/json(?:;|$)/i.test(req.headers['content-type'] || '')) {
           throw new ProxyError('JSON_CONTENT_TYPE_REQUIRED', 415);
         }
-        const body = listing ? null : await requestJson(req, maximum, signal);
-        if (!listing && !ids.includes(body.model)) throw new ProxyError('ANTIGRAVITY_CHAT_MODEL_REQUIRED', 400);
+        const body = readOnly ? null : await requestJson(req, maximum, signal);
+        if (!readOnly && !ids.includes(body.model)) throw new ProxyError('ANTIGRAVITY_CHAT_MODEL_REQUIRED', 400);
         const available = (await catalog({ url, key, provider, account }, signal)).filter(item => ids.includes(item.id));
+        if (catalogListing) {
+          return json(res, 200, { list: available.map(item => toAntigravityModelEntry(item, provider)) });
+        }
         if (listing) {
           return json(res, 200, { object: 'list', data: available.map(item => ({
             id: item.id, name: provider === 'unified' ? item.id : item.display_name || item.name || item.id,
@@ -294,13 +321,16 @@ export function createAntigravityEndpoint({ directory, url, key, relayChat = fet
       await writePrivate(file, JSON.stringify(next));
       identity = next;
     }
-    return { environment: {
-      AGY_LLM_GATEWAY_URL: `https://127.0.0.1:${identity.port}`,
-      AGY_LLM_GATEWAY_API_KEY: grant.apiKey,
-      AGY_LLM_GATEWAY_CA_CERT: cert,
-      AGY_LLM_GATEWAY_WIRE_PROTOCOL: 'openai',
-      AGY_LLM_GATEWAY_MODELS: scope.ids.join(','),
-    } };
+    return {
+      environment: {
+        AGY_LLM_GATEWAY_URL: `https://127.0.0.1:${identity.port}`,
+        AGY_LLM_GATEWAY_API_KEY: grant.apiKey,
+        AGY_LLM_GATEWAY_CA_CERT: cert,
+        AGY_LLM_GATEWAY_WIRE_PROTOCOL: 'openai',
+      },
+      listSource: `https://127.0.0.1:${identity.port}${CATALOG_PATH}`,
+      models: scope.ids,
+    };
   }
   function serialize(task) {
     const current = pending.then(task);
@@ -374,12 +404,40 @@ export async function appRunning() {
   return stdout.split('\n').some(line => line.trim().endsWith('/Antigravity.app/Contents/MacOS/Antigravity'));
 }
 
+export async function syncAntigravityUserConfig({ home = homedir(), listSource }) {
+  const file = join(home, '.gemini', 'config', 'config.json');
+  let existing = {};
+  try {
+    const raw = (await readFile(file, 'utf8')).replace(/^\uFEFF/, '').trim();
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new ProxyError('ANTIGRAVITY_USER_CONFIG_UNREADABLE', 409);
+      }
+      existing = parsed;
+    }
+  } catch (error) {
+    if (error instanceof ProxyError) throw error;
+    if (error.code !== 'ENOENT') throw new ProxyError('ANTIGRAVITY_USER_CONFIG_UNREADABLE', 409);
+  }
+  const existingModels = existing.models && typeof existing.models === 'object' && !Array.isArray(existing.models)
+    ? existing.models : {};
+  if (existingModels.listSource === listSource && !Object.hasOwn(existingModels, 'list')) return file;
+  const models = { ...existingModels, listSource };
+  delete models.list;
+  const next = { ...existing, models };
+  await mkdir(dirname(file), { recursive: true, mode: 0o700 });
+  await writePrivate(file, `${JSON.stringify(next, null, 2)}\n`);
+  return file;
+}
+
 function clientEnvironment(gateway) {
   const env = { ...process.env };
-  for (const name of ['URL', 'API_KEY', 'CA_CERT', 'WIRE_PROTOCOL', 'MODELS']) {
+  for (const name of ['URL', 'API_KEY', 'CA_CERT', 'WIRE_PROTOCOL']) {
     const variable = `AGY_LLM_GATEWAY_${name}`;
     env[variable] = gateway.environment[variable];
   }
+  delete env.AGY_LLM_GATEWAY_MODELS;
   delete env.GH_TOKEN;
   delete env.GITHUB_TOKEN;
   delete env.GATEWAY_API_KEY;
@@ -414,6 +472,7 @@ export async function launchAntigravity(options, client, args) {
     throw new ProxyError('ANTIGRAVITY_APP_RUNNING', 409, 'Quit Antigravity before starting it in gateway mode.');
   }
   const gateway = await prepareAntigravity({ ...options, client });
+  await syncAntigravityUserConfig({ home: homedir(), listSource: gateway.listSource });
   if (client === 'app') {
     await startDetachedApp(command, gateway);
     return;

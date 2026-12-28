@@ -8,7 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import {
-  appExecutable, appRunning, checkGatewaySettings, prepareAntigravity, startDetachedApp,
+  appExecutable, appRunning, checkGatewaySettings, prepareAntigravity, startDetachedApp, syncAntigravityUserConfig,
 } from './antigravity.mjs';
 import { supportsAntigravity } from './capabilities.mjs';
 import { antigravitySelection, backup } from './clients.mjs';
@@ -152,6 +152,7 @@ function nativeLauncher(home, platform) {
         command = result.path;
         const gateway = await prepareAntigravity(options);
         if (closing) throw new ProxyError('GATEWAY_ADMISSION_STOPPED', 503);
+        await syncAntigravityUserConfig({ home, listSource: gateway.listSource });
         if (result.running) restarted = await restartIfRunning(options.restart);
         if (closing) throw new ProxyError('GATEWAY_ADMISSION_STOPPED', 503);
         const child = await startDetachedApp(command, gateway, home);
@@ -163,6 +164,7 @@ function nativeLauncher(home, platform) {
       command = await appExecutable();
       const gateway = await prepareAntigravity(options);
       if (closing) throw new ProxyError('GATEWAY_ADMISSION_STOPPED', 503);
+      await syncAntigravityUserConfig({ home, listSource: gateway.listSource });
       restarted = await restartIfRunning(options.restart);
       if (closing) throw new ProxyError('GATEWAY_ADMISSION_STOPPED', 503);
       const child = await startDetachedApp(command, gateway, home);

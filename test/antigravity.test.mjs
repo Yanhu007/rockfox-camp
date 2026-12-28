@@ -7,7 +7,7 @@ import { request } from 'node:https';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startGateway } from '../server.mjs';
-import { antigravityControl, checkGatewaySettings, prepareAntigravity, startDetachedApp } from '../antigravity.mjs';
+import { antigravityControl, checkGatewaySettings, prepareAntigravity, startDetachedApp, syncAntigravityUserConfig } from '../antigravity.mjs';
 import { createAntigravityClients } from '../antigravityClients.mjs';
 import { listClientBackups, previewClientRestore, restoreClientBackup } from '../clients.mjs';
 import { ProxyError } from '../state.mjs';
@@ -20,7 +20,14 @@ async function fixture(t, unified = false) {
   const chat = { id: 'gemini-test', supported_endpoints: ['/chat/completions'] };
   const state = { stale: false, models: [
     chat, { ...chat, id: 'gemini-fast', supported_endpoints: ['/v1/chat/completions'] },
-    { ...chat, id: 'agnes-3.0-flash' }, { ...chat, id: 'gemini-hidden', model_picker_enabled: false },
+    {
+      ...chat, id: 'agnes-3.0-flash', name: 'Agnes 3.0 Flash',
+      capabilities: {
+        limits: { max_context_window_tokens: 1048576, max_output_tokens: 131072 },
+        supports: { streaming: true, tool_calls: true, vision: true, reasoning_effort: ['low', 'high'] },
+      },
+    },
+    { ...chat, id: 'gemini-hidden', model_picker_enabled: false },
     { ...chat, id: 'bad,model' }, { ...chat, id: 'provider/account/model' },
     { ...chat, id: 'gemini-blocked', policy: { state: 'disabled' } },
     { ...chat, id: 'gemini-no-tools', capabilities: { supports: { tool_calls: false } } },
@@ -66,6 +73,8 @@ async function client(options) {
   const env = gateway.environment;
   const ca = await readFile(env.AGY_LLM_GATEWAY_CA_CERT);
   assert.equal(env.AGY_LLM_GATEWAY_WIRE_PROTOCOL, 'openai');
+  assert.equal(env.AGY_LLM_GATEWAY_MODELS, undefined);
+  assert.equal(gateway.listSource, `${env.AGY_LLM_GATEWAY_URL}/v1/models-catalog`);
   assert(!JSON.stringify(env).includes(options.key));
   const call = (path, body, headers) => new Promise((resolve, reject) => {
     const req = request(env.AGY_LLM_GATEWAY_URL + path, { ca, method: body ? 'POST' : 'GET',
@@ -80,7 +89,7 @@ async function client(options) {
     req.on('error', reject);
     req.end(body ? JSON.stringify(body) : undefined);
   });
-  return { call, env, models: env.AGY_LLM_GATEWAY_MODELS.split(',') };
+  return { call, env, listSource: gateway.listSource, models: gateway.models };
 }
 
 test('Antigravity HTTPS uses live Chat capabilities, not a model family, and keeps tool, stream and audit semantics', async t => {
@@ -90,6 +99,20 @@ test('Antigravity HTTPS uses live Chat capabilities, not a model family, and kee
   assert.equal(list.status, 200);
   assert.deepEqual(models, ['gemini-test', 'gemini-fast', 'agnes-3.0-flash']);
   assert.deepEqual(JSON.parse(list.text).data.map(item => item.id), models);
+  const catalogRes = await call('/v1/models-catalog');
+  assert.equal(catalogRes.status, 200);
+  const catalogJson = JSON.parse(catalogRes.text);
+  assert.deepEqual(catalogJson.list.map(item => item.modelId), models);
+  assert.deepEqual(catalogJson.list[2], {
+    modelId: 'agnes-3.0-flash',
+    displayName: 'Agnes 3.0 Flash',
+    maxTokens: 1048576,
+    maxOutputTokens: 131072,
+    supportsThinking: true,
+    supportsImages: true,
+  });
+  assert.equal((await call('/v1/models-catalog', null, { Authorization: 'Bearer wrong' })).status, 403);
+  assert.equal((await call('/v1/models-catalog', null, { Origin: 'https://example.org' })).status, 403);
   assert.equal((await call('/v1/models', null, { Authorization: 'Bearer wrong' })).status, 403);
   assert.equal((await call('/v1/models', null, { Origin: 'https://example.org' })).status, 403);
   assert.equal((await call('/admin')).status, 404);
@@ -115,6 +138,7 @@ test('Antigravity HTTPS uses live Chat capabilities, not a model family, and kee
   assert.equal((await call(path, body)).status, 404);
   state.stale = true;
   assert.equal((await call('/v1/models')).status, 503);
+  assert.equal((await call('/v1/models-catalog')).status, 503);
   assert.equal(calls.length, 2);
   await fetch(`${options.url}/providers/msft-ghe/accounts/demo/v1/chat/completions`, {
     method: 'POST', headers: { Authorization: `Bearer ${options.key}`, 'Content-Type': 'application/json',
@@ -237,6 +261,32 @@ test('Antigravity does not merge session access with managed settings or another
   await assert.rejects(checkGatewaySettings(async () => '{}', { AGY_LLM_GATEWAY_URL: 'https://example.org' }),
     { code: 'ANTIGRAVITY_GATEWAY_CONFLICT' });
   await checkGatewaySettings(async () => '{}', {});
+});
+
+test('syncAntigravityUserConfig writes Tier 2 listSource while preserving existing user settings', async t => {
+  const home = await mkdtemp(join(tmpdir(), 'rockfox-agy-usercfg-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const url = 'https://127.0.0.1:56471/v1/models-catalog';
+  const file = await syncAntigravityUserConfig({ home, listSource: url });
+  assert.equal(file, join(home, '.gemini', 'config', 'config.json'));
+  assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), { models: { listSource: url } });
+
+  await writeFile(file, JSON.stringify({
+    plugins: { swarm: { enabled: true } },
+    userSettings: { themeMode: 'THEME_MODE_INHERIT' },
+    models: { defaultModelId: 'glm-5.3-flash', list: [{ modelId: 'stale' }] },
+  }));
+  await syncAntigravityUserConfig({ home, listSource: url });
+  assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), {
+    plugins: { swarm: { enabled: true } },
+    userSettings: { themeMode: 'THEME_MODE_INHERIT' },
+    models: { defaultModelId: 'glm-5.3-flash', listSource: url },
+  });
+
+  await writeFile(file, '{invalid');
+  await assert.rejects(syncAntigravityUserConfig({ home, listSource: url }),
+    { code: 'ANTIGRAVITY_USER_CONFIG_UNREADABLE' });
+  assert.equal(await readFile(file, 'utf8'), '{invalid');
 });
 
 test('Antigravity quick configuration binds the preview and requires explicit restart before writing', async t => {
