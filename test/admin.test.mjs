@@ -321,6 +321,8 @@ test('each current control operation has a real Portal equivalent and a CLI bind
     'clients.verify': [{ client: 'vscode' }], 'clients.vscode.models': [account, v => v.models],
     'clients.vscode.configure': [{ planId: 'expired' }],
     'clients.install.preview': [{ client: 'codex' }], 'clients.install': [{ client: 'codex' }],
+    'clients.updates.check': [{}, v => v.results],
+    'clients.upgrade.preview': [{ client: 'codex' }], 'clients.upgrade': [{ client: 'codex' }],
     'clients.backups': [{ client: 'codex' }, v => v.backups],
     'clients.restore.preview': [{ client: 'codex', backupId: 'invalid' }], 'clients.restore': [{ client: 'codex' }],
     'jobs.list': [{}, v => v.data], 'jobs.show': [{ jobId }], 'jobs.cancel': [{ jobId }],
@@ -605,7 +607,7 @@ test('admin client inspection distinguishes missing, inactive and different gate
     ].join('\n'));
   };
   await writeProfiles(false);
-  for (const client of (await clients()).filter(item => item.id !== 'vscode')) {
+  for (const client of (await clients()).filter(item => !['vscode', 'claude-code'].includes(item.id))) {
     assert.equal(client.status, 'inactive');
     assert.equal(client.endpoint, null);
   }
@@ -1985,3 +1987,100 @@ test('admin account update-authorization and remove-account endpoints enforce co
   const state = await (await admin('/admin/api/state')).json();
   assert.deepEqual(state.providers.find(p => p.id === 'github').accounts.map(a => a.login), ['alice']);
 });
+
+test('Claude Code onboarding writes settings.json with dedicated key, supports backup restore, and exposes update & upgrade endpoints', async t => {
+  let installedVersion = '2.1.266';
+  let launched = 0;
+  const f = await fixture(t, {
+    detect: async entry => entry.id === 'claude-code'
+      ? { status: 'installed', path: '~/.local/bin/claude', version: installedVersion }
+      : { status: 'missing' },
+    resolveLatest: async entry => entry.id === 'claude-code'
+      ? {
+        client: 'claude-code',
+        platform: 'darwin-arm64',
+        version: '2.1.358',
+        url: 'https://storage.googleapis.com/claude-code-dist-86c565f3-f756-42ad-8dfa-d59b1c096819/claude-code-releases/2.1.358/darwin-arm64/claude',
+        sha256: 'a'.repeat(64),
+        target: '~/.local/bin/claude',
+        revision: 'rev-cc-358',
+      }
+      : null,
+    install: async ({ plan, upgrade }) => {
+      assert.equal(upgrade, true);
+      installedVersion = plan.version;
+    },
+    openClaudeSession: async () => { launched++; },
+  });
+  await mkdir(join(f.home, '.claude'), { recursive: true });
+  await writeFile(join(f.home, '.claude', 'settings.json'), JSON.stringify({
+    permissions: { allow: ['Read'] },
+    env: { CUSTOM_FLAG: 'keep', ANTHROPIC_API_KEY: 'sk-old' },
+  }));
+
+  const previewResp = await f.admin('/admin/api/clients/connect/preview', {
+    method: 'POST',
+    headers: { Origin: f.gateway.url, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ client: 'claude-code', provider: 'unified' }),
+  });
+  assert.equal(previewResp.status, 200);
+  const preview = await previewResp.json();
+  assert.equal(preview.client, 'claude-code');
+  assert.equal(preview.conflict, true);
+  assert.equal(preview.action, 'session');
+
+  const connectResp = await f.admin('/admin/api/clients/connect', {
+    method: 'POST',
+    headers: { Origin: f.gateway.url, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ client: 'claude-code', planId: preview.planId, replace: true, confirm: true }),
+  });
+  assert.equal(connectResp.status, 200);
+  assert.equal((await connectResp.json()).outcome, 'terminal');
+  assert.equal(launched, 1);
+
+  const written = JSON.parse(await readFile(join(f.home, '.claude', 'settings.json'), 'utf8'));
+  assert.deepEqual(written.permissions, { allow: ['Read'] });
+  assert.equal(written.env.CUSTOM_FLAG, 'keep');
+  assert.equal(written.env.ANTHROPIC_API_KEY, undefined);
+  assert.equal(written.env.ANTHROPIC_BASE_URL, f.gateway.url);
+  assert.equal(written.env.ANTHROPIC_AUTH_TOKEN, clientKey(key, 'claude-code'));
+
+  const state = await (await f.admin('/admin/api/state')).json();
+  const cc = state.clients.find(item => item.id === 'claude-code');
+  assert.equal(cc.status, 'configured');
+  assert.equal(cc.attributed, true);
+  assert(!JSON.stringify(state).includes(clientKey(key, 'claude-code')));
+
+  const updatesResp = await f.admin('/admin/api/clients/updates/check', {
+    method: 'POST',
+    headers: { Origin: f.gateway.url, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ force: true }),
+  });
+  assert.equal(updatesResp.status, 200);
+  const updates = await updatesResp.json();
+  assert.equal(updates.results['claude-code'].updateAvailable, true);
+  assert.equal(updates.results['claude-code'].latestVersion, '2.1.358');
+
+  const upPreview = await (await f.admin('/admin/api/clients/upgrade/preview', {
+    method: 'POST',
+    headers: { Origin: f.gateway.url, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ client: 'claude-code' }),
+  })).json();
+  assert.equal(upPreview.currentVersion, '2.1.266');
+  assert.equal(upPreview.version, '2.1.358');
+
+  const upResp = await f.admin('/admin/api/clients/upgrade', {
+    method: 'POST',
+    headers: { Origin: f.gateway.url, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ client: 'claude-code', revision: upPreview.revision, confirm: true }),
+  });
+  assert.equal(upResp.status, 202);
+  const upJob = await upResp.json();
+  for (const deadline = Date.now() + 5000; Date.now() < deadline;) {
+    const cur = await (await f.admin(`/admin/api/clients/jobs/${upJob.id}`)).json();
+    if (cur.phase === 'completed') break;
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  assert.equal(installedVersion, '2.1.358');
+});
+

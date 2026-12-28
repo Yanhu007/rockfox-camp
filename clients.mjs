@@ -233,6 +233,45 @@ export function configureClaudePath(home, platform = process.platform, env = pro
     : join(home, 'Library', 'Application Support', 'Claude-3p', 'configLibrary');
 }
 
+export function claudeCodeSettingsPath(home = homedir()) {
+  return join(home, '.claude', 'settings.json');
+}
+
+function readClaudeCodeSettings(text) {
+  if (!text.trim()) return {};
+  let parsed;
+  try { parsed = JSON.parse(text); }
+  catch { throw new ProxyError('INVALID_CLAUDE_CODE_SETTINGS', 409); }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new ProxyError('INVALID_CLAUDE_CODE_SETTINGS', 409);
+  }
+  if (parsed.env !== undefined && (!parsed.env || typeof parsed.env !== 'object' || Array.isArray(parsed.env))) {
+    throw new ProxyError('INVALID_CLAUDE_CODE_SETTINGS', 409);
+  }
+  return parsed;
+}
+
+export async function configureClaudeCode({
+  key, url, provider, model = null, home = homedir(), githubAccount, providerAccount,
+}) {
+  const account = selectedAccount(provider, providerAccount, githubAccount);
+  const settingsPath = claudeCodeSettingsPath(home);
+  await mkdir(join(home, '.claude'), { recursive: true, mode: 0o700 });
+  let existing = {};
+  try { existing = readClaudeCodeSettings(await readFile(settingsPath, 'utf8')); }
+  catch (error) { if (error.code !== 'ENOENT') throw error; }
+  const endpoint = scopedBase(url, provider, account, '/claude');
+  const nextEnv = { ...(existing.env || {}) };
+  delete nextEnv.ANTHROPIC_API_KEY;
+  nextEnv.ANTHROPIC_BASE_URL = endpoint;
+  nextEnv.ANTHROPIC_AUTH_TOKEN = key;
+  if (model) nextEnv.ANTHROPIC_MODEL = model;
+  else delete nextEnv.ANTHROPIC_MODEL;
+  const saved = await backup(settingsPath);
+  await writePrivate(settingsPath, `${JSON.stringify({ ...existing, env: nextEnv }, null, 2)}\n`);
+  return { path: settingsPath, backup: saved };
+}
+
 export function vscodeModelsPath(home, platform, env) {
   const root = platform === 'win32' ? env.APPDATA || join(home, 'AppData', 'Roaming')
     : platform === 'linux' ? env.XDG_CONFIG_HOME || join(home, '.config') : join(home, 'Library', 'Application Support');
@@ -373,6 +412,39 @@ export async function planClientConfiguration({
       ],
     };
   }
+  if (client === 'claude-code') {
+    const settingsPath = claudeCodeSettingsPath(home);
+    try { readClaudeCodeSettings(await readFile(settingsPath, 'utf8')); }
+    catch (error) { if (error.code !== 'ENOENT') throw error; }
+    const settingsHash = await fileContentHash(settingsPath);
+    const endpoint = scopedBase(url, provider, account, '/claude');
+    const previewEnv = {
+      ANTHROPIC_BASE_URL: endpoint,
+      ANTHROPIC_AUTH_TOKEN: '<REDACTED>',
+      ...(model ? { ANTHROPIC_MODEL: model } : {}),
+    };
+    const diffPreview = JSON.stringify({ env: previewEnv }, null, 2);
+    return {
+      client: 'claude-code',
+      provider,
+      providerAccount: account,
+      model: model || null,
+      endpoint,
+      canRestart: false,
+      compatibilityNote: '适用于 Claude Code CLI（~/.claude/settings.json），保留其余配置项与权限设置；写入前自动备份。',
+      expectedHashes: { settings: settingsHash },
+      targetFiles: [
+        {
+          role: 'settings',
+          rawPath: settingsPath,
+          action: settingsHash === 'MISSING' ? 'create' : 'update',
+          backupWillBeCreated: settingsHash !== 'MISSING',
+          summary: model ? `指向 ${endpoint} 并设置默认模型 ${model}` : `指向 ${endpoint}`,
+          diffPreview,
+        },
+      ],
+    };
+  }
   throw new ProxyError('INVALID_CLIENT', 400);
 }
 
@@ -459,6 +531,26 @@ export function antigravitySelection({ provider, account = null, model }) {
   return { provider, account, model };
 }
 
+function claudeCodeRestorePlan(current, saved) {
+  const existing = readClaudeCodeSettings(current || '');
+  const backupObj = readClaudeCodeSettings(saved || '');
+  const sourceEnv = backupObj.env || {};
+  const nextEnv = { ...(existing.env || {}) };
+  const previewEnv = {};
+  for (const field of ['ANTHROPIC_BASE_URL', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_MODEL']) {
+    if (typeof sourceEnv[field] === 'string' && sourceEnv[field]) {
+      nextEnv[field] = sourceEnv[field];
+      previewEnv[field] = field === 'ANTHROPIC_AUTH_TOKEN' ? '<REDACTED>' : sourceEnv[field];
+    } else {
+      delete nextEnv[field];
+    }
+  }
+  return {
+    content: `${JSON.stringify({ ...existing, env: nextEnv }, null, 2)}\n`,
+    diffPreview: JSON.stringify({ env: previewEnv }, null, 2),
+  };
+}
+
 function managedTargetForRestore(client, home, platform, env, directory) {
   if (client === 'antigravity-app' || client === 'antigravity-cli') {
     if (!directory) throw new ProxyError('ADMIN_STATE_DIRECTORY_REQUIRED', 503);
@@ -486,6 +578,15 @@ function managedTargetForRestore(client, home, platform, env, directory) {
       targetPath: join(dir, '_meta.json'),
       prefix: '_meta.json.backup-',
       pattern: /^_meta\.json\.backup-\d+$/,
+    };
+  }
+  if (client === 'claude-code') {
+    const dir = join(home, '.claude');
+    return {
+      dir,
+      targetPath: join(dir, 'settings.json'),
+      prefix: 'settings.json.backup-',
+      pattern: /^settings\.json\.backup-\d+$/,
     };
   }
   throw new ProxyError('INVALID_CLIENT', 400);
@@ -563,7 +664,8 @@ async function restorePlan({
     };
   }
   const plan = client === 'codex' ? codexRestorePlan(current, backupContent)
-    : await claudeRestorePlan(current, backupContent, spec.dir);
+    : client === 'claude-code' ? claudeCodeRestorePlan(current, backupContent)
+      : await claudeRestorePlan(current, backupContent, spec.dir);
   return {
     ...plan,
     client,
@@ -572,7 +674,8 @@ async function restorePlan({
     currentHash,
     backupHash,
     note: client === 'codex' ? '仅恢复网关模型、供应商和目录选择，缺少时补回受管供应商段。保留其他设置，写前备份。'
-      : '只切换现有配置库中的选中项，不替换其他配置或条目。写前备份。',
+      : client === 'claude-code' ? '仅恢复 ~/.claude/settings.json 中的网关环境变量，保留其他设置。写前备份。'
+        : '只切换现有配置库中的选中项，不替换其他配置或条目。写前备份。',
   };
 }
 

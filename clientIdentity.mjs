@@ -5,6 +5,7 @@ import { ProxyError, writePrivate } from './state.mjs';
 const routes = {
   codex: ['/v1/responses', '/v1/responses/compact'],
   claude: ['/v1/messages', '/v1/messages/count_tokens'],
+  'claude-code': ['/v1/messages', '/v1/messages/count_tokens'],
   vscode: ['/v1/responses', '/v1/messages', '/v1/chat/completions'],
 };
 
@@ -33,7 +34,7 @@ export function clientAuthenticator(key) {
 
 export function modelLookupPath(path, client) {
   // Claude's SDK can send a full gateway model ID with either literal or escaped slashes.
-  if (client === 'claude' && path.length <= '/v1/models/'.length + 3 * 200) {
+  if ((client === 'claude' || client === 'claude-code') && path.length <= '/v1/models/'.length + 3 * 200) {
     return /^\/v1\/models\/([^/]+(?:\/[^/]+\/[^/]+)?)$/.exec(path);
   }
   return /^\/v1\/models\/([^/]{1,200})$/.exec(path);

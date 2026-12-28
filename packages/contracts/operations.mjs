@@ -43,6 +43,9 @@ const routes = [
   ['clients.vscode.configure', 'POST', 'clients/vscode/configure', 'write', 'planId replace confirm'],
   ['clients.install.preview', 'POST', 'clients/install/preview', 'preview', 'client'],
   ['clients.install', 'POST', 'clients/install', 'install', 'client revision confirm'],
+  ['clients.updates.check', 'POST', 'clients/updates/check', 'read', 'client force'],
+  ['clients.upgrade.preview', 'POST', 'clients/upgrade/preview', 'preview', 'client'],
+  ['clients.upgrade', 'POST', 'clients/upgrade', 'install', 'client revision restart confirm'],
   ['clients.backups', 'GET', 'clients/backups', 'read', 'client'],
   ['clients.restore.preview', 'POST', 'clients/restore/preview', 'preview', 'client backupId'],
   ['clients.restore', 'POST', 'clients/restore', 'write', 'client backupId expectedCurrentHash expectedBackupHash confirm'],
@@ -96,7 +99,7 @@ export function controlOperation(id, input) {
   for (const [key, value] of Object.entries(input)) {
     if (['supplier', 'target'].includes(key)) {
       if (value != null && (typeof value !== 'object' || Array.isArray(value))) throw new ProxyError('INVALID_OPERATION_INPUT', 400);
-    } else if (['confirm', 'restart', 'replace', 'launch', 'enabled'].includes(key)) {
+    } else if (['confirm', 'restart', 'replace', 'launch', 'enabled', 'force'].includes(key)) {
       if (typeof value !== 'boolean') throw new ProxyError('INVALID_OPERATION_INPUT', 400);
     } else if (value != null && !['string', 'number', 'boolean'].includes(typeof value)) {
       throw new ProxyError('INVALID_OPERATION_INPUT', 400);

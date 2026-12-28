@@ -167,7 +167,7 @@ test('Camp Dev shares client files only on confirmation and keeps its own accoun
   assert.deepEqual(overview.providers.map(p => [p.id, p.accountCount]), [['agnes', 0]]);
   assert.deepEqual(overview.clientHub.members, []);
   assert.equal(overview.clients.find(item => item.id === 'codex').status, 'different_url');
-  const ids = ['codex', 'codex-cli', 'claude', 'vscode', 'antigravity-app', 'antigravity-cli'];
+  const ids = ['codex', 'codex-cli', 'claude', 'claude-code', 'vscode', 'antigravity-app', 'antigravity-cli'];
   assert.deepEqual((await invoke('clients.catalog')).entries.map(item => item.id), ids);
   for (const client of ids) {
     assert.equal((await invoke('clients.inspect', { client })).installation.status, 'installed');
@@ -509,7 +509,7 @@ test('one private control listener per state root even when two starters request
   assert.equal(info.protocol, 1);
   assert(!JSON.stringify(info).includes(await readGatewayKey(f.directory)));
   const catalog = await callCamp('clients.catalog', { all: true }, options);
-  assert.equal(catalog.entries.length, 6);
+  assert.equal(catalog.entries.length, 7);
   await assert.rejects(callCamp('usage.clear', {}, options), { code: 'USAGE_HISTORY_CONFIRMATION_REQUIRED' });
   await assert.rejects(callCamp('server.unknown', {}, options), { code: 'UNKNOWN_OPERATION' });
   const file = join(f.directory, CONTROL_FILE);
@@ -655,7 +655,7 @@ test('connection plans are short lived, single-use and cannot be redirected', ()
 for (const [platform, arch] of [['win32', 'x64'], ['darwin', 'arm64']]) {
   test(`${platform}-${arch} client contract: connect once, recover a failed launch without reinstalling`, async t => {
     const f = await fixture(t);
-    const clients = ['codex', 'codex-cli', 'claude', 'vscode', 'antigravity-app', 'antigravity-cli'];
+    const clients = ['codex', 'codex-cli', 'claude', 'claude-code', 'vscode', 'antigravity-app', 'antigravity-cli'];
     const installed = new Set();
     const installs = [];
     const launches = [];
@@ -675,7 +675,7 @@ for (const [platform, arch] of [['win32', 'x64'], ['darwin', 'arm64']]) {
       const first = !launches.includes(id);
       launches.push(id);
       if (first) throw new ProxyError('CLIENT_OPEN_FAILED', 409);
-      return id.endsWith('-cli') ? 'terminal' : 'started';
+      return id.endsWith('-cli') || id === 'claude-code' ? 'terminal' : 'started';
     }
     const server = await startCampServer({ ...f, platform, clientHubOptions: {
       arch,
@@ -694,6 +694,7 @@ for (const [platform, arch] of [['win32', 'x64'], ['darwin', 'arm64']]) {
       },
       open: async entry => launch(entry.id),
       openSession: async () => launch('codex-cli'),
+      openClaudeSession: async () => launch('claude-code'),
     }, antigravityLauncher: {
       inspect: async () => ({ running: false }),
       launch: async ({ client, restart }) => {
@@ -742,7 +743,7 @@ for (const [platform, arch] of [['win32', 'x64'], ['darwin', 'arm64']]) {
       const plan = await call('clients.preview', { client });
       assert.equal(plan.provider, 'unified', client);
       const result = await submit(plan);
-      const session = client.endsWith('-cli');
+      const session = client.endsWith('-cli') || client === 'claude-code';
       const input = { client, action: session ? 'session' : 'start', confirm: true };
       if (client.startsWith('antigravity-')) input.target = { provider: plan.provider, account: plan.account, model: plan.model };
       if (client === 'vscode') {

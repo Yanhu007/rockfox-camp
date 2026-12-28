@@ -14,7 +14,7 @@
   font-weight: 650;
 }
 
-.hub-navigation, .hub-inline, .hub-filters {
+.hub-navigation, .hub-inline, .hub-filters, .client-workspace-head .actions-inline {
   display: flex;
   align-items: center;
   gap: 10px;

@@ -6,8 +6,11 @@ import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createClientManager } from '../clientManager.mjs';
-import { installAgy, installClient, resolveAgyRelease, resolveClientRelease, withVerifiedWindowsInstaller } from '../clientInstaller.mjs';
-import { CLIENT_REGISTRY, codexCliSessionArgs, detectCopilotExtension } from '../clientRegistry.mjs';
+import {
+  installAgy, installClaudeCode, installClient, resolveAgyRelease, resolveClientRelease, resolveLatestClientRelease,
+  withVerifiedWindowsInstaller,
+} from '../clientInstaller.mjs';
+import { CLIENT_REGISTRY, codexCliSessionArgs, compareVersions, detectCopilotExtension } from '../clientRegistry.mjs';
 import { checkGatewaySettings } from '../antigravity.mjs';
 import { desktopCandidates } from '../desktopPlatform.mjs';
 import { vscodeModelsPath } from '../clients.mjs';
@@ -31,15 +34,16 @@ test('platform catalog respects managed settings, XDG and platform installation 
   await windows.initialize(() => []);
   assert.deepEqual(
     windows.catalog({}).entries.filter(entry => entry.automatic).map(entry => entry.id).sort(),
-    ['antigravity-app', 'antigravity-cli', 'claude', 'codex-cli', 'vscode'],
+    ['antigravity-app', 'antigravity-cli', 'claude', 'claude-code', 'codex-cli', 'vscode'],
   );
   assert(windows.catalog({}).entries.some(entry => entry.id === 'antigravity-cli' && entry.supported));
   assert(windows.catalog({}).entries.some(entry => entry.id === 'codex-cli' && entry.supported));
+  assert(windows.catalog({}).entries.some(entry => entry.id === 'claude-code' && entry.supported));
   const linux = createClientManager({ ...base, platform: 'linux', arch: 'x64', install: async () => {} });
   await linux.initialize(() => []);
   assert.deepEqual(
     linux.catalog({}).entries.filter(entry => entry.automatic).map(entry => entry.id).sort(),
-    ['antigravity-cli', 'codex-cli'],
+    ['antigravity-cli', 'claude-code', 'codex-cli'],
   );
   assert.equal(vscodeModelsPath(base.home, 'linux', { XDG_CONFIG_HOME: base.directory }),
     join(base.directory, 'Code', 'User', 'chatLanguageModels.json'));
@@ -386,3 +390,160 @@ test('installation validates official release, digest and signer before exclusiv
   await assert.rejects(run(async () => {}), { code: 'CLIENT_ALREADY_INSTALLED' });
   assert.equal(await readFile(join(bin, 'agy'), 'utf8'), 'user managed');
 });
+
+test('dynamic latest release resolvers validate vendor feeds for Claude Code, Codex CLI, VS Code, Codex and Claude Desktop', async () => {
+  assert.equal(compareVersions('2.1.358', '2.1.266'), 1);
+  assert.equal(compareVersions('26.1218.51550', '26.1215.41732'), 1);
+  assert.equal(compareVersions('1.151.1', '1.151.1'), 0);
+
+  const byId = id => CLIENT_REGISTRY.find(item => item.id === id);
+  const sha = 'a'.repeat(64);
+  const cc = await resolveLatestClientRelease(byId('claude-code'), 'darwin', 'arm64', {
+    fetchRelease: async url => url.endsWith('/latest')
+      ? new Response('2.1.358\n')
+      : Response.json({ version: '2.1.358', platforms: { 'darwin-arm64': { binary: 'claude', checksum: sha } } }),
+  });
+  assert.equal(cc.version, '2.1.358');
+  assert.equal(cc.sha256, sha);
+  assert(cc.url.endsWith('/2.1.358/darwin-arm64/claude'));
+
+  const codexCli = await resolveLatestClientRelease(byId('codex-cli'), 'darwin', 'arm64', {
+    fetchRelease: async () => Response.json({
+      tag_name: 'rust-v0.180.0',
+      assets: [{
+        name: 'codex-package-aarch64-apple-darwin.tar.gz',
+        browser_download_url: 'https://github.com/openai/codex/releases/download/rust-v0.180.0/codex-package-aarch64-apple-darwin.tar.gz',
+        digest: `sha256:${sha}`,
+      }],
+    }),
+  });
+  assert.equal(codexCli.version, '0.180.0');
+  assert.equal(codexCli.sha256, sha);
+
+  const vs = await resolveLatestClientRelease(byId('vscode'), 'win32', 'x64', {
+    fetchRelease: async () => Response.json({
+      productVersion: '1.152.0',
+      url: 'https://vscode.download.prss.microsoft.com/dbazure/download/stable/abc/VSCodeUserSetup-x64-1.152.0.exe',
+      sha256hash: sha,
+    }),
+  });
+  assert.equal(vs.version, '1.152.0');
+  assert.equal(vs.sha256, sha);
+
+  const codexApp = await resolveLatestClientRelease(byId('codex'), 'darwin', 'arm64', {
+    fetchRelease: async () => new Response(
+      '<rss><channel><item><sparkle:shortVersionString>26.1218.51550</sparkle:shortVersionString>'
+      + '<enclosure url="https://persistent.oaistatic.com/codex-app-prod/ChatGPT-darwin-arm64-26.1218.51550.zip"/></item></channel></rss>',
+    ),
+  });
+  assert.equal(codexApp.version, '26.1218.51550');
+
+  const claudeApp = await resolveLatestClientRelease(byId('claude'), 'darwin', 'arm64', {
+    fetchRelease: async () => Response.json({
+      currentRelease: '19.39161.8',
+      releases: [{
+        version: '19.39161.8',
+        updateTo: { url: 'https://downloads.claude.ai/releases/darwin/universal/19.39161.8/Claude-abc.zip' },
+      }],
+    }),
+  });
+  assert.equal(claudeApp.version, '19.39161.8');
+
+  await assert.rejects(resolveLatestClientRelease(byId('vscode'), 'darwin', 'arm64', {
+    fetchRelease: async () => Response.json({ productVersion: '1.152.0', url: 'https://evil.example/code.zip', sha256hash: sha }),
+  }), { code: 'CLIENT_RELEASE_INVALID' });
+});
+
+test('Claude Code installs with checksum and signature verification and upgrades atomically in place', {
+  skip: process.platform === 'win32',
+}, async t => {
+  const { home, env } = await fixture(t);
+  const entry = CLIENT_REGISTRY.find(item => item.id === 'claude-code');
+  const v1Bytes = Buffer.from('#!/bin/sh\necho "2.1.266 (Claude Code)"\n');
+  const v2Bytes = Buffer.from('#!/bin/sh\necho "2.1.358 (Claude Code)"\n');
+  const key = `${process.platform}-${process.arch}`;
+  const makePlan = async (version, bytes) => resolveLatestClientRelease(entry, process.platform, process.arch, {
+    fetchRelease: async url => url.endsWith('/latest')
+      ? new Response(`${version}\n`)
+      : Response.json({
+        version,
+        platforms: { [key]: { binary: 'claude', checksum: createHash('sha256').update(bytes).digest('hex') } },
+      }),
+  });
+  const plan1 = await makePlan('2.1.266', v1Bytes);
+  await installClaudeCode({
+    plan: plan1, home, env, signal: AbortSignal.timeout(10000), phase: async () => {},
+  }, async () => new Response(v1Bytes), async () => {});
+  const binPath = join(home, '.local', 'bin', 'claude');
+  assert.equal(await readFile(binPath, 'utf8'), v1Bytes.toString('utf8'));
+  await assert.rejects(installClaudeCode({
+    plan: plan1, home, env, signal: AbortSignal.timeout(10000), phase: async () => {},
+  }, async () => new Response(v1Bytes), async () => {}), { code: 'CLIENT_ALREADY_INSTALLED' });
+
+  const plan2 = await makePlan('2.1.358', v2Bytes);
+  await installClaudeCode({
+    plan: plan2, home, env, signal: AbortSignal.timeout(10000), phase: async () => {}, upgrade: true,
+  }, async () => new Response(v2Bytes), async () => {});
+  assert.equal(await readFile(binPath, 'utf8'), v2Bytes.toString('utf8'));
+});
+
+test('client update monitor detects new versions and one-click upgrade enforces restart consent and clears update badge', async t => {
+  const options = await fixture(t);
+  let installedVersion = '19.39161.4';
+  let running = true;
+  let quitCalls = 0;
+  let startCalls = 0;
+  const latestRelease = {
+    client: 'claude',
+    platform: 'darwin-arm64',
+    version: '19.39161.8',
+    url: 'https://downloads.claude.ai/releases/darwin/universal/19.39161.8/Claude-abc.zip',
+    target: '/Applications/Claude.app',
+    revision: 'rev-19-39161-8',
+  };
+  const hub = createClientManager({
+    ...options,
+    detect: async () => ({ status: 'installed', version: installedVersion, running, pid: 100, startedAt: 1000 }),
+    resolveLatest: async () => latestRelease,
+    install: async ({ upgrade, plan }) => {
+      assert.equal(upgrade, true);
+      assert.equal(running, false);
+      installedVersion = plan.version;
+    },
+  });
+  await hub.initialize(() => ['claude']);
+  const checked = await hub.checkUpdates({ force: true });
+  assert.equal(checked.results.claude.updateAvailable, true);
+  assert.equal(checked.results.claude.canUpgrade, true);
+  assert.equal(checked.results.claude.latestVersion, '19.39161.8');
+
+  const preview = await hub.upgradePlan('claude');
+  assert.equal(preview.currentVersion, '19.39161.4');
+  assert.equal(preview.version, '19.39161.8');
+  assert.equal(preview.requiresQuit, true);
+
+  await assert.rejects(
+    hub.startUpgrade({ client: 'claude', revision: preview.revision, confirm: true, restart: false }),
+    { code: 'CLIENT_RESTART_CONFIRMATION_REQUIRED' },
+  );
+
+  const job = await hub.startUpgrade(
+    { client: 'claude', revision: preview.revision, confirm: true, restart: true },
+    {
+      quitApp: async () => { quitCalls++; running = false; },
+      startApp: async () => { startCalls++; running = true; return { outcome: 'started' }; },
+    },
+  );
+  for (const deadline = Date.now() + 5000; Date.now() < deadline && hub.job(job.id).phase !== 'completed';) {
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  const done = hub.job(job.id);
+  assert.equal(done.phase, 'completed');
+  assert.equal(done.outcome, 'restarted');
+  assert.equal(quitCalls, 1);
+  assert.equal(startCalls, 1);
+  assert.equal(hub.members()[0].update.updateAvailable, false);
+  await assert.rejects(hub.upgradePlan('claude'), { code: 'CLIENT_ALREADY_UP_TO_DATE' });
+  await hub.close();
+});
+

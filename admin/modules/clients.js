@@ -67,10 +67,11 @@ export function renderClientRows(entries, providerName) {
   return entries.map(client => {
     const id = esc(client.id);
     const guide = client.actions.includes('guide');
-    const logo = id.startsWith('antigravity-') ? 'antigravity' : id === 'codex-cli' ? 'codex' : id;
-    const { installation, lastCall } = client;
+    const logo = id.startsWith('antigravity-') ? 'antigravity' : id === 'codex-cli' ? 'codex' : id === 'claude-code' ? 'claude' : id;
+    const { installation, lastCall, update } = client;
     const missing = installation.status === 'missing';
     const available = installation.status === 'installed';
+    const hasUpdate = Boolean(available && update?.updateAvailable && update.latestVersion);
     const pendingRestart = available && installation.running && client.restartRequired;
     const run = primaryClientAction(client);
     const runIssue = available && lifecycleIssue(installation, run);
@@ -85,6 +86,7 @@ export function renderClientRows(entries, providerName) {
     const label = { attention, success: '近期调用成功', failed: '近期调用异常' }[state] || clientStatus(client);
     const metadata = [client.installationLabel, available
       ? (installation.running == null ? '运行状态无法确认' : installation.running ? '运行中' : '未运行') : '',
+    hasUpdate && `有新版本 ${update.latestVersion}${update.canUpgrade ? '（可一键升级）' : ''}`,
     runIssue && errorMessage({ code: runIssue }),
     client.modelCount != null && `当前可用 ${client.modelCount} 个模型`,
     client.unavailableModels?.length && `${client.unavailableModels.length} 项模型配置不可用（查看详情）`,
@@ -106,6 +108,8 @@ export function renderClientRows(entries, providerName) {
         <details class="connection-more" name="client-actions">
           <summary aria-label="${esc(client.name)} 的更多操作" title="更多操作">•••</summary>
           <div>
+            ${hasUpdate && update.canUpgrade ? `<button data-action="client-upgrade" data-client="${id}">一键升级至 ${esc(update.latestVersion)}</button>` : ''}
+            ${hasUpdate && !update.canUpgrade ? `<button data-action="client-upgrade" data-client="${id}">查看新版本 ${esc(update.latestVersion)}</button>` : ''}
             ${pendingRestart && !lifecycleIssue(installation, 'open') ? `<button data-action="client-run" data-run="open" data-client="${id}">打开</button>` : ''}
             ${!pendingRestart && installation.running && client.lifecycle?.action === 'restart' && client.status === 'configured' && !client.issue
               ? `<button data-action="client-restart" data-client="${id}">重启</button>` : ''}
@@ -175,9 +179,11 @@ function clientDescription(client, providerName) {
   const route = [providerName(client.provider), client.providerAccount].filter(Boolean);
   const name = client.id === 'codex' || client.id === 'codex-cli'
     ? (client.issue === 'MODEL_NOT_FOUND' && client.model ? client.model : '全部兼容的 Responses 模型')
-    : client.id === 'claude' ? (client.mapped && client.model ? `兼容映射 → ${client.model}` : '全部兼容的 Messages 模型')
-      : client.id === 'vscode' ? '全部兼容模型'
-        : client.model || '';
+    : client.id === 'claude-code'
+      ? (client.model || '全部兼容的 Messages 模型')
+      : client.id === 'claude' ? (client.mapped && client.model ? `兼容映射 → ${client.model}` : '全部兼容的 Messages 模型')
+        : client.id === 'vscode' ? '全部兼容模型'
+          : client.model || '';
   return [...route, name].filter(Boolean).join(' · ');
 }
 

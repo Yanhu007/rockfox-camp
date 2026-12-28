@@ -1,13 +1,17 @@
+import { execFile } from 'node:child_process';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import {
   CLAUDE_MODEL_LIMIT,
+  claudeCodeSettingsPath,
   claudeExportPath,
   claudeInferenceModels,
   configureClaude,
+  configureClaudeCode,
   configureClaudePath,
   configureCodex,
   configureVSCode,
@@ -24,7 +28,8 @@ import {
   restoreClientBackup,
 } from './clients.mjs';
 import { restartClientApp } from './clientApps.mjs';
-import { openCodexCliSession } from './clientRegistry.mjs';
+import { CLIENT_REGISTRY, openClaudeCodeSession, openCodexCliSession } from './clientRegistry.mjs';
+import { quitWindowsApp } from './desktopPlatform.mjs';
 import { lifecycleIssue, primaryClientAction, sameDesktopState } from './admin/modules/lifecycle.js';
 import { createAntigravityClients } from './antigravityClients.mjs';
 import { createClientManager } from './clientManager.mjs';
@@ -437,13 +442,51 @@ function parseM365Account(file) {
   }
 }
 
+function parseClaudeCode(text, url, key) {
+  try {
+    const parsed = JSON.parse(text);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { error: 'INVALID_CLAUDE_CODE_SETTINGS' };
+    }
+    const envObj = parsed.env;
+    if (envObj !== undefined && (!envObj || typeof envObj !== 'object' || Array.isArray(envObj))) {
+      return { error: 'INVALID_CLAUDE_CODE_SETTINGS' };
+    }
+    const baseUrl = envObj?.ANTHROPIC_BASE_URL;
+    if (!baseUrl) {
+      return {
+        status: 'not_configured',
+        otherProvider: Boolean(envObj?.ANTHROPIC_API_KEY),
+      };
+    }
+    const endpoint = inspectClientEndpoint(baseUrl, url, 'claude');
+    if (!endpoint) return { status: 'different_url', endpoint: String(baseUrl) };
+    const dedicatedKey = clientKey(key, 'claude-code');
+    const token = typeof envObj.ANTHROPIC_AUTH_TOKEN === 'string' ? envObj.ANTHROPIC_AUTH_TOKEN : '';
+    const attributed = safeTokenEqual(token, dedicatedKey);
+    const valid = (attributed || safeTokenEqual(token, key)) && !envObj.ANTHROPIC_API_KEY;
+    const model = typeof envObj.ANTHROPIC_MODEL === 'string' && envObj.ANTHROPIC_MODEL ? envObj.ANTHROPIC_MODEL : null;
+    return {
+      ...endpoint,
+      model,
+      attributed,
+      valid,
+      otherProvider: Boolean(envObj.ANTHROPIC_API_KEY),
+    };
+  } catch {
+    return { error: 'INVALID_CLAUDE_CODE_SETTINGS' };
+  }
+}
+
 async function inspectClients({ directory, home, platform, env, url, m365Supported, key }) {
   const codexPath = join(home, '.codex', 'config.toml');
   const claudePath = join(configureClaudePath(home, platform, env), '_meta.json');
+  const claudeCodePath = claudeCodeSettingsPath(home);
   const vscodePath = vscodeModelsPath(home, platform, env);
-  const [codexFile, claudeFile, vscodeFile, m365AccountFile] = await Promise.all([
+  const [codexFile, claudeFile, claudeCodeFile, vscodeFile, m365AccountFile] = await Promise.all([
     optionalFile(codexPath),
     optionalFile(claudePath),
+    optionalFile(claudeCodePath),
     optionalFile(vscodePath),
     directory && m365Supported
       ? optionalFile(join(directory, 'm365-account.json'))
@@ -454,6 +497,7 @@ async function inspectClients({ directory, home, platform, env, url, m365Support
     : { status: 'not_configured', error: file.code };
   const codex = inspect(codexFile, text => parseCodex(text, url, key));
   const claude = inspect(claudeFile, parseClaude);
+  const claudeCode = inspect(claudeCodeFile, text => parseClaudeCode(text, url, key));
   const vscode = inspect(vscodeFile, parseVSCode);
   if (claude.activeId) {
     const profile = await optionalFile(join(claudePath, '..', `${claude.activeId}.json`));
@@ -522,6 +566,14 @@ async function inspectClients({ directory, home, platform, env, url, m365Support
       model: claude.model || null,
       profile: claude.profile || null,
       path: displayPath(claudePath, home),
+      actions: ['configure', 'preview'],
+    },
+    {
+      id: 'claude-code',
+      name: 'Claude Code',
+      ...summary(claudeCode),
+      model: claudeCode.model || null,
+      path: displayPath(claudeCodePath, home),
       actions: ['configure', 'preview'],
     },
     {
@@ -1290,7 +1342,7 @@ export function createAdminConsole({
     const providerAccount = body.providerAccount || githubAccount || null;
     if (!validProvider(provider)) throwAdmin('INVALID_PROVIDER');
     if (client === 'vscode') throwAdmin('VSCODE_MANUAL_SECRET_REQUIRED', 409);
-    if (!['codex', 'claude'].includes(client)) throwAdmin('INVALID_CLIENT');
+    if (!['codex', 'claude', 'claude-code'].includes(client)) throwAdmin('INVALID_CLIENT');
     if (model != null && (typeof model !== 'string' || !model)) throwAdmin('MODEL_REQUIRED');
     if (client === 'claude' && !directory) throwAdmin('ADMIN_STATE_DIRECTORY_REQUIRED', 503);
     if (githubAccount && body.providerAccount && githubAccount !== body.providerAccount) {
@@ -1310,6 +1362,18 @@ export function createAdminConsole({
     }
     if (client === 'codex' && !candidates.some(item => item.id === model && supportsCodexResponses(item))) {
       throwAdmin('LIVE_RESPONSES_MODEL_REQUIRED', 409);
+    }
+    if (client === 'claude-code') {
+      const compatible = candidates.filter(supportsClaudeMessages);
+      if (!compatible.length) throwAdmin('LIVE_CLAUDE_MESSAGES_MODEL_REQUIRED', 409);
+      if (model == null) {
+        const current = currentClient ?? (await inspectLocalClients(runtime)).clients.find(row => row.id === client);
+        const original = current?.provider === provider && current?.providerAccount === providerAccount ? current.model : null;
+        model = compatible.find(item => item.id === original)?.id ?? preferredModel(compatible)?.id ?? compatible[0].id;
+        if (original && original !== model && model) modelChange = { previous: original, next: model };
+      } else if (!compatible.some(item => item.id === model)) {
+        throwAdmin('LIVE_CLAUDE_MESSAGES_MODEL_REQUIRED', 409);
+      }
     }
     if (client === 'claude') {
       const native = claudeNativeModels(candidates, provider);
@@ -1340,7 +1404,7 @@ export function createAdminConsole({
       if (!model) claudeCatalog = native;
     }
     const options = { client, url: runtime.url, directory, provider, providerAccount, home, platform, env,
-      model: client === 'codex' || client === 'claude' ? (model ?? null) : null,
+      model: client === 'codex' || client === 'claude' || client === 'claude-code' ? (model ?? null) : null,
       catalog: client === 'claude' ? claudeCatalog : catalog.data };
     const plan = await planClientConfiguration(options);
     if (modelChange) plan.modelChange = modelChange;
@@ -1399,9 +1463,10 @@ export function createAdminConsole({
     for (const [role, hash] of Object.entries(plan.expectedHashes)) {
       if (body.expectedHashes[role] !== hash) throwAdmin('CONFIG_FILE_CHANGED_SINCE_PREVIEW', 409);
     }
-    const action = connection ? connection.action : body.restart === true ? 'restart' : body.launch === true ? 'start' : null;
+    const action = client === 'claude-code' ? null
+      : connection ? connection.action : body.restart === true ? 'restart' : body.launch === true ? 'start' : null;
     const installation = await observeBeforeWrite(runtime, client);
-    const lifecycle = desktopLifecycle(installation);
+    const lifecycle = client === 'claude-code' ? { action: null, issue: null, revision: null } : desktopLifecycle(installation);
     if (action) {
       if (lifecycle.issue) throwAdmin(lifecycle.issue, 409);
       if (action !== lifecycle.action || (connection?.revision ?? body.lifecycleRevision) !== lifecycle.revision) {
@@ -1409,7 +1474,8 @@ export function createAdminConsole({
         if (action !== lifecycle.action) throwAdmin('CLIENT_STATE_CHANGED', 409);
       }
     }
-    const configure = client === 'codex' ? configureCodex : configureClaude;
+    const configure = client === 'codex' ? configureCodex
+      : client === 'claude-code' ? configureClaudeCode : configureClaude;
     const claudeScope = client === 'claude' && model ? claudeMapping(provider, providerAccount, model).path : '';
     const result = await configure({ ...options, key: clientKey(key, client, claudeScope) });
     const execution = action ? await applyDesktopLifecycle(client, action, installation)
@@ -1562,6 +1628,8 @@ export function createAdminConsole({
     }
     const session = client === 'antigravity-cli' ? 'cli' : client === 'antigravity-app' ? 'app' : null;
     const codexCli = client === 'codex-cli';
+    const claudeCode = client === 'claude-code';
+    const cliClient = codexCli || claudeCode;
     const configClient = codexCli ? 'codex' : client;
     let target;
     let prepared;
@@ -1590,7 +1658,7 @@ export function createAdminConsole({
       unchanged = preview.previous?.provider === target.provider && preview.previous.account === target.account
         && preview.previous.model === target.model;
     } else {
-      if (!['codex', 'codex-cli', 'claude'].includes(client)) throwAdmin('VSCODE_MANUAL_SECRET_REQUIRED', 409);
+      if (!['codex', 'codex-cli', 'claude', 'claude-code'].includes(client)) throwAdmin('VSCODE_MANUAL_SECRET_REQUIRED', 409);
       const inspection = await inspectLocalClients(runtime);
       const current = inspection.clients.find(row => row.id === configClient);
       if (current.error) throwAdmin(current.error, 409);
@@ -1611,7 +1679,9 @@ export function createAdminConsole({
       const explicitModels = configClient === 'claude' && !plan.mappedSlots ? claudeInferenceModels(native) : null;
       choices = configClient === 'claude'
         ? (plan.mappedSlots ? mapped.map(m => m.id) : explicitModels ?? native.map(m => m.id))
-        : candidates.filter(supportsCodexResponses).map(m => m.id);
+        : configClient === 'claude-code'
+          ? candidates.filter(supportsClaudeMessages).map(m => m.id)
+          : candidates.filter(supportsCodexResponses).map(m => m.id);
       unchanged = current.status === 'configured' && (current.attributed || current.credentialProtected === true) && !current.configurationIssue
         && current.catalogSync !== 'manual'
         && current.provider === provider && current.providerAccount === account
@@ -1621,14 +1691,14 @@ export function createAdminConsole({
             : !current.mapped && JSON.stringify(inspection.claudeModelIds) === JSON.stringify(explicitModels))
           : current.model === plan.model);
       if (!unchanged) files = plan.targetFiles.map(f => ({ path: displayPath(f.rawPath, home), diff: f.diffPreview }));
-      if (!codexCli && unchanged && running) pending = await observeSettings(client, item.installation, inspection);
+      if (!cliClient && unchanged && running) pending = await observeSettings(client, item.installation, inspection);
       proof = plan.expectedHashes;
     }
     const release = missing ? await hub.plan(client) : null;
-    const desktop = session || codexCli || missing ? null : desktopLifecycle(item.installation);
-    const noRestartNeeded = !codexCli && unchanged && running && !pending;
+    const desktop = session || cliClient || missing ? null : desktopLifecycle(item.installation);
+    const noRestartNeeded = !cliClient && unchanged && running && !pending;
     const action = desktop ? (noRestartNeeded ? null : desktop.action)
-      : codexCli || session === 'cli' ? 'session' : running ? 'restart' : 'start';
+      : cliClient || session === 'cli' ? 'session' : running ? 'restart' : 'start';
     const issue = noRestartNeeded ? null : desktop?.issue ?? null;
     if (body.launch === true && issue) throwAdmin(issue, 409);
     const launch = Boolean(action && body.launch !== false);
@@ -1661,15 +1731,16 @@ export function createAdminConsole({
             revision: proof, launch, restart, confirm: true,
           });
         }
-        if (client === 'codex-cli') {
+        if (client === 'codex-cli' || client === 'claude-code') {
+          const targetClient = client === 'codex-cli' ? 'codex' : 'claude-code';
           if (!summary.unchanged) {
             await configureClient(runtime, {
-              client: 'codex', confirm, expectedHashes: proof, provider: summary.provider,
+              client: targetClient, confirm, expectedHashes: proof, provider: summary.provider,
               providerAccount: summary.account, model: summary.model,
             }, summary.release ? undefined : prepared, { action: null, revision: null, afterInstall: Boolean(summary.release) });
           } else {
             const checked = summary.release ? await prepareConfiguration(runtime, {
-              client: 'codex', provider: summary.provider, providerAccount: summary.account, model: summary.model,
+              client: targetClient, provider: summary.provider, providerAccount: summary.account, model: summary.model,
             }) : prepared;
             if (JSON.stringify(checked.plan.expectedHashes) !== JSON.stringify(proof)) {
               throwAdmin('CONFIG_TARGET_CHANGED_SINCE_PREVIEW', 409);
@@ -1677,7 +1748,10 @@ export function createAdminConsole({
           }
           if (!launch) return { outcome: 'saved' };
           try {
-            await (clientHubOptions?.openSession ?? openCodexCliSession)({ directory, home, platform, env });
+            const launcher = client === 'claude-code'
+              ? (clientHubOptions?.openClaudeSession ?? openClaudeCodeSession)
+              : (clientHubOptions?.openSession ?? openCodexCliSession);
+            await launcher({ directory, home, platform, env });
             return { outcome: 'terminal' };
           } catch (error) {
             return { outcome: 'launch_failed', code: error instanceof ProxyError ? error.code : 'CLIENT_OPEN_FAILED' };
@@ -1756,12 +1830,16 @@ export function createAdminConsole({
     }
     const compatible = keyId === 'codex'
       ? list.filter(supportsCodexResponses)
-      : claudeNativeModels(list, info.provider);
+      : keyId === 'claude-code'
+        ? list.filter(supportsClaudeMessages)
+        : claudeNativeModels(list, info.provider);
     if (keyId === 'claude' && compatible.length
       && JSON.stringify(inspection.claudeModelIds) !== JSON.stringify(claudeInferenceModels(compatible))) {
       return { modelCount: compatible.length, issue: 'CLAUDE_MODEL_LIST_CHANGED' };
     }
-    const missing = !compatible.length || (keyId === 'codex' && !compatible.some(item => item.id === info.model));
+    const missing = !compatible.length
+      || (keyId === 'codex' && !compatible.some(item => item.id === info.model))
+      || (keyId === 'claude-code' && info.model && !compatible.some(item => item.id === info.model));
     return { modelCount: compatible.length, issue: missing ? 'MODEL_NOT_FOUND' : info.configurationIssue };
   }
 
@@ -1962,7 +2040,7 @@ export function createAdminConsole({
         if (body.provider === 'agnes') {
           controlOperation(id, body);
           if (safeTokenEqual(body.apiKey, key)
-            || ['codex', 'claude', 'vscode'].some(client => safeTokenEqual(body.apiKey, clientKey(key, client)))) {
+            || ['codex', 'claude', 'claude-code', 'vscode'].some(client => safeTokenEqual(body.apiKey, clientKey(key, client)))) {
             throwAdmin('INVALID_AGNES_API_KEY');
           }
         }
@@ -2196,6 +2274,37 @@ export function createAdminConsole({
     }
     if (id === 'clients.install.preview') return hub.plan(body.client);
     if (id === 'clients.install') return hub.start(body);
+    if (id === 'clients.updates.check') return hub.checkUpdates({ force: body.force === true, clientId: body.client });
+    if (id === 'clients.upgrade.preview') return hub.upgradePlan(body.client);
+    if (id === 'clients.upgrade') {
+      return clientOperation(body.client, () => hub.startUpgrade(body, {
+        quitApp: async () => {
+          const item = await hub.inspect(body.client);
+          if (!item.installation.running) return;
+          if (clientHubOptions?.quit) {
+            await clientHubOptions.quit(body.client, item.installation);
+            return;
+          }
+          if (platform === 'win32') {
+            await quitWindowsApp(item.installation);
+            return;
+          }
+          if (platform === 'darwin') {
+            const def = CLIENT_REGISTRY.find(entry => entry.id === body.client);
+            if (!def?.bundle) throwAdmin('CLIENT_OPEN_UNAVAILABLE', 409);
+            const exec = promisify(execFile);
+            await exec('/usr/bin/osascript', ['-e', `tell application id "${def.bundle}" to quit`], { timeout: 5000 });
+            for (let attempt = 0; attempt < 24; attempt++) {
+              await new Promise(resolve => setTimeout(resolve, 250));
+              const latest = await hub.inspect(body.client);
+              if (!latest.installation.running) return;
+            }
+            throwAdmin('CLIENT_QUIT_TIMEOUT', 409);
+          }
+        },
+        startApp: () => applyDesktopLifecycle(body.client, 'start'),
+      }));
+    }
     if (id === 'jobs.list') return { data: [hub.currentJob()].filter(Boolean) };
     if (id === 'jobs.show' || id === 'jobs.cancel') return hub.job(body.jobId, id === 'jobs.cancel');
     if (id === 'clients.restart') {
@@ -2270,6 +2379,18 @@ export function createAdminConsole({
     throwAdmin('ADMIN_ROUTE_NOT_FOUND', 404);
   };
 
+  let updateInitialTimer = null;
+  let updateMonitorTimer = null;
+  if (directory && home === homedir() && clientHubOptions?.monitorUpdates !== false) {
+    const runMonitor = () => {
+      if (hub.members().length) void hub.checkUpdates({ force: false }).catch(() => {});
+    };
+    updateInitialTimer = setTimeout(runMonitor, 60_000);
+    updateInitialTimer.unref?.();
+    updateMonitorTimer = setInterval(runMonitor, 6 * 60 * 60_000);
+    updateMonitorTimer.unref?.();
+  }
+
   return {
     withSyncLock: (client, sync) => clientOperation(client, sync, true),
     async validateClients(url) {
@@ -2298,7 +2419,11 @@ export function createAdminConsole({
       // Only authenticated local commands have already obtained confirmation outside the browser.
       return execute(operation, args, runtime, true);
     },
-    close: () => Promise.all([antigravity.close(), hub.close()]),
+    close: () => {
+      if (updateInitialTimer) clearTimeout(updateInitialTimer);
+      if (updateMonitorTimer) clearInterval(updateMonitorTimer);
+      return Promise.all([antigravity.close(), hub.close()]);
+    },
     async beforeCodexSync(url) {
       await initializeHub({ url });
       await observeBeforeWrite({ url }, 'codex');
@@ -2347,7 +2472,7 @@ export function createAdminConsole({
           ? await requestJson(req) : Object.fromEntries(requestUrl.searchParams);
         if (operation.id === 'clients.remove') input.confirm = requestUrl.searchParams.get('confirm') === 'true';
         const value = await execute(operation, { ...input, ...params }, runtime);
-        const accepted = ['accounts.login', 'legacy.github.login', 'clients.install'].includes(operation.id)
+        const accepted = ['accounts.login', 'legacy.github.login', 'clients.install', 'clients.upgrade'].includes(operation.id)
           || (['clients.connect', 'clients.vscode.configure'].includes(operation.id) && value.job);
         reply(res, accepted ? 202 : 200, value);
       } catch (error) {
