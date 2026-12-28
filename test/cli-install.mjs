@@ -10,6 +10,13 @@ import { desktopEnvironment } from './desktop-environment.mjs';
 
 const execute = promisify(execFile);
 
+export function assertClientCatalog(entries, { allowBeforeClaudeCode = false } = {}) {
+  const ids = entries.map(({ id }) => id).sort();
+  const expected = ['antigravity-app', 'antigravity-cli', 'claude', 'codex', 'codex-cli', 'vscode'];
+  if (!allowBeforeClaudeCode || ids.includes('claude-code')) expected.splice(3, 0, 'claude-code');
+  assert.deepEqual(ids, expected);
+}
+
 export async function upgradeBaseline(archive, target) {
   const prior = JSON.parse(await readFile(`${archive}.camp.json`, 'utf8'));
   checkRevision(prior.revision);
