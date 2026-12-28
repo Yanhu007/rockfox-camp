@@ -329,7 +329,30 @@ fn check(window: &WebviewWindow) -> Result<()> {
     window.eval("document.querySelector('#start').click()")?;
     wait_for(window, "location.pathname === '/admin' && document.querySelector('h1')?.textContent.trim() === '总览'")?;
     #[cfg(any(windows, target_os = "macos"))]
-    check_portal_caption(window)?;
+    {
+        check_portal_caption(window)?;
+        wait_for(
+            window,
+            r#"['check-updates', 'desktop-settings'].every(action => {
+              const el = document.querySelector(`.sidebar .primary-nav [data-camp-action="${action}"]`);
+              return el && el.getBoundingClientRect().height > 0;
+            })"#,
+        )?;
+        for action in ["desktop-settings", "check-updates"] {
+            window.eval(&format!(
+                "document.querySelector('[data-camp-action=\"{action}\"]').click()"
+            ))?;
+            wait_for(
+                window,
+                "location.pathname === '/settings.html' && document.querySelector('#appVersion')?.textContent.startsWith('当前桌面应用 ')",
+            )?;
+            window.eval("document.querySelector('#back').click()")?;
+            wait_for(
+                window,
+                "location.pathname === '/admin' && document.querySelector('h1')?.textContent.trim() === '总览'",
+            )?;
+        }
+    }
     #[cfg(target_os = "macos")]
     {
         window.eval("document.querySelector('[data-view=\"connections\"]').click()")?;

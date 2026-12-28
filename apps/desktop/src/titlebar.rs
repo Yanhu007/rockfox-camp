@@ -1,4 +1,4 @@
-use crate::{allowed, Portal};
+use crate::{allowed, Portal, RECOVERY};
 use serde::Deserialize;
 use std::{collections::HashSet, sync::Mutex};
 use tauri::{ipc::CapabilityBuilder, Manager, Url, WebviewWindow};
@@ -14,12 +14,13 @@ pub fn supported() -> bool {
         .is_some_and(|major| major >= 123)
 }
 
-pub fn script() -> serde_json::Result<String> {
+pub fn script(custom_caption: bool) -> serde_json::Result<String> {
     Ok(format!(
-        "({})({}, {});",
+        "({})({}, {}, {});",
         include_str!("../ui/titlebar.js"),
         serde_json::to_string(include_str!("../ui/titlebar.css"))?,
-        cfg!(target_os = "macos")
+        cfg!(target_os = "macos"),
+        custom_caption
     ))
 }
 
@@ -62,6 +63,8 @@ pub enum Action {
     ToggleMaximize,
     #[cfg(windows)]
     Close,
+    DesktopSettings,
+    CheckUpdates,
 }
 
 #[tauri::command]
@@ -95,6 +98,13 @@ pub async fn window_action(window: WebviewWindow, action: Action) -> Result<Opti
         Action::ToggleMaximize => window.maximize(),
         #[cfg(windows)]
         Action::Close => window.close(),
+        Action::DesktopSettings => {
+            window.navigate(Url::parse(&format!("{RECOVERY}/settings.html")).unwrap())
+        }
+        Action::CheckUpdates => {
+            crate::updates::check_from_menu(window.app_handle());
+            window.navigate(Url::parse(&format!("{RECOVERY}/settings.html")).unwrap())
+        }
     }
     .map_err(|_| "WINDOW_ACTION_FAILED")?;
     Ok(None)
