@@ -4,7 +4,8 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { clientKey } from '../clientIdentity.mjs';
-import { claudeSlots } from '../packages/core/claude-mapping.mjs';
+import { isClaudeNativeModel, supportsClaudeDesktop, supportsClaudeMapping } from '../capabilities.mjs';
+import { claudeSlots, parseClaudeMapping } from '../packages/core/claude-mapping.mjs';
 import { startGateway } from '../server.mjs';
 
 const key = 'local-fixture';
@@ -506,4 +507,42 @@ test('Zhipu mapped Claude routes forward native Messages and configure Claude De
   });
   assert.equal(turboRes.status, 400);
   assert.equal(records.at(-1).code, 'MODEL_WIRE_NOT_SUPPORTED');
+});
+
+test('Claude Desktop mapping generalizes to any future non-Anthropic provider while keeping Anthropic native', () => {
+  const futureModel = { id: 'deepseek-v4', supported_endpoints: ['/v1/messages'] };
+  const futureUnified = {
+    id: 'deepseek/key-1/deepseek-v4', catalogModelId: 'deepseek-v4',
+    provider: 'deepseek', providerAccount: 'key-1', supported_endpoints: ['/v1/messages'],
+  };
+  assert.equal(isClaudeNativeModel(futureModel, 'deepseek'), false);
+  assert.equal(supportsClaudeMapping(futureModel, 'deepseek'), true);
+  assert.equal(supportsClaudeDesktop(futureModel, 'deepseek'), true);
+  assert.equal(isClaudeNativeModel(futureUnified, 'unified'), false);
+  assert.equal(supportsClaudeMapping(futureUnified, 'unified'), true);
+  assert.equal(supportsClaudeDesktop(futureUnified, 'unified'), true);
+
+  assert.deepEqual(parseClaudeMapping('/claude/compat/deepseek/key-1/deepseek-v4/v1/messages'), {
+    path: '/claude/compat/deepseek/key-1/deepseek-v4',
+    targetProvider: 'deepseek', targetAccount: 'key-1', raw: 'deepseek-v4',
+    provider: 'unified', account: null, model: 'deepseek/key-1/deepseek-v4',
+  });
+  assert.deepEqual(parseClaudeMapping('/providers/deepseek/accounts/key-1/claude/compat/deepseek-v4/v1/messages'), {
+    path: '/providers/deepseek/accounts/key-1/claude/compat/deepseek-v4',
+    targetProvider: 'deepseek', targetAccount: 'key-1', raw: 'deepseek-v4',
+    provider: 'deepseek', account: 'key-1', model: 'deepseek-v4',
+  });
+
+  // Anthropic itself and native claude-* models remain direct/native, never mapped.
+  const anthropicModel = { id: 'claude-sonnet-4-6', supported_endpoints: ['/v1/messages'] };
+  const anthropicCustom = { id: 'custom-anthropic-alias', supported_endpoints: ['/v1/messages'] };
+  assert.equal(isClaudeNativeModel(anthropicModel, 'anthropic'), true);
+  assert.equal(supportsClaudeMapping(anthropicModel, 'anthropic'), false);
+  assert.equal(isClaudeNativeModel(anthropicCustom, 'anthropic'), true);
+  assert.equal(supportsClaudeMapping(anthropicCustom, 'anthropic'), false);
+  assert.equal(parseClaudeMapping('/claude/compat/anthropic/key-1/claude-sonnet-4-6/v1/messages'), null);
+  assert.equal(parseClaudeMapping('/providers/anthropic/accounts/key-1/claude/compat/claude-sonnet-4-6/v1/messages'), null);
+
+  assert.equal(isClaudeNativeModel(anthropicModel, 'github-personal'), true);
+  assert.equal(supportsClaudeMapping(anthropicModel, 'github-personal'), false);
 });

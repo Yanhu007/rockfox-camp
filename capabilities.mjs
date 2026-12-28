@@ -144,20 +144,37 @@ export function supportsAntigravity(model, unified = false) {
   return supportsAgentChat(model, unified);
 }
 
-export function isClaudeMappedProvider(provider) {
-  return provider === 'agnes' || provider === 'zhipu';
+const CLAUDE_NATIVE_PROVIDERS = new Set([
+  'anthropic',
+  'github',
+  'github-personal',
+  'github-emu',
+  'microsoft-ghe',
+  'msft-ghe',
+  'm365',
+]);
+
+export function isAnthropicClaudeModel(model) {
+  const raw = typeof model === 'string' ? model : (model?.catalogModelId || model?.id);
+  return typeof raw === 'string' && /^claude-/i.test(raw);
+}
+
+export function isClaudeNativeModel(model, provider) {
+  const owner = provider === 'unified' ? model?.provider : provider;
+  if (!owner || owner === 'agnes') return false;
+  return supportsClaudeMessages(model) && (CLAUDE_NATIVE_PROVIDERS.has(owner) || isAnthropicClaudeModel(model));
 }
 
 export function supportsClaudeMapping(model, provider) {
   const owner = provider === 'unified' ? model?.provider : provider;
-  if (!isClaudeMappedProvider(owner)) return false;
+  if (!owner || CLAUDE_NATIVE_PROVIDERS.has(owner)) return false;
   const unified = provider === 'unified' || (Boolean(model?.catalogModelId) && model.id !== model.catalogModelId);
-  return supportsScopedAgentModel(model, owner === 'agnes' ? 'chat' : 'messages', unified);
+  if (owner === 'agnes') return supportsScopedAgentModel(model, 'chat', unified);
+  return !isAnthropicClaudeModel(model) && supportsScopedAgentModel(model, 'messages', unified);
 }
 
 export function supportsClaudeDesktop(model, provider) {
-  return isClaudeMappedProvider(provider === 'unified' ? model?.provider : provider)
-    ? supportsClaudeMapping(model, provider) : supportsClaudeMessages(model);
+  return isClaudeNativeModel(model, provider) || supportsClaudeMapping(model, provider);
 }
 
 export function supportsClaudeMessages(model) {

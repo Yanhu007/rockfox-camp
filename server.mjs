@@ -190,6 +190,7 @@ export async function startGateway({
       if (mapping) {
         if (!path.startsWith(`${mapping.path}/`)) throw new ProxyError('CLIENT_ROUTE_DENIED', 403);
         provider = mapping.targetProvider;
+        if (!isProviderId(provider)) throw new ProxyError('INVALID_PROVIDER', 400);
         accountRoute = validateProviderAccount(provider, mapping.targetAccount);
         claudeRoute = '/claude';
         providerPrefix = mapping.path;
@@ -585,9 +586,9 @@ export async function startGateway({
         let body = await requestJson(req, maximum, controller.signal);
         const clientModel = body.model;
         if (mapping) {
-          const allowedPath = mapping.targetProvider === 'zhipu'
-            ? path === '/v1/messages' || path === '/v1/messages/count_tokens'
-            : path === '/v1/messages';
+          const allowedPath = mapping.targetProvider === 'agnes'
+            ? path === '/v1/messages'
+            : path === '/v1/messages' || path === '/v1/messages/count_tokens';
           if (!allowedPath) throw new ProxyError('MODEL_WIRE_NOT_SUPPORTED', 400);
           if (!claudeSlots(mapping.raw).some(slot => slot.name === clientModel)) throw new ProxyError('MODEL_NOT_FOUND', 404);
           clientSlot = clientModel;

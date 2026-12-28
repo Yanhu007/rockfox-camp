@@ -86,8 +86,14 @@ Every new provider must be verified against all 6 core clients:
 - **Reasoning**: Only declare `capabilities.supports.reasoning_effort` if the upstream accepts reasoning effort parameters without `400`.
 
 ### 3.2 Claude Desktop (`claude`)
-- **Wire protocol**: Native `/v1/messages` (and `/v1/messages/count_tokens` if available) or Camp's Messages-to-Chat translation.
-- **Model slots**: Claude Desktop uses mapped slots (`opus`, `sonnet`, `haiku`). Check `packages/core/claude-mapping.mjs` and `capabilities.mjs` (`supportsClaude`) so the provider's models map cleanly when selected in single-provider or unified mode.
+- **Model name validation constraint**: Claude Desktop (1.6259.1+) validates Gateway `inferenceModels` client-side and rejects any model route name that does not look like an Anthropic model (e.g. `glm-5.4`, `deepseek-v4`).
+- **Automatic mapped slots (all non-Anthropic providers)**:
+  - `capabilities.mjs` (`isClaudeNativeModel`, `supportsClaudeMapping`, `supportsClaudeDesktop`) and `packages/core/claude-mapping.mjs` handle this generically for every registered non-Anthropic provider — **no per-provider hardcoding is needed in `claude-mapping.mjs`, `server.mjs`, `admin.mjs`, or `cli.mjs`**.
+  - **Direct / native pass-through** is reserved for the `anthropic` provider itself, existing GitHub/M365 Copilot providers, and native `claude-*` model IDs.
+  - **All other providers** whose models declare `/v1/messages` (with `streaming: true` and `tool_calls: true`) automatically map non-`claude-*` models to Camp's 3 Anthropic-named slots (`camp-claude-sonnet-4-6`, `camp-claude-opus-4-6`, `camp-claude-haiku-4-5`, labeled `<model> · Sonnet/Opus/Haiku`) via `/providers/<provider>/accounts/<account>/claude/compat/<model>` or `/claude/compat/<provider>/<account>/<model>`.
+- **Wire protocol**:
+  - **Native Messages providers** (recommended, e.g. `zhipu` and future Anthropic-compatible APIs): Camp rewrites the slot name to the real upstream model ID and forwards `/v1/messages` and `/v1/messages/count_tokens` directly without translation. Models without `/v1/messages` in `supported_endpoints` (e.g. `glm-5-turbo`) are automatically excluded.
+  - **Chat-translated providers** (only when upstream lacks `/v1/messages`, e.g. `agnes`): Explicitly enable Messages-to-Chat translation in `packages/protocols/dispatcher.mjs` and `capabilities.mjs`; `count_tokens` is not forwarded on translated routes.
 
 ### 3.3 VS Code (`vscode`)
 - **Catalog sync**: `clients.mjs` derives `maxInputTokens` and `maxOutputTokens` directly from `capabilities.limits` when writing `chatLanguageModels.json`.
@@ -130,6 +136,7 @@ All tests must be **100% isolated** (temporary `home`, `directory`, `env`, `port
    - Account CRUD, default account selection, duplicate key rejection, and retired ID non-reuse (`test/providerAccounts.test.mjs`).
    - Model catalog normalization: verify `max_context_window_tokens`, `max_output_tokens`, `supported_endpoints`, and `supports` fields for every model.
    - Protocol tests: streaming + non-streaming + tool calls + usage accounting across `/chat/completions`, `/responses`, and `/v1/messages` (`test/responsesChat.test.mjs`, `test/messagesChat.test.mjs`).
+   - Claude Desktop compatibility: verify non-`claude-*` models use mapped Anthropic slots on both scoped and unified routes, reject models lacking `/v1/messages`, and never leak non-`claude-*` IDs into native `inferenceModels` (`test/messagesChat.test.mjs`).
    - Antigravity Tier 2 `/v1/models-catalog` output includes real `maxTokens` and `maxOutputTokens` (`test/antigravity.test.mjs`).
 2. **Full matrix verification**:
    - Run `npm run build` and `node --test test/*.test.mjs`.

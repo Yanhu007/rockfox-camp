@@ -14,7 +14,7 @@ import {
   scopedBase,
 } from './clients.mjs';
 import { restartClientApp } from './clientApps.mjs';
-import { isClaudeMappedProvider, smokeRequestSpec, supportsClaudeDesktop, supportsClaudeMapping, supportsClaudeMessages, supportsCodexResponses, validateSmokePayload } from './capabilities.mjs';
+import { isClaudeNativeModel, smokeRequestSpec, supportsClaudeDesktop, supportsClaudeMapping, supportsClaudeMessages, supportsCodexResponses, validateSmokePayload } from './capabilities.mjs';
 import { claudeMapping } from './packages/core/claude-mapping.mjs';
 import { PROVIDER_IDS, providerDefinition } from './providerRegistry.mjs';
 import { antigravityControl, launchAntigravity } from './antigravity.mjs';
@@ -190,19 +190,22 @@ GitHub authentication: existing gh keychain login; injected tokens are ignored.`
         `Catalog is incomplete (${catalog.reason}); ${command === 'export-claude' ? 'export aborted' : 'existing client files were not modified'}.`);
     }
     const candidates = catalog.models.filter(item => !item.isDefaultAlias || provider !== 'unified');
-    const native = candidates.filter(item => !isClaudeMappedProvider(provider === 'unified' ? item.provider : provider) && supportsClaudeMessages(item));
+    const native = candidates.filter(item => isClaudeNativeModel(item, provider));
     const mapped = candidates.filter(item => supportsClaudeMapping(item, provider));
     let mappedModel = null;
     if (values.model) {
       if (mapped.some(item => item.id === values.model)) mappedModel = values.model;
       else if (!native.some(item => item.id === values.model)) throw new ProxyError('LIVE_CLAUDE_MESSAGES_MODEL_REQUIRED', 400);
-    } else if (isClaudeMappedProvider(provider) || !native.length) {
+    } else if (!native.length) {
       if (!mapped.length) throw new ProxyError('LIVE_CLAUDE_MESSAGES_MODEL_REQUIRED', 400);
       const first = mapped[0];
       const flash = first.providerAccount ? `agnes/${first.providerAccount}/agnes-3.0-flash` : 'agnes-3.0-flash';
       mappedModel = (mapped.find(item => item.id === flash) || first).id;
     } else if (!candidates.some(item => supportsClaudeDesktop(item, provider))) {
       throw new ProxyError('LIVE_CLAUDE_MESSAGES_MODEL_REQUIRED', 400);
+    }
+    if (mappedModel && provider !== 'unified' && !values.account) {
+      throw new ProxyError('AMBIGUOUS_PROVIDER_ACCOUNT', 400);
     }
     const scope = mappedModel ? claudeMapping(provider, values.account || null, mappedModel).path : '';
     const options = {

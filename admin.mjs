@@ -49,7 +49,7 @@ import {
   preferredModel,
   smokeRequestSpec,
   supportsAntigravity,
-  isClaudeMappedProvider,
+  isClaudeNativeModel,
   supportsClaudeMapping,
   supportsClaudeMessages,
   supportsCodexResponses,
@@ -1275,7 +1275,7 @@ export function createAdminConsole({
   });
 
   const claudeNativeModels = (candidates, provider) => candidates.filter(item =>
-    !isClaudeMappedProvider(provider === 'unified' ? item.provider : provider) && supportsClaudeMessages(item));
+    isClaudeNativeModel(item, provider));
 
   const preferredMappedClaudeModel = models => {
     if (!models.length) return null;
@@ -1294,9 +1294,6 @@ export function createAdminConsole({
     if (model != null && (typeof model !== 'string' || !model)) throwAdmin('MODEL_REQUIRED');
     if (client === 'claude' && !directory) throwAdmin('ADMIN_STATE_DIRECTORY_REQUIRED', 503);
     if (githubAccount && body.providerAccount && githubAccount !== body.providerAccount) {
-      throwAdmin('AMBIGUOUS_PROVIDER_ACCOUNT');
-    }
-    if (client === 'claude' && isClaudeMappedProvider(provider) && !providerAccount) {
       throwAdmin('AMBIGUOUS_PROVIDER_ACCOUNT');
     }
     const catalog = await queryModels(runtime, provider, providerAccount);
@@ -1319,7 +1316,7 @@ export function createAdminConsole({
       const mapped = candidates.filter(item => supportsClaudeMapping(item, provider));
       if (model != null) {
         if (mapped.some(item => item.id === model)) {
-          // Keep explicit mapped Agnes model.
+          // Keep explicit mapped model for non-Anthropic model IDs.
         } else if (native.some(item => item.id === model)) {
           model = null;
         } else {
@@ -1328,7 +1325,7 @@ export function createAdminConsole({
       } else {
         const current = currentClient ?? (await inspectLocalClients(runtime)).clients.find(row => row.id === client);
         const sameRoute = current?.provider === provider && current?.providerAccount === providerAccount;
-        if (isClaudeMappedProvider(provider) || !native.length || (sameRoute && current?.mapped)) {
+        if (!native.length || (sameRoute && current?.mapped)) {
           if (!mapped.length) throwAdmin('LIVE_CLAUDE_MESSAGES_MODEL_REQUIRED', 409);
           const original = sameRoute && current?.mapped ? current.model : null;
           model = mapped.find(item => item.id === original)?.id ?? preferredMappedClaudeModel(mapped)?.id;
@@ -1336,6 +1333,9 @@ export function createAdminConsole({
         } else {
           model = null;
         }
+      }
+      if (model != null && provider !== 'unified' && !providerAccount) {
+        throwAdmin('AMBIGUOUS_PROVIDER_ACCOUNT');
       }
       if (!model) claudeCatalog = native;
     }
