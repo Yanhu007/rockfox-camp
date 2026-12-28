@@ -246,6 +246,7 @@ async function checkUpdateRecovery(browser) {
 let app;
 let server;
 let browser;
+let standaloneExe;
 try {
   await verifyNativeModules(runtime, `${windows ? 'windows' : 'macos'}-${process.arch}`);
   if (settings) {
@@ -272,6 +273,7 @@ try {
   } else {
     exe = join(build, `verify-webview-${process.pid}${suffix}`);
     await copyFile(join(build, 'examples', `webview${suffix}`), exe);
+    standaloneExe = exe;
   }
   const page = await browser?.newPage();
   const args = mixed ? [] : ['--menu-only'];
@@ -385,6 +387,6 @@ try {
   }
   await browser?.close();
   await server?.close();
-  await rm(exe, { force: true });
+  if (standaloneExe) await rm(standaloneExe, { force: true });
   await rm(home, { recursive: true, force: true, maxRetries: 8, retryDelay: 200 });
 }
