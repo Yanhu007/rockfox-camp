@@ -10,6 +10,94 @@ function installTitlebar(css, macOS) {
     button.setAttribute('aria-label', text);
   }
 
+  let pendingCloseHint = false;
+  let closeHintLayer = null;
+  const invokeWindowAction = action => window.__TAURI__.core.invoke('window_action', { action });
+
+  function showCloseHint(onFailed) {
+    if (!document.body) {
+      pendingCloseHint = true;
+      return;
+    }
+    if (closeHintLayer?.isConnected) {
+      closeHintLayer.querySelector('[data-close-hint="confirm"]')?.click();
+      return;
+    }
+    const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const layer = document.createElement('div');
+    layer.id = 'campCloseHint';
+    layer.setAttribute('role', 'presentation');
+    const dialog = document.createElement('div');
+    dialog.className = 'camp-close-hint-dialog';
+    dialog.setAttribute('role', 'dialog');
+    dialog.setAttribute('aria-modal', 'true');
+    dialog.setAttribute('aria-labelledby', 'campCloseHintTitle');
+    dialog.setAttribute('aria-describedby', 'campCloseHintDesc');
+
+    const title = document.createElement('h2');
+    title.id = 'campCloseHintTitle';
+    title.textContent = macOS ? '窗口将隐藏到顶部菜单栏' : '窗口将隐藏到系统托盘';
+
+    const desc = document.createElement('p');
+    desc.id = 'campCloseHintDesc';
+    desc.textContent = macOS
+      ? '关闭窗口后，Rockfox Camp 会从程序坞移除，并在屏幕顶部菜单栏继续运行。点击顶部菜单栏中的 Camp 图标可随时重新打开工作台或退出应用。'
+      : '关闭窗口后，Rockfox Camp 会在任务栏右下角的系统托盘中继续运行。点击托盘中的 Camp 图标可随时重新打开工作台，右键可打开菜单或退出应用。';
+
+    const actions = document.createElement('div');
+    actions.className = 'camp-close-hint-actions';
+
+    const cancel = document.createElement('button');
+    cancel.type = 'button';
+    cancel.className = 'camp-close-hint-cancel';
+    cancel.dataset.closeHint = 'cancel';
+    cancel.textContent = '留在当前窗口';
+
+    const confirm = document.createElement('button');
+    confirm.type = 'button';
+    confirm.className = 'camp-close-hint-confirm';
+    confirm.dataset.closeHint = 'confirm';
+    confirm.textContent = macOS ? '知道了，隐藏到菜单栏' : '知道了，隐藏到系统托盘';
+
+    function dismiss() {
+      if (closeHintLayer === layer) closeHintLayer = null;
+      document.removeEventListener('keydown', onKeyDown, true);
+      layer.remove();
+      previousFocus?.focus();
+    }
+
+    function onKeyDown(event) {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        dismiss();
+      }
+    }
+
+    cancel.addEventListener('click', dismiss);
+    layer.addEventListener('click', event => {
+      if (event.target === layer) dismiss();
+    });
+    confirm.addEventListener('click', async () => {
+      if (confirm.disabled) return;
+      confirm.disabled = true;
+      dismiss();
+      try { await invokeWindowAction('confirm-close'); }
+      catch { onFailed?.(); }
+    });
+
+    actions.append(cancel, confirm);
+    dialog.append(title, desc, actions);
+    layer.append(dialog);
+    closeHintLayer = layer;
+    document.addEventListener('keydown', onKeyDown, true);
+    document.body.append(layer);
+    confirm.focus();
+  }
+
+  let reportFailed = null;
+  window.__campShowCloseHint = () => showCloseHint(reportFailed);
+
   function installWindowsControls(bar, invoke, error, failed) {
     const controls = document.createElement('div');
     controls.id = 'campWindowControls';
@@ -61,7 +149,7 @@ function installTitlebar(css, macOS) {
       document.body.prepend(bar);
     }
     bar.id = 'campTitlebar';
-    const invoke = action => window.__TAURI__.core.invoke('window_action', { action });
+    const invoke = invokeWindowAction;
     const error = document.createElement('div');
     error.id = 'campWindowError';
     error.setAttribute('role', 'alert');
@@ -69,6 +157,11 @@ function installTitlebar(css, macOS) {
     function failed() {
       error.textContent = macOS ? '窗口操作失败，请通过菜单栏重新打开工作台。'
         : '窗口操作失败，请通过系统托盘重新打开工作台。';
+    }
+    reportFailed = failed;
+    if (pendingCloseHint) {
+      pendingCloseHint = false;
+      showCloseHint(failed);
     }
     if (macOS) {
       bar.dataset.macos = '';

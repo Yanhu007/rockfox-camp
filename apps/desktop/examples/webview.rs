@@ -61,6 +61,41 @@ fn wait_visible(window: &WebviewWindow, visible: bool) -> Result<()> {
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
+fn wait_dock_visible(window: &WebviewWindow, expected: bool) -> Result<()> {
+    use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
+    use objc2_foundation::MainThreadMarker;
+    let target = if expected {
+        NSApplicationActivationPolicy::Regular
+    } else {
+        NSApplicationActivationPolicy::Accessory
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let (tx, rx) = mpsc::channel();
+        window.with_webview(move |_| {
+            let mtm = MainThreadMarker::new().expect("with_webview runs on main thread");
+            let policy = NSApplication::sharedApplication(mtm).activationPolicy();
+            let _ = tx.send(policy == target);
+        })?;
+        if rx.recv_timeout(Duration::from_secs(3))? {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(format!("Dock visibility did not reach {expected}").into());
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn trigger_close(window: &WebviewWindow) -> Result<()> {
+    #[cfg(windows)]
+    window.eval("document.querySelector('[data-caption=close]').click()")?;
+    #[cfg(not(windows))]
+    window.close()?;
+    Ok(())
+}
+
 fn check_caption(window: &WebviewWindow) -> Result<()> {
     #[cfg(not(any(windows, target_os = "macos")))]
     return wait_for(window, "!document.querySelector('#campTitlebar')");
@@ -299,8 +334,12 @@ fn measure_warm_window(window: &WebviewWindow) -> Result<()> {
 fn check(window: &WebviewWindow) -> Result<()> {
     if std::env::args_os().any(|arg| arg == "--menu-only") {
         wait_visible(window, false)?;
+        #[cfg(target_os = "macos")]
+        wait_dock_visible(window, false)?;
         rockfox_camp::handle_menu(window.app_handle(), "camp.open");
         wait_visible(window, true)?;
+        #[cfg(target_os = "macos")]
+        wait_dock_visible(window, true)?;
     }
     let offline = "document.querySelector('h1')?.textContent === '本机服务已停止' && !document.querySelector('#start').hidden";
     wait_for(window, offline)?;
@@ -351,13 +390,39 @@ fn check(window: &WebviewWindow) -> Result<()> {
     if window.app_handle().tray_by_id("camp").is_none() {
         return Err("Missing system menu".into());
     }
+    trigger_close(window)?;
+    #[cfg(target_os = "macos")]
+    wait_for(
+        window,
+        "document.querySelector('#campCloseHintTitle')?.textContent.includes('菜单栏') && document.querySelector('#campCloseHintDesc')?.textContent.includes('程序坞')",
+    )?;
     #[cfg(windows)]
-    window.eval("document.querySelector('[data-caption=close]').click()")?;
-    #[cfg(not(windows))]
-    window.close()?;
+    wait_for(
+        window,
+        "document.querySelector('#campCloseHintTitle')?.textContent.includes('系统托盘')",
+    )?;
+    window.eval("document.querySelector('[data-close-hint=\"cancel\"]').click()")?;
+    wait_for(window, "!document.querySelector('#campCloseHint')")?;
+    wait_visible(window, true)?;
+    trigger_close(window)?;
+    wait_for(window, "!!document.querySelector('[data-close-hint=\"confirm\"]')")?;
+    window.eval("document.querySelector('[data-close-hint=\"confirm\"]').click()")?;
     wait_visible(window, false)?;
+    #[cfg(target_os = "macos")]
+    wait_dock_visible(window, false)?;
     checkpoint("hidden")?;
     wait_visible(window, true)?;
+    #[cfg(target_os = "macos")]
+    wait_dock_visible(window, true)?;
+    // Subsequent closes skip the first-time hint and hide immediately.
+    trigger_close(window)?;
+    wait_visible(window, false)?;
+    #[cfg(target_os = "macos")]
+    wait_dock_visible(window, false)?;
+    rockfox_camp::handle_menu(window.app_handle(), "camp.open");
+    wait_visible(window, true)?;
+    #[cfg(target_os = "macos")]
+    wait_dock_visible(window, true)?;
     if window.app_handle().webview_windows().len() != 1 {
         return Err("A second window was created".into());
     }

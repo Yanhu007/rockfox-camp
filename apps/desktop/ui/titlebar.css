@@ -229,3 +229,65 @@ body:has(#drawerLayer:not([hidden])) :is(.page-actions, .topbar-actions, #mobile
 @media (max-width: 900px) {
   #campTitlebar[data-macos] .console-host { display: none; }
 }
+
+#campCloseHint {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: rgb(18 20 17 / 38%);
+  font-family: system-ui, "Segoe UI", "Microsoft YaHei", sans-serif;
+}
+.camp-close-hint-dialog {
+  box-sizing: border-box;
+  width: min(400px, calc(100vw - 32px));
+  padding: 20px 22px;
+  border: 1px solid #d8d4c8;
+  border-radius: 12px;
+  background: #fbf9f4;
+  color: #222820;
+  box-shadow: 0 16px 40px rgb(18 20 17 / 22%);
+}
+.camp-close-hint-dialog h2 {
+  margin: 0 0 8px;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.camp-close-hint-dialog p {
+  margin: 0 0 18px;
+  color: #4f564c;
+  font-size: 13px;
+  line-height: 1.6;
+}
+.camp-close-hint-actions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.camp-close-hint-actions button {
+  min-height: 34px;
+  padding: 0 14px;
+  border-radius: 8px;
+  font: 500 13px/1 system-ui, "Segoe UI", "Microsoft YaHei", sans-serif;
+  cursor: pointer;
+}
+.camp-close-hint-cancel {
+  border: 1px solid #cfc9bc;
+  background: #fff;
+  color: #222820;
+}
+.camp-close-hint-cancel:hover { background: #f2efe7; }
+.camp-close-hint-confirm {
+  border: 1px solid #a03c16;
+  background: #a03c16;
+  color: #fff;
+}
+.camp-close-hint-confirm:hover { background: #893211; }
+.camp-close-hint-actions button:focus-visible {
+  outline: 2px solid #a03c16;
+  outline-offset: 2px;
+}

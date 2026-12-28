@@ -60,6 +60,7 @@ pub enum Action {
     #[cfg(windows)]
     Minimize,
     ToggleMaximize,
+    ConfirmClose,
     #[cfg(windows)]
     Close,
 }
@@ -93,6 +94,12 @@ pub async fn window_action(window: WebviewWindow, action: Action) -> Result<Opti
         Action::Minimize => window.minimize(),
         Action::ToggleMaximize if maximized()? => window.unmaximize(),
         Action::ToggleMaximize => window.maximize(),
+        Action::ConfirmClose => {
+            let app = window.app_handle();
+            app.state::<crate::CloseHint>().mark_seen();
+            crate::hide_main(app);
+            return Ok(None);
+        }
         #[cfg(windows)]
         Action::Close => window.close(),
     }

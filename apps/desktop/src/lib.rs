@@ -1,6 +1,7 @@
 use serde_json::{json, Value};
 use std::{
-    path::Path,
+    io::Write,
+    path::{Path, PathBuf},
     process::Command,
     sync::{Mutex, RwLock},
 };
@@ -28,6 +29,53 @@ struct Endpoint {
 
 #[derive(Default)]
 struct Portal(Mutex<Option<Endpoint>>);
+
+pub(crate) struct CloseHint {
+    path: Option<PathBuf>,
+    seen: Mutex<bool>,
+}
+
+impl CloseHint {
+    fn load(path: Option<PathBuf>) -> Self {
+        let seen = path
+            .as_deref()
+            .and_then(|file| std::fs::read(file).ok())
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            .is_some_and(|value| value["seen"] == true);
+        Self {
+            path,
+            seen: Mutex::new(seen),
+        }
+    }
+
+    pub(crate) fn seen(&self) -> bool {
+        self.seen.lock().map(|guard| *guard).unwrap_or(false)
+    }
+
+    pub(crate) fn mark_seen(&self) {
+        if let Ok(mut guard) = self.seen.lock() {
+            if *guard {
+                return;
+            }
+            *guard = true;
+        }
+        let Some(path) = &self.path else {
+            return;
+        };
+        let Some(parent) = path.parent() else {
+            return;
+        };
+        if std::fs::create_dir_all(parent).is_err() {
+            return;
+        }
+        let Ok(mut temp) = tempfile::NamedTempFile::new_in(parent) else {
+            return;
+        };
+        if temp.write_all(br#"{"seen":true}"#).is_ok() && temp.as_file().sync_all().is_ok() {
+            let _ = temp.persist(path);
+        }
+    }
+}
 
 fn development(app: &AppHandle) -> bool {
     app.config().identifier.starts_with("com.rockfox.camp.dev.")
@@ -276,7 +324,10 @@ fn show_main(app: &AppHandle) -> tauri::Result<()> {
             return Ok(());
         }
         #[cfg(target_os = "macos")]
-        app.show()?;
+        {
+            app.set_activation_policy(tauri::ActivationPolicy::Regular)?;
+            app.show()?;
+        }
         if !visible && recovery(&window.url()?) {
             window.navigate(Url::parse(RECOVERY).unwrap())?;
         }
@@ -289,6 +340,47 @@ fn show_main(app: &AppHandle) -> tauri::Result<()> {
         window.set_focus()?;
     }
     Ok(())
+}
+
+pub(crate) fn hide_main(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        if window.hide().is_err() {
+            eprintln!("CAMP_WINDOW_HIDE_FAILED");
+        }
+    }
+    #[cfg(target_os = "macos")]
+    if app
+        .set_activation_policy(tauri::ActivationPolicy::Accessory)
+        .is_err()
+    {
+        eprintln!("CAMP_ACTIVATION_POLICY_FAILED");
+    }
+}
+
+fn request_close(app: &AppHandle) {
+    let hint = app.state::<CloseHint>();
+    if hint.seen() {
+        hide_main(app);
+        return;
+    }
+    #[cfg(any(windows, target_os = "macos"))]
+    if app.try_state::<titlebar::Origins>().is_some() {
+        if let Some(window) = app.get_webview_window("main") {
+            if window.eval("window.__campShowCloseHint?.()").is_ok() {
+                return;
+            }
+        }
+    }
+    hint.mark_seen();
+    hide_main(app);
+    menu::feedback(
+        app,
+        if cfg!(target_os = "macos") {
+            "Rockfox Camp 已隐藏到屏幕顶部菜单栏，点击菜单栏图标可重新打开。"
+        } else {
+            "Rockfox Camp 已隐藏到右下角系统托盘，点击托盘图标可重新打开。"
+        },
+    );
 }
 
 fn activate(app: &AppHandle) {
@@ -384,18 +476,26 @@ pub fn build(
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
-                if window.hide().is_err() {
-                    eprintln!("CAMP_WINDOW_HIDE_FAILED");
-                }
+                request_close(window.app_handle());
             }
         })
         .setup(|app| {
+            let hint_path = app
+                .path()
+                .app_local_data_dir()
+                .ok()
+                .map(|dir| dir.join("close-hint.json"));
+            app.manage(CloseHint::load(hint_path));
             updates::initialize(app.handle());
             install_tray(app)?;
             let handle = app.handle().clone();
             let links: Vec<String> = serde_json::from_str(include_str!("../gen/links.json"))?;
             let browser = handle.clone();
             let menu_only = std::env::args_os().skip(1).any(|arg| arg == "--menu-only");
+            #[cfg(target_os = "macos")]
+            if menu_only {
+                app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+            }
             let url = WebviewUrl::App("index.html".into());
             let builder = WebviewWindowBuilder::new(app, "main", url);
             #[cfg(target_os = "macos")]
@@ -528,5 +628,22 @@ mod tests {
             service_update_offer(&json!({"data": {"unchanged": false, "planId": "short", "port": 18189, "from": {"version": "0.1.5"}, "to": {"version": "0.1.8"}}})),
             None
         );
+    }
+
+    #[test]
+    fn close_hint_persists_once_and_recovers_from_corrupt_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("close-hint.json");
+        let hint = CloseHint::load(Some(path.clone()));
+        assert!(!hint.seen());
+        hint.mark_seen();
+        assert!(hint.seen());
+
+        let reloaded = CloseHint::load(Some(path.clone()));
+        assert!(reloaded.seen());
+
+        std::fs::write(&path, b"{not valid json").unwrap();
+        let corrupt = CloseHint::load(Some(path));
+        assert!(!corrupt.seen());
     }
 }
