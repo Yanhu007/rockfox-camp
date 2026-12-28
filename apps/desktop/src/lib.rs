@@ -389,16 +389,43 @@ fn activate(app: &AppHandle) {
     }
 }
 
-fn tray_icon() -> Image<'static> {
-    let icon = tauri::include_image!("../../docs/brand/camp/transparent/camp-32.png");
-    if cfg!(target_os = "macos") {
-        let mut rgba = icon.rgba().to_vec();
-        for pixel in rgba.chunks_exact_mut(4) {
-            pixel[..3].fill(0);
+// tray-icon scales custom macOS status bar icons down to 22pt (44px @2x).
+// Center the 36px artwork in a 44x44 transparent canvas so the visible mark
+// lands near ~16.5-17pt and stays crisp at 2x Retina.
+#[cfg(any(target_os = "macos", test))]
+const MACOS_TRAY_CANVAS: u32 = 44;
+
+#[cfg(any(target_os = "macos", test))]
+fn macos_tray_icon(icon: Image<'_>) -> Image<'static> {
+    let width = icon.width();
+    let height = icon.height();
+    let canvas = MACOS_TRAY_CANVAS.max(width).max(height);
+    let offset_x = (canvas - width) / 2;
+    let offset_y = (canvas - height) / 2;
+    let src = icon.rgba();
+    let mut rgba = vec![0u8; (canvas * canvas * 4) as usize];
+    for y in 0..height {
+        for x in 0..width {
+            let src_idx = ((y * width + x) * 4) as usize;
+            let dst_idx = (((y + offset_y) * canvas + (x + offset_x)) * 4) as usize;
+            // Template images use alpha only; keep RGB black.
+            rgba[dst_idx + 3] = src[src_idx + 3];
         }
-        return Image::new_owned(rgba, icon.width(), icon.height());
     }
-    icon
+    Image::new_owned(rgba, canvas, canvas)
+}
+
+fn tray_icon() -> Image<'static> {
+    #[cfg(target_os = "macos")]
+    {
+        macos_tray_icon(tauri::include_image!(
+            "../../docs/brand/camp/transparent/camp-36.png"
+        ))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        tauri::include_image!("../../docs/brand/camp/transparent/camp-32.png")
+    }
 }
 
 fn install_tray(app: &tauri::App) -> tauri::Result<()> {
@@ -646,5 +673,33 @@ mod tests {
         std::fs::write(&path, b"{not valid json").unwrap();
         let corrupt = CloseHint::load(Some(path));
         assert!(!corrupt.seen());
+    }
+
+    #[test]
+    fn macos_tray_icon_pads_to_44px_template_canvas() {
+        let icon = macos_tray_icon(tauri::include_image!(
+            "../../docs/brand/camp/transparent/camp-36.png"
+        ));
+        assert_eq!((icon.width(), icon.height()), (44, 44));
+        let rgba = icon.rgba();
+        let mut min_x = 44u32;
+        let mut max_x = 0u32;
+        let mut min_y = 44u32;
+        let mut max_y = 0u32;
+        for y in 0..44u32 {
+            for x in 0..44u32 {
+                let idx = ((y * 44 + x) * 4) as usize;
+                assert_eq!(&rgba[idx..idx + 3], &[0, 0, 0]);
+                if rgba[idx + 3] > 0 {
+                    min_x = min_x.min(x);
+                    max_x = max_x.max(x);
+                    min_y = min_y.min(y);
+                    max_y = max_y.max(y);
+                }
+            }
+        }
+        assert!(min_x >= 4 && max_x < 40);
+        assert!(min_y >= 4 && max_y < 40);
+        assert!(max_y - min_y + 1 <= 36);
     }
 }
