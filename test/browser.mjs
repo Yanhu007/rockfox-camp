@@ -886,8 +886,8 @@ base_url = "http://127.0.0.1:1/providers/github-personal/accounts/fixture/v1"
       continue;
     }
     assert.match(steps, /自动下载并打开官方安装程序/);
-    assert.match(steps, /兼容映射 → agnes\/[^/]+\/agnes-3\.0-pro/);
-    await page.getByText(/计为 1 个真实模型/).waitFor();
+    assert.match(steps, /统一 Gateway · 全部 1 个兼容的 Messages 模型/);
+    await page.getByText(/将全部\s*1\s*个兼容模型映射为 Anthropic 兼容路由/).waitFor();
     await page.getByText('高级配置', { exact: true }).click();
     await page.locator('#hubLaunch').uncheck();
     await page.getByText('仅保存配置', { exact: true }).waitFor();
@@ -900,6 +900,9 @@ base_url = "http://127.0.0.1:1/providers/github-personal/accounts/fixture/v1"
   const { appliedId } = JSON.parse(await readFile(join(library, '_meta.json'), 'utf8'));
   const profilePath = join(library, `${appliedId}.json`);
   const profile = JSON.parse(await readFile(profilePath, 'utf8'));
+  assert.equal(new URL(profile.inferenceGatewayBaseUrl).pathname, '/claude/compat');
+  assert.equal(profile.inferenceModels.length, 1);
+  assert.match(profile.inferenceModels[0].name, /^camp-claude-sonnet-4-6--agnes\/[^/]+\/agnes-3\.0-pro$/);
   profile.inferenceGatewayApiKey = `__sealed__:v1:${Buffer.alloc(360, 42).toString('base64')}`;
   await writeFile(profilePath, JSON.stringify(profile));
   claude.pid = 42;
