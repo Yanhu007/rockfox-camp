@@ -74,7 +74,7 @@ jobs:
 
   windows:
     needs: prepare
-    strategy: &windows
+    strategy:
       fail-fast: false
       matrix:
         include:
@@ -105,9 +105,15 @@ jobs:
         with:
           name: release-part-cli
           path: dist
+      - &baseline
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: upgrade-baseline
+          path: dist/upgrade-from
       - run: npm ci --no-audit --no-fund
       - name: Check the native PowerShell worker and private file ACLs
         run: node --test --test-reporter=spec --test-name-pattern="Windows PowerShell worker|Windows first writes" test/auth-state-clients.test.mjs
+      - run: npm run verify:cli
       - run: npm run stage:desktop:from-cli
       - &native-checks
         name: Test native shell and measure warm menu and window response
@@ -119,6 +125,12 @@ jobs:
       - &compile
         run: node ../../node_modules/@tauri-apps/cli/tauri.js build --ci --no-bundle -- --locked
         working-directory: apps/desktop
+      - run: npm run bundle:desktop
+      - run: node node_modules/playwright/cli.js install --only-shell chromium
+      - run: npm run verify:bundle -- --upgrade-from dist/upgrade-from/rockfox-camp-cli-*.tgz
+        shell: bash
+        env:
+          CAMP_TEST_HOST: ${{ runner.environment }}
       - run: node scripts/production/windows.mjs
       - id: proof
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
@@ -154,11 +166,7 @@ jobs:
       - *native-node
       - *native-arch
       - *cli
-      - &baseline
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: upgrade-baseline
-          path: dist/upgrade-from
+      - *baseline
       - run: npm ci --no-audit --no-fund
       - run: npm run verify:cli
       - name: Install pinned macOS disk image tooling
@@ -249,46 +257,16 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: release-part-windows
-          path: dist/signed/*.exe
+          path: |
+            dist/signed/*.exe
+            dist/signed/*.exe.camp.json
+            dist/signed/inventories/*.json
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
 
-  verify-windows:
-    needs: sign-windows
-    strategy: *windows
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
-    steps:
-      - *checkout
-      - *native-node
-      - *native-arch
-      - *cli
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: release-part-windows
-          path: dist
-      - *baseline
-      - run: npm ci --no-audit --no-fund
-      - run: npm run verify:cli
-      - run: npm run stage:desktop:from-cli
-      - run: cargo build --locked --manifest-path apps/desktop/Cargo.toml --example webview
-      - run: node node_modules/playwright/cli.js install --only-shell chromium
-      - run: npm run verify:bundle -- --signed --upgrade-from dist/upgrade-from/rockfox-camp-cli-*.tgz
-        shell: bash
-        env:
-          CAMP_TEST_HOST: ${{ runner.environment }}
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: release-part-verified-${{ matrix.arch }}
-          path: |
-            dist/*.exe.camp.json
-            dist/inventories/*.json
-          if-no-files-found: error
-          retention-days: 7
-
   assemble:
-    needs: verify-windows
+    needs: sign-windows
     runs-on: ubuntu-latest
     environment: production-tauri
     timeout-minutes: 20

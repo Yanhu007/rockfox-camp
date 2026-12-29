@@ -15,8 +15,11 @@ import { reconcileRelease } from '../scripts/reconcile-release.mjs';
 import { publishCDN, r2, verifyDownload } from '../scripts/production/cdn.mjs';
 import { latestKey, versionKey } from '../scripts/production/identity.mjs';
 import { appManifest, describe, releaseFiles } from '../scripts/production/package.mjs';
+import { recordSignedInstaller } from '../scripts/production/sign-windows.mjs';
 import { prepareBundle, signingRequest } from '../scripts/production/windows.mjs';
 import { artifactName, assembleRelease, extractCliArchive, recordApp, recordArtifact, releaseManifest } from '../scripts/release.mjs';
+import { windowsNativeModules } from '../packages/bootstrap/dependencies.mjs';
+import { sha256 } from '../packages/bootstrap/payload.mjs';
 
 const revision = process.env.GITHUB_SHA ?? 'a'.repeat(40);
 const { version } = source;
@@ -197,23 +200,56 @@ test('five records bind the actual files, shared payload, native architectures a
     await writeFile(node, header(target));
     if (windows) await checkWindowsModules(root, runtime, target, record);
     records.push(await record());
-    if (target === 'windows-x64') await t.test('Windows packaging rejects changed input and stages the reviewed installer hooks', async () => {
+    if (target === 'windows-x64') await t.test('Windows packaging binds verified inventory and records signed release outputs', async () => {
       const folder = join(root, 'handoff');
       const input = join(folder, 'input');
+      const inventoryFile = join(folder, 'inventory.json');
       await cp(installed, input, { recursive: true });
+      const arch = target.slice('windows-'.length);
+      const binaries = [];
+      for (const name of windowsNativeModules(arch)) {
+        binaries.push({ name, sha256: await sha256(join(input, 'runtime', 'node_modules', name)) });
+      }
+      const inventory = {
+        format: 1, name: artifactName(version, target), version, target, revision,
+        payloadSha256: camp.payloadSha256, artifactSha256: await sha256(file), host: target,
+        node: { version: process.version, bundled: true, sha256: await sha256(join(input, 'runtime', 'node.exe')) },
+        npm: [{ name: 'keytar', version: '7.9.0', licenses: ['MIT'] }],
+        cargo: [{ name: 'tauri', version: '2.13.0', licenses: ['MIT'] }],
+        binaries,
+      };
+      await writeFile(inventoryFile, `${JSON.stringify(inventory, null, 2)}\n`);
       const run = { revision, runId: '123' };
-      const request = await signingRequest(input, target, run);
+      const request = await signingRequest(input, target, run, inventoryFile);
       await writeFile(join(folder, 'request.json'), JSON.stringify(request));
       await assert.rejects(prepareBundle(folder, target, { ...run, runId: '124' }), /Signing input changed/);
       await writeFile(join(input, 'rockfox-camp.exe'), Buffer.concat([header(target), Buffer.from('changed')]));
       await assert.rejects(prepareBundle(folder, target, run), /Signing input changed/);
       await writeFile(join(input, 'rockfox-camp.exe'), header(target));
-      const { cwd } = await prepareBundle(folder, target, run);
+      await writeFile(inventoryFile, `${JSON.stringify({ ...inventory, npm: [] })}\n`);
+      await assert.rejects(prepareBundle(folder, target, run), /inventory mismatch/);
+      await writeFile(inventoryFile, `${JSON.stringify(inventory, null, 2)}\n`);
+      const { cwd, app: stagedApp, runtime: stagedRuntime, inventoryPath } = await prepareBundle(folder, target, run);
       const config = JSON.parse(await readFile(join(cwd, 'tauri.conf.json'), 'utf8'));
       const { installerHooks, installerIcon } = config.bundle.windows.nsis;
       for (const path of [installerHooks, installerIcon]) {
         assert.deepEqual(await readFile(join(cwd, path)), await readFile(join('apps', 'desktop', path)));
       }
+      const signedDir = join(root, 'signed-out');
+      await mkdir(signedDir);
+      const signedFile = join(signedDir, artifactName(version, target));
+      await writeFile(signedFile, Buffer.concat([header('windows-x86'), Buffer.from('signed-bytes')]));
+      const signedRecord = await recordSignedInstaller(signedFile, {
+        target, app: stagedApp, runtime: stagedRuntime, inventoryPath, revision,
+      });
+      assert.equal(signedRecord.sha256, await sha256(signedFile));
+      assert.notEqual(signedRecord.sha256, inventory.artifactSha256);
+      const signedInventory = JSON.parse(await readFile(
+        join(signedDir, 'inventories', `${signedRecord.name}.dependencies.json`), 'utf8',
+      ));
+      assert.equal(signedInventory.artifactSha256, signedRecord.sha256);
+      assert.equal(signedInventory.host, target);
+      assert.deepEqual(signedInventory.binaries, binaries);
     });
   }
   const release = await releaseManifest(dir, tag, revision);

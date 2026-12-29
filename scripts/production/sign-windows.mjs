@@ -1,13 +1,14 @@
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { constants, copyFile, lstat, mkdir, readdir, realpath } from 'node:fs/promises';
+import { constants, copyFile, lstat, mkdir, readFile, readdir, realpath, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { sha256 } from '../../packages/bootstrap/payload.mjs';
+import { sha256, verifyPayload } from '../../packages/bootstrap/payload.mjs';
+import { nativeTarget, recordArtifact, verifyNativeModules } from '../release.mjs';
 import { checkTag } from './github.mjs';
 import { installer, owner, releaseRun, repository, required, tag, version, windows } from './identity.mjs';
 import { windowsApproval, windowsSigningAccount } from './infisical.mjs';
@@ -188,10 +189,32 @@ export async function stageInstaller(setup, file) {
   if (await sha256(file) !== digest) throw new Error('Windows installer changed during staging');
 }
 
-async function packageWindows(root, batch, sign) {
+export async function recordSignedInstaller(file, { target, app, runtime, inventoryPath, revision }) {
+  if (!windows.includes(target) || await nativeTarget(app) !== target
+    || await nativeTarget(join(runtime, 'node.exe')) !== target
+    || !(await nativeTarget(file)).startsWith('windows-')) {
+    throw new Error(`Signed Windows artifact target mismatch: ${target}`);
+  }
+  await verifyNativeModules(runtime, target);
+  const payload = await verifyPayload(runtime, version, revision);
+  const record = await recordArtifact(file, target, payload);
+  const report = JSON.parse(await readFile(inventoryPath, 'utf8'));
+  if (report.format !== 1 || report.name !== record.name || report.version !== version
+    || report.target !== target || report.host !== target || report.revision !== revision
+    || report.payloadSha256 !== record.payloadSha256) {
+    throw new Error(`Signed Windows inventory mismatch: ${target}`);
+  }
+  const inventories = join(dirname(file), 'inventories');
+  await mkdir(inventories, { recursive: true });
+  await writeFile(join(inventories, `${record.name}.dependencies.json`),
+    `${JSON.stringify({ ...report, artifactSha256: record.sha256 }, null, 2)}\n`);
+  return record;
+}
+
+async function packageWindows(root, batch, sign, revision) {
   const tauri = fileURLToPath(import.meta.resolve('@tauri-apps/cli/tauri.js'));
   for (const part of batch) await sign(part.app);
-  for (const { target, cwd, triple, out } of batch) {
+  for (const { target, cwd, triple, out, app, runtime, inventoryPath } of batch) {
     const arch = target.slice('windows-'.length);
     const setup = join(out, 'bundle', 'nsis', `Rockfox Camp_${version}_${arch}-setup.exe`);
     await signBundle(root, setup, sign, pipe => execute(process.execPath,
@@ -202,6 +225,7 @@ async function packageWindows(root, batch, sign) {
     const file = join(signedOutput, installer(target));
     await stageInstaller(setup, file);
     await verifySignature(file);
+    await recordSignedInstaller(file, { target, app, runtime, inventoryPath, revision });
     console.log(`Verified signed ${target} installer, application and uninstaller.`);
   }
 }
@@ -228,6 +252,6 @@ export async function signWindows(core) {
       if (await sha256(join(folder, 'request.json')) !== digests[index + 2]) throw new Error('Signing request changed');
       batch.push(await prepareBundle(folder, target, run));
     }
-    await packageWindows(root, batch, sign);
+    await packageWindows(root, batch, sign, run.revision);
   });
 }
