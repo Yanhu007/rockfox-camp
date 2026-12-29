@@ -1,4 +1,4 @@
-use crate::{allowed, preferences, Portal};
+use crate::{allowed, preferences, Portal, RECOVERY};
 use serde::Deserialize;
 use std::{collections::HashSet, sync::Mutex};
 use tauri::{
@@ -120,20 +120,33 @@ pub async fn window_action(
         && preferences::trusted(&view)
         && matches!(action, Action::CloseSettings)
     {
-        view.get_webview("main")
-            .ok_or("NOT_CAMP_WINDOW")?
-            .eval("window.__campCloseSettings?.()")
-            .map_err(|_| "WINDOW_ACTION_FAILED")?;
+        let main = view.get_webview("main").ok_or("NOT_CAMP_WINDOW")?;
+        if main
+            .url()
+            .is_ok_and(|url| allowed(&url, &main.state::<Portal>()))
+        {
+            main.eval("window.__campCloseSettings?.()")
+        } else {
+            main.navigate(Url::parse(RECOVERY).unwrap())
+        }
+        .map_err(|_| "WINDOW_ACTION_FAILED")?;
         return Ok(None);
     }
     // A port authorized earlier in this process may no longer own the active Portal.
     let window = view.window();
-    if view.label() != "main"
-        || window.label() != "main"
-        || !view
-            .url()
-            .is_ok_and(|url| allowed(&url, &window.state::<Portal>()))
+    if view.label() != "main" || window.label() != "main" {
+        return Err("NOT_CAMP_WINDOW".into());
+    }
+    if !view
+        .url()
+        .is_ok_and(|url| allowed(&url, &window.state::<Portal>()))
     {
+        if matches!(action, Action::CloseSettings) && view.get_webview("desktop-settings").is_some()
+        {
+            view.navigate(Url::parse(RECOVERY).unwrap())
+                .map_err(|_| "WINDOW_ACTION_FAILED")?;
+            return Ok(None);
+        }
         return Err("NOT_CAMP_WINDOW".into());
     }
     let maximized = || window.is_maximized().map_err(|_| "WINDOW_STATE_FAILED");

@@ -254,7 +254,9 @@ fn update(app: &AppHandle, old: &Snapshot, state: &Snapshot) -> tauri::Result<()
     };
     if lost {
         if let Some(window) = app.get_webview("main") {
-            if !crate::preferences::local(&window.url()?) {
+            if !crate::preferences::local(&window.url()?)
+                && window.get_webview("desktop-settings").is_none()
+            {
                 window.navigate(Url::parse(RECOVERY).unwrap())?;
             }
         }

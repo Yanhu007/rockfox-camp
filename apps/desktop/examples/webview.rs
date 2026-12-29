@@ -530,8 +530,44 @@ fn check(window: &WebviewWindow) -> Result<()> {
         window,
         "document.querySelector('h1')?.textContent.trim() === '用量与配额'",
     )?;
-    checkpoint("disconnect")?;
-    wait_for(window, offline)?;
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        rockfox_camp::handle_menu(app, "camp.preferences");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let panel = loop {
+            if let Some(panel) = window.get_webview("desktop-settings") {
+                break panel;
+            }
+            if Instant::now() >= deadline {
+                return Err("Missing desktop settings panel before disconnect".into());
+            }
+            thread::sleep(Duration::from_millis(50));
+        };
+        wait_view(
+            &panel,
+            "!!document.querySelector('#back')",
+            Duration::from_millis(100),
+        )?;
+        checkpoint("disconnect")?;
+        wait_menu(window, "camp.status", "本机服务已停止")?;
+        if window.get_webview("desktop-settings").is_none() {
+            return Err("Settings panel was destroyed when service stopped".into());
+        }
+        panel.eval("document.querySelector('#back').click()")?;
+        wait_for(window, offline)?;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while window.get_webview("desktop-settings").is_some() {
+            if Instant::now() >= deadline {
+                return Err("Settings panel did not close after returning to recovery".into());
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        checkpoint("disconnect")?;
+        wait_for(window, offline)?;
+    }
     checkpoint("stopped")?;
     window.eval("document.querySelector('#retry').click()")?;
     wait_for(window, "location.pathname === '/admin' && document.querySelector('h1')?.textContent.trim() === '总览'")?;
