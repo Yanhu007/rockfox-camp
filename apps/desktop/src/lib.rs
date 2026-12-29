@@ -233,6 +233,9 @@ async fn connect(
     if window.label() != "main" || !window.url().is_ok_and(|url| recovery(&url)) {
         return Err("NOT_RECOVERY_PAGE".into());
     }
+    if !start && window.get_webview("desktop-settings").is_some() {
+        return Ok(None);
+    }
     let reuse = action.as_deref() == Some("open");
     if reuse && (start || proof.is_some()) {
         return Err("RUNTIME_PLAN_CHANGED".into());
@@ -558,10 +561,12 @@ pub fn build(
                 .incognito(true)
                 .zoom_hotkeys_enabled(true)
                 .on_navigation(move |url| allowed(url, &handle.state::<Portal>()))
-                .on_page_load(|view, _| {
-                    if let Some(panel) = view.get_webview("desktop-settings") {
-                        if panel.close().is_err() {
-                            eprintln!("CAMP_SETTINGS_CLOSE_FAILED");
+                .on_page_load(|view, payload| {
+                    if !recovery(payload.url()) {
+                        if let Some(panel) = view.get_webview("desktop-settings") {
+                            if panel.close().is_err() {
+                                eprintln!("CAMP_SETTINGS_CLOSE_FAILED");
+                            }
                         }
                     }
                 })
@@ -657,11 +662,15 @@ mod tests {
             }))
         );
         assert_eq!(
-            service_update_offer(&json!({"data": {"unchanged": true, "planId": plan_id, "port": 18189, "from": {"version": "0.1.8"}, "to": {"version": "0.1.8"}}})),
+            service_update_offer(
+                &json!({"data": {"unchanged": true, "planId": plan_id, "port": 18189, "from": {"version": "0.1.8"}, "to": {"version": "0.1.8"}}})
+            ),
             None
         );
         assert_eq!(
-            service_update_offer(&json!({"data": {"unchanged": false, "planId": "short", "port": 18189, "from": {"version": "0.1.5"}, "to": {"version": "0.1.8"}}})),
+            service_update_offer(
+                &json!({"data": {"unchanged": false, "planId": "short", "port": 18189, "from": {"version": "0.1.5"}, "to": {"version": "0.1.8"}}})
+            ),
             None
         );
     }

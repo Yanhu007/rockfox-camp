@@ -78,7 +78,7 @@ pub struct Insets {
     top: f64,
 }
 
-fn show_settings(view: &Webview, insets: Insets) -> tauri::Result<()> {
+fn show_settings(view: &Webview, insets: Insets, create: bool) -> tauri::Result<()> {
     let window = view.window();
     let size = window
         .inner_size()?
@@ -93,6 +93,9 @@ fn show_settings(view: &Webview, insets: Insets) -> tauri::Result<()> {
             size: size.into(),
         })?;
         return panel.show();
+    }
+    if !create {
+        return Ok(());
     }
     let panel = WebviewBuilder::new("desktop-settings", WebviewUrl::App("settings.html".into()))
         .incognito(true)
@@ -123,10 +126,11 @@ pub async fn window_action(
         let main = view.get_webview("main").ok_or("NOT_CAMP_WINDOW")?;
         if main
             .url()
-            .is_ok_and(|url| allowed(&url, &main.state::<Portal>()))
+            .is_ok_and(|url| url.path() == "/admin" && allowed(&url, &main.state::<Portal>()))
         {
             main.eval("window.__campCloseSettings?.()")
         } else {
+            let _ = view.close();
             main.navigate(Url::parse(RECOVERY).unwrap())
         }
         .map_err(|_| "WINDOW_ACTION_FAILED")?;
@@ -134,19 +138,12 @@ pub async fn window_action(
     }
     // A port authorized earlier in this process may no longer own the active Portal.
     let window = view.window();
-    if view.label() != "main" || window.label() != "main" {
-        return Err("NOT_CAMP_WINDOW".into());
-    }
-    if !view
-        .url()
-        .is_ok_and(|url| allowed(&url, &window.state::<Portal>()))
+    if view.label() != "main"
+        || window.label() != "main"
+        || !view
+            .url()
+            .is_ok_and(|url| allowed(&url, &window.state::<Portal>()))
     {
-        if matches!(action, Action::CloseSettings) && view.get_webview("desktop-settings").is_some()
-        {
-            view.navigate(Url::parse(RECOVERY).unwrap())
-                .map_err(|_| "WINDOW_ACTION_FAILED")?;
-            return Ok(None);
-        }
         return Err("NOT_CAMP_WINDOW".into());
     }
     let maximized = || window.is_maximized().map_err(|_| "WINDOW_STATE_FAILED");
@@ -177,10 +174,11 @@ pub async fn window_action(
         #[cfg(windows)]
         Action::Close => window.close(),
         Action::DesktopSettings => {
-            if !view.url().is_ok_and(|url| url.path() == "/admin") {
+            let portal = view.url().is_ok_and(|url| url.path() == "/admin");
+            if !portal && !view.url().is_ok_and(|url| crate::recovery(&url)) {
                 return Err("NOT_CAMP_WINDOW".into());
             }
-            show_settings(&view, insets.ok_or("MISSING_SETTINGS_BOUNDS")?)
+            show_settings(&view, insets.ok_or("MISSING_SETTINGS_BOUNDS")?, portal)
         }
         Action::HideSettings | Action::CloseSettings => {
             let Some(panel) = view.get_webview("desktop-settings") else {

@@ -553,6 +553,18 @@ fn check(window: &WebviewWindow) -> Result<()> {
         if window.get_webview("desktop-settings").is_none() {
             return Err("Settings panel was destroyed when service stopped".into());
         }
+        let size = window.inner_size()?;
+        window.set_size(tauri::LogicalSize::new(640.0, 560.0))?;
+        wait_view(
+            &panel,
+            "innerWidth >= 636 && innerWidth <= 644",
+            Duration::from_millis(100),
+        )?;
+        window.set_size(size)?;
+        wait_for(
+            window,
+            "!document.querySelector('#campWindowError')?.textContent",
+        )?;
         panel.eval("document.querySelector('#back').click()")?;
         wait_for(window, offline)?;
         let deadline = Instant::now() + Duration::from_secs(5);

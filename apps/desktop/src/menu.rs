@@ -156,6 +156,9 @@ fn page(app: &AppHandle, fragment: &str) -> tauri::Result<()> {
         url.set_fragment(Some(fragment));
     }
     window.eval("window.__campCloseSettings?.()")?;
+    if let Some(panel) = window.get_webview("desktop-settings") {
+        let _ = panel.close();
+    }
     window.navigate(url)
 }
 
@@ -205,7 +208,9 @@ pub fn handle_menu(app: &AppHandle, id: &str) {
             let Some(window) = app.get_webview("main") else {
                 return;
             };
-            if window.url().is_ok_and(|url| url.path() == "/admin") {
+            if let Some(panel) = window.get_webview("desktop-settings") {
+                panel.set_focus()
+            } else if window.url().is_ok_and(|url| url.path() == "/admin") {
                 window.eval("window.__campOpenSettings?.()")
             } else {
                 window.navigate(Url::parse(&format!("{RECOVERY}/settings.html")).unwrap())
@@ -254,9 +259,7 @@ fn update(app: &AppHandle, old: &Snapshot, state: &Snapshot) -> tauri::Result<()
     };
     if lost {
         if let Some(window) = app.get_webview("main") {
-            if !crate::preferences::local(&window.url()?)
-                && window.get_webview("desktop-settings").is_none()
-            {
+            if !crate::preferences::local(&window.url()?) {
                 window.navigate(Url::parse(RECOVERY).unwrap())?;
             }
         }

@@ -195,6 +195,20 @@ function installTitlebar(css, macOS, customCaption = true) {
       if (open && previous?.classList.contains('active')) select(true);
     }).observe(nav, { subtree: true, attributes: true, attributeFilter: ['class'] });
   }
+  function syncRecoverySettings(bar, invoke) {
+    if (!document.querySelector('#start')) return;
+    let queue = Promise.resolve();
+    const sync = () => {
+      queue = queue.then(() => {
+        if (document.querySelector('#campCloseHint')) return invoke('hide-settings');
+        if (!innerHeight) return;
+        return invoke('desktop-settings', { left: 0, top: bar ? bar.getBoundingClientRect().bottom / innerHeight : 0 });
+      }).catch(() => {});
+    };
+    window.addEventListener('resize', sync);
+    new MutationObserver(sync).observe(document.body, { childList: true });
+    sync();
+  }
   function installWindowsControls(bar, invoke, error, failed) {
     const controls = document.createElement('div');
     controls.id = 'campWindowControls';
@@ -257,6 +271,7 @@ function installTitlebar(css, macOS, customCaption = true) {
       if (topbar) topbar.after(error);
       else document.body.prepend(error);
       installDesktopNav(invoke, error, failed);
+      syncRecoverySettings(null, invoke);
       return;
     }
     let bar = document.querySelector('.topbar, main > header');
@@ -282,6 +297,7 @@ function installTitlebar(css, macOS, customCaption = true) {
       installWindowsControls(bar, invoke, error, failed);
     }
     installDesktopNav(invoke, error, failed);
+    syncRecoverySettings(bar, invoke);
 
     const page = document.querySelector('#pageContent');
     if (!page) return;
