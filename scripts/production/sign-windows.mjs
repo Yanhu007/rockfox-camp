@@ -1,7 +1,7 @@
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { constants, copyFile, lstat, mkdir, readFile, readdir, realpath, writeFile } from 'node:fs/promises';
+import { constants, copyFile, lstat, mkdir, readdir, realpath, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -12,7 +12,7 @@ import { nativeTarget, recordArtifact, verifyNativeModules } from '../release.mj
 import { checkTag } from './github.mjs';
 import { installer, owner, releaseRun, repository, required, tag, version, windows } from './identity.mjs';
 import { windowsApproval, windowsSigningAccount } from './infisical.mjs';
-import { prepareBundle, verifySigningInput, windowsSigner } from './windows.mjs';
+import { prepareBundle, verifySigningInput, verifyWindowsInventory, windowsSigner } from './windows.mjs';
 
 const execute = promisify(execFile);
 const worker = join(import.meta.dirname, 'windows-signer', 'target', 'release', 'camp-windows-signer.exe');
@@ -197,13 +197,8 @@ export async function recordSignedInstaller(file, { target, app, runtime, invent
   }
   await verifyNativeModules(runtime, target);
   const payload = await verifyPayload(runtime, version, revision);
+  const report = await verifyWindowsInventory(inventoryPath, runtime, target, payload, revision);
   const record = await recordArtifact(file, target, payload);
-  const report = JSON.parse(await readFile(inventoryPath, 'utf8'));
-  if (report.format !== 1 || report.name !== record.name || report.version !== version
-    || report.target !== target || report.host !== target || report.revision !== revision
-    || report.payloadSha256 !== record.payloadSha256) {
-    throw new Error(`Signed Windows inventory mismatch: ${target}`);
-  }
   const inventories = join(dirname(file), 'inventories');
   await mkdir(inventories, { recursive: true });
   await writeFile(join(inventories, `${record.name}.dependencies.json`),

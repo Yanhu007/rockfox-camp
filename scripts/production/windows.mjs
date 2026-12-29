@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { copyFile, cp, mkdir, readFile, readdir, rename, writeFile } from 'node:fs/promises';
+import { copyFile, cp, lstat, mkdir, readFile, readdir, rename, writeFile } from 'node:fs/promises';
 import { join, relative, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { windowsNativeModules } from '../../packages/bootstrap/dependencies.mjs';
@@ -9,13 +9,8 @@ import { installer, releaseRun, repository, tag, version, windows } from './iden
 
 export const windowsSigner = join(import.meta.dirname, 'sign-windows.ps1');
 
-// The attested request covers the whole input, including Node, native add-ons and the verified native inventory.
-export async function signingRequest(directory, target, { revision, runId }, inventoryFile) {
-  const runtime = join(directory, 'runtime');
-  if (!windows.includes(target) || await nativeTarget(join(directory, 'rockfox-camp.exe')) !== target
-    || await nativeTarget(join(runtime, 'node.exe')) !== target) throw new Error('Wrong Windows signing target');
-  const payload = await verifyPayload(runtime, version, revision);
-  await verifyNativeModules(runtime, target);
+export async function verifyWindowsInventory(inventoryFile, runtime, target, payload, revision) {
+  if (!(await lstat(inventoryFile)).isFile()) throw new Error(`Expected regular Windows inventory file: ${target}`);
   const inventory = JSON.parse(await readFile(inventoryFile, 'utf8'));
   const expectedBinaries = [];
   for (const name of windowsNativeModules(target.slice('windows-'.length))) {
@@ -29,6 +24,17 @@ export async function signingRequest(directory, target, { revision, runId }, inv
     || JSON.stringify(inventory.binaries) !== JSON.stringify(expectedBinaries)) {
     throw new Error(`Windows dependency inventory mismatch: ${target}`);
   }
+  return inventory;
+}
+
+// The attested request covers the whole input, including Node, native add-ons and the verified native inventory.
+export async function signingRequest(directory, target, { revision, runId }, inventoryFile) {
+  const runtime = join(directory, 'runtime');
+  if (!windows.includes(target) || await nativeTarget(join(directory, 'rockfox-camp.exe')) !== target
+    || await nativeTarget(join(runtime, 'node.exe')) !== target) throw new Error('Wrong Windows signing target');
+  const payload = await verifyPayload(runtime, version, revision);
+  await verifyNativeModules(runtime, target);
+  await verifyWindowsInventory(inventoryFile, runtime, target, payload, revision);
   const files = [];
   for (const entry of await readdir(directory, { recursive: true, withFileTypes: true })) {
     if (entry.isDirectory()) continue;

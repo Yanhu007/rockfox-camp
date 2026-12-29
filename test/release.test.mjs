@@ -239,6 +239,12 @@ test('five records bind the actual files, shared payload, native architectures a
       await mkdir(signedDir);
       const signedFile = join(signedDir, artifactName(version, target));
       await writeFile(signedFile, Buffer.concat([header('windows-x86'), Buffer.from('signed-bytes')]));
+      const badInventory = join(root, 'bad-inventory.json');
+      await writeFile(badInventory, `${JSON.stringify({ ...inventory, binaries: [] })}\n`);
+      await assert.rejects(recordSignedInstaller(signedFile, {
+        target, app: stagedApp, runtime: stagedRuntime, inventoryPath: badInventory, revision,
+      }), /inventory mismatch/);
+      await assert.rejects(readFile(`${signedFile}.camp.json`), { code: 'ENOENT' });
       const signedRecord = await recordSignedInstaller(signedFile, {
         target, app: stagedApp, runtime: stagedRuntime, inventoryPath, revision,
       });
