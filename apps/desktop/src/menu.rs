@@ -156,13 +156,7 @@ fn page(app: &AppHandle, fragment: &str) -> tauri::Result<()> {
     let Some(window) = app.get_webview_window("main") else {
         return Ok(());
     };
-    let endpoint = app
-        .state::<Portal>()
-        .0
-        .lock()
-        .unwrap()
-        .as_ref()
-        .map(|p| p.url.clone());
+    let endpoint = app.state::<Portal>().endpoint_url();
     let mut url = endpoint.unwrap_or_else(|| Url::parse(RECOVERY).unwrap());
     if !crate::recovery(&url) {
         url.set_fragment(Some(fragment));
@@ -219,6 +213,9 @@ pub fn handle_menu(app: &AppHandle, id: &str) {
             let Some(window) = app.get_webview_window("main") else {
                 return;
             };
+            if let Ok(current_url) = window.url() {
+                app.state::<Portal>().remember_from_url(&current_url);
+            }
             window.navigate(Url::parse(&format!("{RECOVERY}/settings.html")).unwrap())
         }
         _ => {
@@ -250,18 +247,9 @@ pub fn handle_menu(app: &AppHandle, id: &str) {
 }
 
 fn update(app: &AppHandle, old: &Snapshot, state: &Snapshot) -> tauri::Result<()> {
-    let lost = {
-        let portal = app.state::<Portal>();
-        let mut endpoint = portal.0.lock().unwrap();
-        if endpoint
-            .as_ref()
-            .is_some_and(|p| Some(&p.instance) != state.instance_id.as_ref())
-        {
-            endpoint.take().is_some()
-        } else {
-            false
-        }
-    };
+    let lost = app
+        .state::<Portal>()
+        .take_if_instance_changed(state.instance_id.as_ref());
     if lost {
         if let Some(window) = app.get_webview_window("main") {
             if !crate::preferences::local(&window.url()?) {

@@ -44,6 +44,7 @@ try {
   await verifyNativeModules(stage, `${windows ? 'windows' : 'macos'}-${process.arch}`);
   await cp(join(desktop, 'ui'), join(gen, 'ui'), { recursive: true });
   await copyFile(join(stage, 'admin', 'camp.svg'), join(gen, 'ui', 'camp.svg'));
+  await copyFile(join(stage, 'admin', 'rockfox.svg'), join(gen, 'ui', 'rockfox.svg'));
   const links = ['https://cli.github.com/', ...CLIENT_REGISTRY.map(client => client.url), ...PROVIDER_DEFINITIONS
     .flatMap(provider => provider.kind === 'github' ? [provider.loginUrl, `https://${provider.host}/login/device`]
       : provider.loginUrl ? [provider.loginUrl] : [])];

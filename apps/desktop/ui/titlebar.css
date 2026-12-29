@@ -49,7 +49,7 @@
   background: #c7c4b9;
 }
 #campWindowControls [data-caption="menu"] { order: -1; }
-#campWindowControls button, #campTitlebar :is(#refreshButton, #mobileMenu) {
+#campWindowControls button, #campTitlebar :is(#refreshButton, #refresh, #mobileMenu) {
   display: inline-grid;
   place-items: center;
   width: 32px;
@@ -63,10 +63,18 @@
   color: inherit;
   cursor: default;
 }
+#campTitlebar #back {
+  height: 30px;
+  min-height: 0;
+  padding: 0 10px;
+  border-radius: 7px;
+  font-size: 12px;
+  white-space: nowrap;
+}
 #campWindowControls svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.1; }
 #campWindowControls button:not([data-maximized="true"]) .restore,
 #campWindowControls [data-maximized="true"] .maximize { display: none; }
-#campWindowControls button:hover, #campTitlebar :is(#refreshButton, #mobileMenu):hover {
+#campWindowControls button:hover, #campTitlebar :is(#refreshButton, #refresh, #mobileMenu):hover {
   background: rgb(25 27 22 / 8%);
 }
 #campWindowControls button:active { background: rgb(25 27 22 / 14%); }
