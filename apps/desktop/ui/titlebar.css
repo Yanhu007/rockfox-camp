@@ -230,6 +230,7 @@ body:has(#drawerLayer:not([hidden])) :is(.page-actions, .topbar-actions, #mobile
   #campTitlebar[data-macos] .console-host { display: none; }
 }
 
+body[data-camp-settings] :is(#pageContent, .topbar-actions) { visibility: hidden; }
 #campCloseHint {
   position: fixed;
   inset: 0;

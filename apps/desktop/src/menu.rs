@@ -128,8 +128,7 @@ fn build_menu(app: &AppHandle, state: &Snapshot) -> tauri::Result<Menu<Wry>> {
             .text("camp.quit", "退出 Rockfox Camp Dev")
             .build();
     }
-    menu.text("camp.updates", updates::label(app))
-        .text("camp.preferences", "桌面设置…")
+    menu.text("camp.preferences", "桌面设置…")
         .separator()
         .text("camp.quit", "退出桌面应用")
         .build()
@@ -140,20 +139,9 @@ pub fn initial(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
     build_menu(app, &Snapshot::default())
 }
 
-pub fn refresh_update_label(app: &AppHandle) {
-    let menu = app.state::<Mutex<Menu<Wry>>>().lock().unwrap().clone();
-    if let Some(item) = menu.get("camp.updates") {
-        if let Some(item) = item.as_menuitem() {
-            if item.set_text(updates::label(app)).is_err() {
-                eprintln!("CAMP_UPDATE_LABEL_FAILED");
-            }
-        }
-    }
-}
-
 fn page(app: &AppHandle, fragment: &str) -> tauri::Result<()> {
     activate(app);
-    let Some(window) = app.get_webview_window("main") else {
+    let Some(window) = app.get_webview("main") else {
         return Ok(());
     };
     let endpoint = app
@@ -167,6 +155,7 @@ fn page(app: &AppHandle, fragment: &str) -> tauri::Result<()> {
     if !crate::recovery(&url) {
         url.set_fragment(Some(fragment));
     }
+    window.eval("window.__campCloseSettings?.()")?;
     window.navigate(url)
 }
 
@@ -211,15 +200,16 @@ pub fn handle_menu(app: &AppHandle, id: &str) {
         "camp.usage" => page(app, "usage"),
         "camp.diagnostics" => page(app, "diagnostics"),
         "camp.settings" => page(app, "settings"),
-        "camp.preferences" | "camp.updates" => {
-            if id == "camp.updates" {
-                updates::check_from_menu(app);
-            }
+        "camp.preferences" => {
             activate(app);
-            let Some(window) = app.get_webview_window("main") else {
+            let Some(window) = app.get_webview("main") else {
                 return;
             };
-            window.navigate(Url::parse(&format!("{RECOVERY}/settings.html")).unwrap())
+            if window.url().is_ok_and(|url| url.path() == "/admin") {
+                window.eval("window.__campOpenSettings?.()")
+            } else {
+                window.navigate(Url::parse(&format!("{RECOVERY}/settings.html")).unwrap())
+            }
         }
         _ => {
             let mut parts = id.split(':');
@@ -263,7 +253,7 @@ fn update(app: &AppHandle, old: &Snapshot, state: &Snapshot) -> tauri::Result<()
         }
     };
     if lost {
-        if let Some(window) = app.get_webview_window("main") {
+        if let Some(window) = app.get_webview("main") {
             if !crate::preferences::local(&window.url()?) {
                 window.navigate(Url::parse(RECOVERY).unwrap())?;
             }

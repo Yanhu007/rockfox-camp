@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use storage::Store;
-use tauri::{AppHandle, Manager, WebviewWindow};
+use tauri::{AppHandle, Manager, Webview};
 use tauri_plugin_updater::{Update, UpdaterBuilder, UpdaterExt};
 
 const INTERVAL: u64 = 6 * 60 * 60;
@@ -133,7 +133,6 @@ impl View {
     fn publish(&mut self, app: &AppHandle, phase: Phase) {
         self.phase = phase;
         *app.state::<Updates>().view.lock().unwrap() = self.clone();
-        menu::refresh_update_label(app);
     }
 }
 
@@ -148,22 +147,6 @@ fn now() -> Result<u64> {
         .duration_since(UNIX_EPOCH)
         .map_err(|_| Problem::Storage)?
         .as_secs())
-}
-
-pub fn label(app: &AppHandle) -> String {
-    let updates = app.state::<Updates>();
-    let view = updates.view.lock().unwrap();
-    let version = view.version.as_deref().unwrap_or_default();
-    match view.phase {
-        Phase::Checking => "正在检查应用更新…".into(),
-        Phase::Downloading | Phase::Verifying => format!("正在准备 Camp {version}…"),
-        Phase::Installing => "正在安装应用更新…".into(),
-        Phase::Available => format!("Camp {CURRENT} · 新版 {version} 可用…"),
-        Phase::Ready => format!("Camp {CURRENT} · 新版 {version} 已就绪…"),
-        Phase::Failed => "应用更新未完成 · 重新检查…".into(),
-        Phase::Disabled => format!("Camp {CURRENT} · 开发版"),
-        _ => format!("检查应用更新…（{CURRENT}）"),
-    }
 }
 
 pub fn initialize(app: &AppHandle) {
@@ -258,28 +241,13 @@ pub fn start(app: &AppHandle) {
     });
 }
 
-pub fn check_from_menu(app: &AppHandle) {
-    let phase = app.state::<Updates>().view.lock().unwrap().phase;
-    if matches!(
-        phase,
-        Phase::Idle | Phase::Current | Phase::Paused | Phase::Failed
-    ) {
-        let app = app.clone();
-        tauri::async_runtime::spawn(async move {
-            if let Err(error) = perform(&app, Action::Check, None).await {
-                eprintln!("CAMP_UPDATE_CHECK: {error:?}");
-            }
-        });
-    }
-}
-
 #[tauri::command]
 pub async fn desktop_update(
-    window: WebviewWindow,
+    window: Webview,
     action: Action,
     proof: Option<String>,
 ) -> Result<View> {
-    if window.label() != "main" || !window.url().is_ok_and(|url| preferences::local(&url)) {
+    if !preferences::trusted(&window) {
         return Err(Problem::Unavailable);
     }
     perform(window.app_handle(), action, proof.as_deref()).await

@@ -191,6 +191,7 @@
 - [x] **M3.4f** 接入更新菜单后，本地 Windows x64 [原生驱动](../test/verify-desktop.mjs)完成 20 次热态取样：菜单到页面交互 P95 为 71.3 ms，窗口还原 P95 为 216.0 ms。调试驱动使用临时用户和模拟服务，不替代其他架构及真实系统通知验收。
 - [ ] **M3.4g-macOS · macOS 沉浸式标题栏** 2026-12-26，Apple Silicon [WKWebView 隔离驱动](../apps/desktop/examples/webview.rs)验证恢复页、设置页和工作台共用 48 px 顶栏、左侧窗控留白、390 px 窄窗、125% 缩放、模拟双击切换原生最大化与还原、最小化、关闭隐藏及重连。通过 AppKit 和 WKWebView 各自读取边界，核对 100% 缩放时原生红绿灯与网页顶栏内容的中心线均距顶部 24（误差不超过 1 点）。用户提供的 Apple Silicon 原生开发版恢复页截图确认红绿灯、Logo 和品牌名目视对齐，无独立标题条。Playwright 另验证工作台七页各五档宽度（312–1160 px），截图仅含 Web 内容。工作台和设置页原生截图、实际鼠标拖动、全屏切换与红绿灯操作待验；Intel 真机 Hold。
 - [x] **M3.4g** Windows x64 的 [Chromium 与 WebKit 设置页](../test/verify-desktop.mjs)实测检查更新和下载后键盘焦点可恢复。下载按钮消失时回到「检查更新」，不会直接选中「重启并更新」；主动移走焦点则不抢回。覆盖进度、推迟、暂停、安装失败、手动恢复和断网提示，使用模拟系统接口。另在 312–1280 px 七档宽度检查更新就绪和恢复入口并存，未横向溢出，按钮最低文字对比度 11.76:1。
+- [ ] **M3.4h · 右侧桌面设置** 2026-12-29，Windows x64 [隔离 WebView2 驱动](../apps/desktop/examples/webview.rs)验证侧栏只有桌面设置入口、右侧面板避开导航和顶栏、390 px 缩放与还原、设置内显示检查更新、返回保留原工作台地址。Windows ARM64、macOS Apple Silicon 和 Intel 真机 Hold。
 - [x] **M3.5** [两种顺序与跨端演练](ci-and-release.md#混装与跨入口任务)在 Windows x64 用隔离 npm 全局安装和 Release 程序目录部署通过。CLI 发起 Codex CLI 接入，App 观察同一任务，独立浏览器确认结果，退出 App 后 CLI 仍可查询相同实例和任务。模拟客户端仅下载和新建会话各一次；系统安装包见 M4.2、M4.3。
 - [x] **M3.5a** [同一组控制通道用例](../test/camp-server.test.mjs)在 Windows x64 上分别注入 Windows x64、macOS ARM64 平台参数，逐一验证六项的目录、探测、安装或官方指引、统一路由、一次确认、启动失败、免重装重试和移除后禁止运行。VS Code 用合成组保留原生密钥引用；[扩展检测](../test/clientHub.test.mjs)区分用户目录、内置扩展、旧构建和损坏清单。使用真实临时文件、模拟供应商和安装启动器，未发起推理。
 
@@ -233,7 +234,7 @@
 - [x] **M4.5b.2a** [Windows ARM64 对照](https://github.com/Yanhu007/rockfox-camp/actions/runs/50876809137/job/157037964966)确认独立 STA 命令和私有 ACL 通过，但原 `7b154cd` 归档无法自行建立服务。固定首个通过该前置检查的 `bfd8e2c` 为共同基线。[另一次冷启动](https://github.com/Yanhu007/rockfox-camp/actions/runs/50878386359/job/157043494512)超出旧的共用时限，改为单独核算默认冷启动和执行时间，显式命令时限仍覆盖两段。
 - [x] **M4.5b.2** [Windows ARM64 实装记录](https://github.com/Yanhu007/rockfox-camp/actions/runs/50881970612/job/157055887725)：在 Windows 11 ARM64 从 `bfd8e2c` 切换至 `30bdef5`。原生 Worker、私有 ACL、双顺序 NSIS 安装、App 升级共享 Server、旧 CLI 回退及移除两个来源后查询均成功。该作业未签名，不代表早期 `7b154cd` 可在 ARM64 启动或当前整个矩阵已通过。
 - [x] **M4.5c** [同一修订的四目标实装演练](#四目标实装演练)九项均通过。Windows 和 macOS 的 x64/ARM64 使用同一个 CLI 候选，完成安装、混装、共享服务升级与回退、卸载及保留查询。未执行签名 App 的覆盖安装。
-- [x] **M4.5d.1** [应用更新入口](../apps/desktop/ui/settings.html)和[托盘 / 菜单栏](../apps/desktop/src/menu.rs)共用后台任务。启动与定时检查、手动检查、下载偏好、进度、稍后提醒、确认安装和恢复提示已接入。Windows WebView2 验证菜单打开设置及 Portal 无权发起更新；[设置页](../test/verify-desktop.mjs)用模拟更新状态在 Chromium 和 WebKit 验证手动下载、推迟和确认时暂停。
+- [x] **M4.5d.1** [托盘 / 菜单栏](../apps/desktop/src/menu.rs)固定显示「桌面设置…」，[应用更新入口](../apps/desktop/ui/settings.html)仅在设置内提供。启动与定时检查、手动检查、下载偏好、进度、稍后提醒、确认安装和恢复提示已接入。Windows WebView2 验证菜单打开设置及 Portal 无权发起更新；[设置页](../test/verify-desktop.mjs)用模拟更新状态在 Chromium 和 WebKit 验证手动下载、推迟和确认时暂停。
 - [x] **M4.5d.2** [原生验签](../apps/desktop/src/updates/manifest.rs)与发布端公钥一致性门禁。使用 [v0.1.2 快照](../test/fixtures/updates)及四份实际更新包[离线验签](ci-and-release.md#桌面应用更新验收)，核对四目标、版本和文件摘要，解包两份 Mac 更新归档。此项不代表在 macOS 上实际执行过系统信任检查。
 - [x] **M4.5d.3** [安装交接与重开核对](../apps/desktop/src/updates/mod.rs)绑定原批次，安装前重查指针和缓存。[隔离测试](../apps/desktop/src/updates/tests.rs)覆盖过期及冲突代次、暂停、版本不符、失效确认和重开时实际文件变化。未自动执行真实安装器。
 - [x] **M4.5d.4** [服务切换保护](../packages/bootstrap/transition.mjs)在预览和持锁执行时检查版本。[独立安装测试](../test/verify-cli-package.mjs)验证旧入口拒绝降级且运行实例不变，显式回退仍可用。

@@ -1,4 +1,14 @@
 const element = id => document.getElementById(id);
+if (window.__campSettingsPanel) {
+  document.querySelector('header').remove();
+  const back = element('back');
+  document.querySelector('h1').after(back);
+  back.onclick = async event => {
+    event.preventDefault();
+    try { await window.__TAURI__.core.invoke('window_action', { action: 'close-settings' }); }
+    catch { element('message').textContent = '无法返回工作台，请重新打开桌面应用。'; }
+  };
+}
 const request = (action, proof = null) => window.__TAURI__.core.invoke('settings_action', { action, proof });
 const labels = {
   INSTALLED_APP_REQUIRED: '请在安装后的桌面应用中设置。',
@@ -130,7 +140,11 @@ element('apply').onclick = () => execute(pending.action, pending.proof);
 element('cancel').onclick = () => refresh('已取消，未执行更改。', pending.action);
 element('refresh').onclick = () => refresh('已重新检测。', 'refresh');
 document.addEventListener('keydown', event => {
-  if (event.key !== 'Escape' || event.isComposing || !pending || element('cancel').disabled) return;
+  if (event.key !== 'Escape' || event.isComposing || element('cancel').disabled) return;
+  if (!pending) {
+    if (window.__campSettingsPanel && !element('back').hidden) element('back').click();
+    return;
+  }
   event.preventDefault();
   element('cancel').click();
 });

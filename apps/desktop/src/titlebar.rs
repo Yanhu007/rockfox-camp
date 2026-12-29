@@ -1,7 +1,10 @@
-use crate::{allowed, Portal, RECOVERY};
+use crate::{allowed, preferences, Portal};
 use serde::Deserialize;
 use std::{collections::HashSet, sync::Mutex};
-use tauri::{ipc::CapabilityBuilder, Manager, Url, WebviewWindow};
+use tauri::{
+    ipc::CapabilityBuilder, webview::NewWindowResponse, LogicalPosition, LogicalSize, Manager,
+    Rect, Url, Webview, WebviewBuilder, WebviewUrl, WebviewWindow,
+};
 #[cfg(windows)]
 use tauri::{menu::Menu, Wry};
 
@@ -65,14 +68,69 @@ pub enum Action {
     #[cfg(windows)]
     Close,
     DesktopSettings,
-    CheckUpdates,
+    HideSettings,
+    CloseSettings,
+}
+
+#[derive(Deserialize)]
+pub struct Insets {
+    left: f64,
+    top: f64,
+}
+
+fn show_settings(view: &Webview, insets: Insets) -> tauri::Result<()> {
+    let window = view.window();
+    let size = window
+        .inner_size()?
+        .to_logical::<f64>(window.scale_factor()?);
+    let left = size.width * insets.left.clamp(0.0, 0.5);
+    let top = size.height * insets.top.clamp(0.0, 0.5);
+    let position = LogicalPosition::new(left, top);
+    let size = LogicalSize::new((size.width - left).max(1.0), (size.height - top).max(1.0));
+    if let Some(panel) = view.get_webview("desktop-settings") {
+        panel.set_bounds(Rect {
+            position: position.into(),
+            size: size.into(),
+        })?;
+        return panel.show();
+    }
+    let panel = WebviewBuilder::new("desktop-settings", WebviewUrl::App("settings.html".into()))
+        .incognito(true)
+        .initialization_script("window.__campSettingsPanel = true;")
+        .on_navigation(preferences::local)
+        .on_new_window(|url, _| {
+            if url.as_str() == "https://cli.github.com/"
+                && open::that_detached(url.as_str()).is_err()
+            {
+                eprintln!("CAMP_BROWSER_OPEN_FAILED");
+            }
+            NewWindowResponse::Deny
+        })
+        .on_download(|_, _| false);
+    window.add_child(panel, position, size)?.set_focus()
 }
 
 #[tauri::command]
-pub async fn window_action(window: WebviewWindow, action: Action) -> Result<Option<bool>, String> {
+pub async fn window_action(
+    view: Webview,
+    action: Action,
+    insets: Option<Insets>,
+) -> Result<Option<bool>, String> {
+    if view.label() == "desktop-settings"
+        && preferences::trusted(&view)
+        && matches!(action, Action::CloseSettings)
+    {
+        view.get_webview("main")
+            .ok_or("NOT_CAMP_WINDOW")?
+            .eval("window.__campCloseSettings?.()")
+            .map_err(|_| "WINDOW_ACTION_FAILED")?;
+        return Ok(None);
+    }
     // A port authorized earlier in this process may no longer own the active Portal.
-    if window.label() != "main"
-        || !window
+    let window = view.window();
+    if view.label() != "main"
+        || window.label() != "main"
+        || !view
             .url()
             .is_ok_and(|url| allowed(&url, &window.state::<Portal>()))
     {
@@ -106,11 +164,20 @@ pub async fn window_action(window: WebviewWindow, action: Action) -> Result<Opti
         #[cfg(windows)]
         Action::Close => window.close(),
         Action::DesktopSettings => {
-            window.navigate(Url::parse(&format!("{RECOVERY}/settings.html")).unwrap())
+            if !view.url().is_ok_and(|url| url.path() == "/admin") {
+                return Err("NOT_CAMP_WINDOW".into());
+            }
+            show_settings(&view, insets.ok_or("MISSING_SETTINGS_BOUNDS")?)
         }
-        Action::CheckUpdates => {
-            crate::updates::check_from_menu(window.app_handle());
-            window.navigate(Url::parse(&format!("{RECOVERY}/settings.html")).unwrap())
+        Action::HideSettings | Action::CloseSettings => {
+            let Some(panel) = view.get_webview("desktop-settings") else {
+                return Ok(None);
+            };
+            if matches!(action, Action::HideSettings) {
+                panel.hide()
+            } else {
+                panel.close()
+            }
         }
     }
     .map_err(|_| "WINDOW_ACTION_FAILED")?;

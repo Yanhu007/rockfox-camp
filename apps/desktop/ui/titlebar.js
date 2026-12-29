@@ -6,7 +6,7 @@ function installTitlebar(css, macOS, customCaption = true) {
     sheet.replaceSync(css);
     document.adoptedStyleSheets.push(sheet);
   } else {
-    const hintCss = css.indexOf('#campCloseHint');
+    const hintCss = css.indexOf('body[data-camp-settings]');
     if (hintCss >= 0) {
       const sheet = new CSSStyleSheet();
       sheet.replaceSync(css.slice(hintCss));
@@ -22,7 +22,7 @@ function installTitlebar(css, macOS, customCaption = true) {
   let pendingCloseHint = false;
   let closeHintLayer = null;
   let reportFailed = null;
-  const invokeWindowAction = action => window.__TAURI__.core.invoke('window_action', { action });
+  const invokeWindowAction = (action, insets) => window.__TAURI__.core.invoke('window_action', { action, insets });
 
   function showCloseHint() {
     if (!document.body) {
@@ -109,28 +109,91 @@ function installTitlebar(css, macOS, customCaption = true) {
 
   function installDesktopNav(invoke, error, failed) {
     const nav = document.querySelector('.sidebar .primary-nav');
-    if (!nav || nav.querySelector('[data-camp-desktop-nav]')) return;
+    const page = document.querySelector('#pageContent');
+    const column = page?.closest('.app-column');
+    const bar = document.querySelector('.topbar');
+    const tools = bar?.querySelector('.topbar-actions');
+    if (!nav || !column || !tools || nav.querySelector('[data-camp-desktop-nav]')) return;
     const heading = document.createElement('p');
     heading.className = 'nav-label';
     heading.dataset.campDesktopNav = '';
     heading.textContent = '桌面应用';
     nav.append(heading);
 
-    function item(action, text, icon) {
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.className = 'nav-item';
-      button.dataset.campAction = action;
-      button.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${icon}</svg><span>${text}</span>`;
-      button.addEventListener('click', async () => {
-        error.textContent = '';
-        try { await invoke(action); }
-        catch { failed(); }
-      });
-      nav.append(button);
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'nav-item';
+    button.dataset.campAction = 'desktop-settings';
+    button.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg><span>桌面设置</span>';
+    nav.append(button);
+
+    let previous;
+    let open = false;
+    let queue = Promise.resolve();
+    function select(active) {
+      open = active;
+      page.inert = active;
+      tools.inert = active;
+      document.body.toggleAttribute('data-camp-settings', active);
+      button.classList.toggle('active', active);
+      button.setAttribute('aria-current', active ? 'page' : 'false');
+      previous?.classList.toggle('active', !active);
+      previous?.setAttribute('aria-current', active ? 'false' : 'page');
     }
-    item('check-updates', '检查更新', '<path d="M12 3v12m-4-4 4 4 4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>');
-    item('desktop-settings', '桌面设置', '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>');
+    // Serialize creation, resize and dismissal: the native view sits above the Portal DOM.
+    function sync() {
+      queue = queue.then(async () => {
+        if (!open) return invoke('close-settings');
+        if (document.body.classList.contains('sidebar-open') || document.querySelector('#campCloseHint, #drawerLayer:not([hidden])')) {
+          return invoke('hide-settings');
+        }
+        if (!innerWidth || !innerHeight) return;
+        return invoke('desktop-settings', {
+          left: column.getBoundingClientRect().left / innerWidth,
+          top: bar.getBoundingClientRect().bottom / innerHeight,
+        });
+      }).catch(() => {
+        select(false);
+        failed();
+      });
+    }
+    function show() {
+      error.textContent = '';
+      document.body.classList.remove('sidebar-open');
+      if (!open) {
+        previous = nav.querySelector('[data-view].active');
+        select(true);
+      }
+      sync();
+    }
+    function close() {
+      if (!open) return;
+      select(false);
+      sync();
+      button.focus({ preventScroll: true });
+    }
+    window.__campOpenSettings = show;
+    window.__campCloseSettings = close;
+    button.addEventListener('click', show);
+    document.addEventListener('click', event => {
+      if (event.target.closest('.nav-item[data-view], #sidebarSettings')) close();
+    }, true);
+    window.addEventListener('hashchange', close);
+    document.addEventListener('keydown', event => {
+      if (event.key === 'Escape' && !document.querySelector('#campCloseHint, .sidebar-open')) close();
+    });
+    const layout = () => { if (open) sync(); };
+    const resize = new ResizeObserver(layout);
+    resize.observe(column);
+    resize.observe(bar);
+    window.addEventListener('resize', layout);
+    const overlays = new MutationObserver(layout);
+    overlays.observe(document.body, { childList: true, attributes: true, attributeFilter: ['class'] });
+    const drawer = document.querySelector('#drawerLayer');
+    if (drawer) overlays.observe(drawer, { attributes: true, attributeFilter: ['hidden'] });
+    new MutationObserver(() => {
+      if (open && previous?.classList.contains('active')) select(true);
+    }).observe(nav, { subtree: true, attributes: true, attributeFilter: ['class'] });
   }
   function installWindowsControls(bar, invoke, error, failed) {
     const controls = document.createElement('div');

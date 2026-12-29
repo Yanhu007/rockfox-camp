@@ -15,6 +15,8 @@ a { color: #254c3b; font-weight: 600; text-underline-offset: 3px; }
 button:disabled { opacity: .55; cursor: default; }
 .settings { width: min(40em, 87vw); }
 .settings h1 { margin: 18px 0 8px; }
+.settings:has(h1 + #back) { padding-top: 20px; }
+.settings:has(h1 + #back) h1 { display: inline-block; margin: 0 20px 12px 0; font-size: 1.35rem; }
 .settings h2 { font-size: 1.05rem; margin: 0 0 10px; }
 .settings section { margin-top: 18px; padding: 16px 22px; border-radius: 16px; background: #fffdf8; }
 .settings label { cursor: pointer; display: flex; gap: 10px; align-items: center; }

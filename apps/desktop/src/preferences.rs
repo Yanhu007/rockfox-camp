@@ -1,11 +1,17 @@
 use crate::{cli, RECOVERY};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use tauri::{Manager, Url, WebviewWindow};
+use tauri::{Manager, Url, Webview};
 use tauri_plugin_autostart::ManagerExt;
 
 pub fn local(url: &Url) -> bool {
     url.as_str().strip_prefix(RECOVERY) == Some("/settings.html")
+}
+
+pub fn trusted(view: &Webview) -> bool {
+    view.window().label() == "main"
+        && matches!(view.label(), "main" | "desktop-settings")
+        && view.url().is_ok_and(|url| local(&url))
 }
 
 #[derive(Deserialize)]
@@ -26,11 +32,11 @@ pub enum Action {
 
 #[tauri::command]
 pub async fn settings_action(
-    window: WebviewWindow,
+    window: Webview,
     action: Action,
     proof: Option<String>,
 ) -> Result<Value, String> {
-    if window.label() != "main" || !window.url().is_ok_and(|url| local(&url)) {
+    if !trusted(&window) {
         return Err("NOT_SETTINGS_PAGE".into());
     }
     if crate::development(window.app_handle()) {

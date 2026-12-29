@@ -317,7 +317,8 @@ async fn connect(
 }
 
 fn show_main(app: &AppHandle) -> tauri::Result<()> {
-    if let Some(window) = app.get_webview_window("main") {
+    if let Some(view) = app.get_webview("main") {
+        let window = view.window();
         let visible = window.is_visible()?;
         let minimized = window.is_minimized()?;
         if visible && !minimized && window.is_focused()? {
@@ -328,8 +329,8 @@ fn show_main(app: &AppHandle) -> tauri::Result<()> {
             app.set_activation_policy(tauri::ActivationPolicy::Regular)?;
             app.show()?;
         }
-        if !visible && recovery(&window.url()?) {
-            window.navigate(Url::parse(RECOVERY).unwrap())?;
+        if !visible && recovery(&view.url()?) {
+            view.navigate(Url::parse(RECOVERY).unwrap())?;
         }
         if minimized {
             window.unminimize()?;
@@ -343,7 +344,7 @@ fn show_main(app: &AppHandle) -> tauri::Result<()> {
 }
 
 pub(crate) fn hide_main(app: &AppHandle) {
-    if let Some(window) = app.get_webview_window("main") {
+    if let Some(window) = app.get_window("main") {
         if window.hide().is_err() {
             eprintln!("CAMP_WINDOW_HIDE_FAILED");
         }
@@ -365,7 +366,7 @@ fn request_close(app: &AppHandle) {
     }
     #[cfg(any(windows, target_os = "macos"))]
     if app.try_state::<titlebar::Origins>().is_some() {
-        if let Some(window) = app.get_webview_window("main") {
+        if let Some(window) = app.get_webview("main") {
             if window.eval("window.__campShowCloseHint?.()").is_ok() {
                 return;
             }
@@ -557,6 +558,13 @@ pub fn build(
                 .incognito(true)
                 .zoom_hotkeys_enabled(true)
                 .on_navigation(move |url| allowed(url, &handle.state::<Portal>()))
+                .on_page_load(|view, _| {
+                    if let Some(panel) = view.get_webview("desktop-settings") {
+                        if panel.close().is_err() {
+                            eprintln!("CAMP_SETTINGS_CLOSE_FAILED");
+                        }
+                    }
+                })
                 .on_new_window(move |url, _| {
                     if url.scheme() == "https" && links.iter().any(|link| link == url.as_str()) {
                         if open::that_detached(url.as_str()).is_err() {

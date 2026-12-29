@@ -13,6 +13,14 @@ fn wait_for(window: &WebviewWindow, condition: &str) -> Result<()> {
 }
 
 fn wait_until(window: &WebviewWindow, condition: &str, interval: Duration) -> Result<()> {
+    wait_view(
+        &window.get_webview("main").ok_or("Missing main view")?,
+        condition,
+        interval,
+    )
+}
+
+fn wait_view(window: &tauri::Webview, condition: &str, interval: Duration) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
         let (tx, rx) = mpsc::channel();
@@ -346,7 +354,7 @@ fn check(window: &WebviewWindow) -> Result<()> {
     check_caption(window)?;
     rockfox_camp::handle_menu(
         window.app_handle(),
-        &wait_menu(window, "camp.updates", "Camp")?,
+        &wait_menu(window, "camp.preferences", "桌面设置")?,
     );
     wait_for(window, "document.querySelector('#runtime')?.textContent.includes('Node.js') && document.querySelector('#service')?.disabled")?;
     #[cfg(target_os = "macos")]
@@ -372,25 +380,58 @@ fn check(window: &WebviewWindow) -> Result<()> {
         check_portal_caption(window)?;
         wait_for(
             window,
-            r#"['check-updates', 'desktop-settings'].every(action => {
-              const el = document.querySelector(`.sidebar .primary-nav [data-camp-action="${action}"]`);
-              return el && el.getBoundingClientRect().height > 0;
-            })"#,
+            r#"!document.querySelector('[data-camp-action="check-updates"]') &&
+              document.querySelector('.sidebar [data-camp-action="desktop-settings"]')?.getBoundingClientRect().height > 0"#,
         )?;
-        for action in ["desktop-settings", "check-updates"] {
-            window.eval(&format!(
-                "document.querySelector('[data-camp-action=\"{action}\"]').click()"
-            ))?;
-            wait_for(
-                window,
-                "location.pathname === '/settings.html' && document.querySelector('#appVersion')?.textContent.startsWith('当前桌面应用 ')",
-            )?;
-            window.eval("document.querySelector('#back').click()")?;
-            wait_for(
-                window,
-                "location.pathname === '/admin' && document.querySelector('h1')?.textContent.trim() === '总览'",
-            )?;
+        window.eval("window.originalPortal = location.href; document.querySelector('[data-camp-action=\"desktop-settings\"]').click()")?;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let panel = loop {
+            if let Some(panel) = window.get_webview("desktop-settings") {
+                break panel;
+            }
+            if Instant::now() >= deadline {
+                return Err("Missing desktop settings panel".into());
+            }
+            thread::sleep(Duration::from_millis(50));
+        };
+        wait_view(
+            &panel,
+            "document.querySelector('#appVersion')?.textContent.startsWith('当前桌面应用 ') && document.querySelector('#checkApp').textContent === '检查更新' && document.querySelector('#runtime').textContent.includes('Node.js')",
+            Duration::from_millis(100),
+        )?;
+        wait_for(window, "location.href === window.originalPortal && document.querySelector('#pageContent').inert")?;
+        let size = window.inner_size()?;
+        let offset = panel.position()?.to_logical::<f64>(window.scale_factor()?);
+        if offset.x < 100.0 || (offset.y - 48.0).abs() > 1.0 {
+            return Err(format!("Settings overlap navigation or caption: {offset:?}").into());
         }
+        window.set_size(tauri::LogicalSize::new(390.0, 640.0))?;
+        wait_view(
+            &panel,
+            "innerWidth >= 388 && innerWidth <= 392 && document.documentElement.scrollWidth <= innerWidth",
+            Duration::from_millis(100),
+        )?;
+        window.set_size(size)?;
+        wait_view(&panel, "innerWidth > 392", Duration::from_millis(100))?;
+        panel.eval("document.querySelector('#back').click()")?;
+        wait_for(window, "location.href === window.originalPortal && !document.querySelector('#pageContent').inert")?;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while window.get_webview("desktop-settings").is_some() {
+            if Instant::now() >= deadline {
+                return Err("Settings panel did not close".into());
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        let menu = window.state::<Mutex<Menu<Wry>>>().lock().unwrap().clone();
+        assert!(menu.get("camp.updates").is_none());
+        let settings = menu
+            .get("camp.preferences")
+            .ok_or("Missing desktop settings")?;
+        assert_eq!(settings.as_menuitem().unwrap().text()?, "桌面设置…");
+        rockfox_camp::handle_menu(window.app_handle(), settings.id().as_ref());
+        wait_for(window, "location.href === window.originalPortal && document.querySelector('#pageContent').inert")?;
+        window.eval("document.querySelector('.nav-item[data-view=\"overview\"]').click()")?;
+        wait_for(window, "!document.querySelector('#pageContent').inert && document.querySelector('.nav-item[data-view=\"overview\"]').classList.contains('active')")?;
     }
     #[cfg(target_os = "macos")]
     {
@@ -428,7 +469,10 @@ fn check(window: &WebviewWindow) -> Result<()> {
     wait_for(window, "!document.querySelector('#campCloseHint')")?;
     wait_visible(window, true)?;
     trigger_close(window)?;
-    wait_for(window, "!!document.querySelector('[data-close-hint=\"confirm\"]')")?;
+    wait_for(
+        window,
+        "!!document.querySelector('[data-close-hint=\"confirm\"]')",
+    )?;
     window.eval("document.querySelector('[data-close-hint=\"confirm\"]').click()")?;
     wait_visible(window, false)?;
     #[cfg(target_os = "macos")]
