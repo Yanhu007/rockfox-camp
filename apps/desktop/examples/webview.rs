@@ -380,7 +380,7 @@ fn check(window: &WebviewWindow) -> Result<()> {
         window.eval("document.querySelector('[data-camp-action=\"desktop-settings\"]').click()")?;
         wait_for(
             window,
-            "location.pathname === '/settings.html' && document.querySelector('#appVersion')?.textContent.startsWith('当前桌面应用 ')",
+            "location.pathname === '/settings.html' && document.querySelector('#appVersion')?.textContent.startsWith('当前桌面应用 ') && !document.querySelector('#back')?.hidden",
         )?;
         window.eval("document.querySelector('#back').click()")?;
         wait_for(
