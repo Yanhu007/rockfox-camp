@@ -12,6 +12,8 @@
 
 **CDN 预览：** `node scripts/production/cdn.mjs --dry-run` 离线列出 `rockfoxai-cdn` 桶内 Camp 正式版的公开 URL，不读取历史、不删除。真正上传只在 `production-cdn` 作业用 [Infisical OIDC](release-and-updates.md#infisical-与-r2) 授权，逐件核对后写入并回读 `apps/camp/production/latest.json`，然后[只保留当前和上一成功版本](release-and-updates.md#r2-版本目录与清理)。清理以源站逐键回读和 `CDN retention` 日志为准，不以公网缓存命中判断。
 
+**发布性能：** [实测基线及分阶段方案](release-performance.md)按实际 Runner 占用计时，不计机器排队。Windows 双架构在签名前构建阶段打包未签名 NSIS 安装器，当场完成完整实装、升级、回滚验收并生成原生依赖清单，连同主程序和运行时一起纳入来源证明；`sign-windows` 完成批签并逐件 SignTool 验签（应用、卸载器、安装器）后，直接生成最终收据与清单并进入汇总、GitHub Release 和 CDN，不再在签后另起 `verify-windows` 作业。
+
 ## CLI 独立候选包
 
 在根目录依次执行 `npm run pack:cli` 和 `npm run verify:cli`。第一步校验源文件，将运行模块、Portal、说明和许可打入 `dist/rockfox-camp-cli-<version>.tgz`。第二步在临时全局前缀中实际安装同一个包，核对 `rockfox-camp` 单一命令、离线状态、模拟服务、管理页面及七个客户端目录项（包含 Claude Code），并验证卸载保留私有数据。自定义输出目录用 `npm run pack:cli -- --out DIR`，验证时用 `npm run verify:cli -- ARCHIVE`。这些命令不发布 npm 包或修改正式服务。

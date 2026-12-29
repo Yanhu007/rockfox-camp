@@ -162,7 +162,7 @@ Windows 项目仅存 `CERTUM_EMAIL`、`CERTUM_CERT_SHA256`，后者对应 GitHub
 | 手动网关检查 | [Gateway Checks](../.github/workflows/ci.yml) 仅接受手动触发，可选单个系统或全部系统。只读，不申请签名或发布权限，不构建桌面安装包，不是发版前置。 |
 | 标签构建 | `prepare` 运行发布回归，并通过 `pack:cli` 生成一次当前 `.tgz` 与 `.camp.json`。四个原生目标均核对 CPU 架构，执行 `stage:desktop:from-cli`、Rust 测试和桌面窗口验收；Windows 另测 PowerShell 与 ACL。随后正式封装并验证签名安装包，不再另外申请一批机器制作未签名候选。历史升级基线在独立目录，仅作输入。 |
 | 原生装配 | 拆开 [Tauri 编译与封装](https://v2.tauri.app/distribute/#bundling)。无密钥作业生成目标程序、运行资源、逐文件摘要和来源证明；受保护步骤只接收已核验的本批输入。正式路径缺签名或公证即失败，不能回退到日常 `--no-sign`。 |
-| 签后验收 | 在对应架构 GitHub 托管机用 `verify:cli`、`verify:bundle -- --signed --upgrade-from …` 验收最终字节。核对主程序、内置 Node、Windows 原生库、Broker 装载、Portal、双顺序混装与共享服务回退。这不替代单独的旧签名 App → 新签名 App 覆盖升级验收。 |
+| 签前/签后验收 | Windows 双架构在无密钥构建阶段打包未签名 NSIS 安装器，用 `verify:cli`、`verify:bundle -- --upgrade-from …` 完成主程序、内置 Node、原生库、Broker 装载、Portal、双顺序混装、共享服务升级与回滚验收，并产出原生依赖清单随来源证明交给 `sign-windows`；`sign-windows` 签署并逐件用 SignTool 验签应用、卸载器与安装器后，直接产出最终收据和清单进入汇总与发布。macOS 双架构在签名、公证与装订后于同机执行 `verify:bundle -- --signed --upgrade-from …`。这不替代单独的旧签名 App → 新签名 App 覆盖升级验收。 |
 | 汇总 | [实装记录](../test/verify-desktop-package.mjs)和[依赖清单](../scripts/inventory.mjs)只取完整作业成功的结果。检查再分发许可、签名与时间戳、公证和装订结果、SHA-256、来源证明及恢复说明。 |
 
 **复用同一套平台签名认证，单独限定 Camp 的使用权限。**
