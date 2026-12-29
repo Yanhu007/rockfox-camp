@@ -75,7 +75,9 @@ pub async fn settings_action(
                 if id.len() != 36 || !id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') {
                     return Err("SERVER_INSTANCE_CHANGED".into());
                 }
-                command(&["stop", "--instance", id, "--confirm"])
+                let result = command(&["stop", "--instance", id, "--confirm"])?;
+                window.state::<crate::Portal>().clear();
+                Ok(result)
             }
             action => {
                 let verb = match action {

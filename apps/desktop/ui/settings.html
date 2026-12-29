@@ -3,66 +3,199 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#171a17">
+  <meta name="color-scheme" content="light">
   <title>桌面设置 · Rockfox Camp</title>
-  <link rel="stylesheet" href="recovery.css">
+  <link rel="stylesheet" href="settings.css">
   <script src="settings.js" defer></script>
 </head>
 <body>
-  <main class="settings">
-    <header><img src="camp.svg" width="36" height="36" alt="">Rockfox Camp</header>
-    <h1>桌面设置</h1>
-    <p id="message" role="status" aria-live="polite">正在检查本机设置…</p>
-    <section id="appUpdates" aria-labelledby="updateTitle">
-      <h2 id="updateTitle">版本更新</h2>
-      <p id="appVersion"></p>
-      <p id="installResult" hidden></p>
-      <p id="updateMessage" role="status" aria-live="polite">正在读取更新状态…</p>
-      <progress id="downloadProgress" aria-label="下载应用更新" max="100" hidden></progress>
-      <div class="actions">
-        <button id="checkApp" disabled>检查更新</button>
-        <button id="downloadApp" class="primary" hidden>下载更新</button>
-        <button id="installApp" class="primary" aria-describedby="updateMessage" hidden>重启并更新</button>
-        <button id="laterApp" hidden>稍后提醒</button>
-        <button id="recoverApp" hidden>重新下载当前版本</button>
+  <svg class="icon-sprite" aria-hidden="true">
+    <symbol id="icon-grid" viewBox="0 0 24 24"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"/></symbol>
+    <symbol id="icon-link" viewBox="0 0 24 24"><path d="M10.5 13.5a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1.7 1.7M13.5 10.5a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1.7-1.7"/></symbol>
+    <symbol id="icon-box" viewBox="0 0 24 24"><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9zM4.3 7.7 12 12l7.7-4.3M12 12v9"/></symbol>
+    <symbol id="icon-terminal" viewBox="0 0 24 24"><path d="m5 7 4 4-4 4M11 17h8M3 3h18v18H3z"/></symbol>
+    <symbol id="icon-gauge" viewBox="0 0 24 24"><path d="M4.2 18a9 9 0 1 1 15.6 0M12 12l4-4M7 18h10"/></symbol>
+    <symbol id="icon-activity" viewBox="0 0 24 24"><path d="M3 12h4l2.2-6 4.2 12 2.4-6H21"/></symbol>
+    <symbol id="icon-sliders" viewBox="0 0 24 24"><path d="M4 7h8M16 7h4M4 17h4M12 17h8M12 4v6M8 14v6"/></symbol>
+    <symbol id="icon-refresh" viewBox="0 0 24 24"><path d="M20 7v5h-5M4 17v-5h5M18.5 9A7 7 0 0 0 6.2 6.2L4 9M5.5 15A7 7 0 0 0 17.8 17.8L20 15"/></symbol>
+    <symbol id="icon-shield" viewBox="0 0 24 24"><path d="m12 3 8 3v5c0 5-3.4 8.2-8 10-4.6-1.8-8-5-8-10V6zM9 12l2 2 4-4"/></symbol>
+    <symbol id="icon-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
+    <symbol id="icon-arrow-left" viewBox="0 0 24 24"><path d="M19 12H5M11 6l-6 6 6 6"/></symbol>
+    <symbol id="icon-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7h.01"/></symbol>
+    <symbol id="icon-desktop" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></symbol>
+  </svg>
+
+  <div class="app-shell">
+    <aside class="sidebar" id="sidebar" aria-label="主导航">
+      <div class="brand">
+        <img class="brand-mark" src="camp.svg" width="36" height="36" alt="">
+        <div><strong>Camp</strong><small>个人 AI 工作台</small></div>
+        <span class="environment-tag" id="sidebarVersion">0.1</span>
       </div>
-      <label><input id="autoDownload" type="checkbox" aria-describedby="downloadHint" disabled> 自动下载更新</label>
-      <p id="downloadHint">自动下载不会安装。确认更新后，应用和本机服务一起更新，已停止的服务保持停止。</p>
-    </section>
-    <section>
-      <h2>登录时</h2>
-      <label><input type="checkbox" id="service" aria-describedby="serviceHint" disabled> 启动本机服务</label>
-      <p id="serviceHint"></p>
-      <label><input type="checkbox" id="menu" aria-describedby="menuHint" disabled> 显示系统菜单</label>
-      <p id="menuHint"></p>
-    </section>
-    <section>
-      <h2>本机服务</h2>
-      <p id="state"></p>
-      <div class="actions">
-        <button id="update" hidden>切换本机服务版本</button>
-        <button id="rollback" hidden>预览回退</button>
-        <button id="repair" hidden>修复服务副本</button>
-        <button id="stop" hidden>停止服务</button>
-      </div>
-      <div id="plan" role="group" aria-label="确认服务操作" hidden>
-        <p id="impact"></p>
-        <div class="actions">
-          <button id="cancel" aria-describedby="impact">取消</button>
-          <button id="apply" aria-describedby="impact" class="primary">确认执行</button>
+
+      <nav class="primary-nav">
+        <p class="nav-label">工作台</p>
+        <button type="button" class="nav-item" data-portal-view="overview">
+          <svg aria-hidden="true"><use href="#icon-grid"></use></svg><span>总览</span>
+        </button>
+        <button type="button" class="nav-item" data-portal-view="connections">
+          <svg aria-hidden="true"><use href="#icon-link"></use></svg><span>供应商连接</span>
+        </button>
+        <button type="button" class="nav-item" data-portal-view="models">
+          <svg aria-hidden="true"><use href="#icon-box"></use></svg><span>模型目录</span>
+        </button>
+        <button type="button" class="nav-item" data-portal-view="clients">
+          <svg aria-hidden="true"><use href="#icon-terminal"></use></svg><span>客户端接入</span>
+        </button>
+        <p class="nav-label">运行</p>
+        <button type="button" class="nav-item" data-portal-view="usage">
+          <svg aria-hidden="true"><use href="#icon-gauge"></use></svg><span>用量与配额</span>
+        </button>
+        <button type="button" class="nav-item" data-portal-view="diagnostics">
+          <svg aria-hidden="true"><use href="#icon-activity"></use></svg><span>请求诊断</span>
+        </button>
+        <button type="button" class="nav-item" data-portal-view="settings">
+          <svg aria-hidden="true"><use href="#icon-sliders"></use></svg><span>系统信息</span>
+        </button>
+        <p class="nav-label" data-camp-desktop-nav>桌面应用</p>
+        <button type="button" class="nav-item active" aria-current="page">
+          <svg aria-hidden="true"><use href="#icon-desktop"></use></svg><span>桌面设置</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-bottom">
+        <div class="loopback-card">
+          <div class="loopback-head">
+            <span class="pulse-dot" id="sidebarPulse"></span>
+            <span>本机服务</span>
+            <svg aria-hidden="true"><use href="#icon-shield"></use></svg>
+          </div>
+          <strong id="sidebarStatus">检测中…</strong>
+          <small>仅本机可访问 · 独立配置页</small>
+        </div>
+        <div class="sidebar-foot">
+          <img class="brand-mark" src="rockfox.svg" width="30" height="30" alt="">
+          <div><strong>Rockfox</strong><small>无云端数据同步</small></div>
         </div>
       </div>
-    </section>
-    <section>
-      <h2>运行依赖</h2>
-      <p id="runtime"></p>
-      <p id="github"></p>
-      <a id="getCli" href="https://cli.github.com/" target="_blank" rel="noopener noreferrer" hidden>前往 GitHub CLI 官方安装页 ↗</a>
-      <p id="broker"></p>
-    </section>
-    <div class="actions">
-      <a href="index.html" id="back">返回工作台</a>
-      <button id="refresh">重新检测</button>
+    </aside>
+    <button type="button" class="sidebar-overlay" id="sidebarOverlay" aria-label="关闭导航"></button>
+
+    <div class="app-column">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button type="button" class="icon-button mobile-menu" id="mobileMenu" aria-label="打开导航">
+            <svg aria-hidden="true"><use href="#icon-menu"></use></svg>
+          </button>
+          <strong class="console-host"><img src="camp.svg" width="24" height="24" alt="">Rockfox Camp</strong>
+        </div>
+        <div class="topbar-actions">
+          <button type="button" class="button back-button" id="back">
+            <svg aria-hidden="true"><use href="#icon-arrow-left"></use></svg><span id="backLabel">返回工作台</span>
+          </button>
+          <button type="button" class="button icon-only" id="refresh" aria-label="重新检测" title="重新检测">
+            <svg aria-hidden="true"><use href="#icon-refresh"></use></svg>
+          </button>
+        </div>
+      </header>
+
+      <main class="page settings" id="pageContent">
+        <div class="page-header">
+          <h1>桌面设置</h1>
+        </div>
+
+        <div class="status-banner">
+          <svg aria-hidden="true"><use href="#icon-info"></use></svg>
+          <p id="message" role="status" aria-live="polite">正在检查本机设置…</p>
+        </div>
+
+        <div class="settings-grid">
+          <div class="settings-col">
+            <section class="panel" id="appUpdates" aria-labelledby="updateTitle">
+              <div class="panel-header">
+                <h2 id="updateTitle">版本更新</h2>
+                <p class="version-pill" id="appVersion"></p>
+              </div>
+              <div class="panel-body">
+                <p id="installResult" hidden></p>
+                <p id="updateMessage" role="status" aria-live="polite">正在读取更新状态…</p>
+                <progress id="downloadProgress" aria-label="下载应用更新" max="100" hidden></progress>
+                <div class="settings-actions">
+                  <button type="button" id="checkApp" disabled>检查更新</button>
+                  <button type="button" id="downloadApp" class="primary" hidden>下载更新</button>
+                  <button type="button" id="installApp" class="primary" aria-describedby="updateMessage" hidden>重启并更新</button>
+                  <button type="button" id="laterApp" hidden>稍后提醒</button>
+                  <button type="button" id="recoverApp" hidden>重新下载当前版本</button>
+                </div>
+                <div class="setting-divider"></div>
+                <div class="check-row">
+                  <label><input id="autoDownload" type="checkbox" aria-describedby="downloadHint" disabled> 自动下载更新</label>
+                  <p id="downloadHint">自动下载不会安装。确认更新后，应用和本机服务一起更新，已停止的服务保持停止。</p>
+                </div>
+              </div>
+            </section>
+
+            <section class="panel" aria-labelledby="loginTitle">
+              <div class="panel-header">
+                <h2 id="loginTitle">登录时</h2>
+              </div>
+              <div class="panel-body">
+                <div class="check-row">
+                  <label><input type="checkbox" id="service" aria-describedby="serviceHint" disabled> 启动本机服务</label>
+                  <p id="serviceHint"></p>
+                </div>
+                <div class="check-row">
+                  <label><input type="checkbox" id="menu" aria-describedby="menuHint" disabled> 显示系统菜单</label>
+                  <p id="menuHint"></p>
+                </div>
+              </div>
+            </section>
+          </div>
+
+          <div class="settings-col">
+            <section class="panel" aria-labelledby="serviceTitle">
+              <div class="panel-header">
+                <h2 id="serviceTitle">本机服务</h2>
+                <span class="status-badge" id="serviceBadge">检测中</span>
+              </div>
+              <div class="panel-body">
+                <p id="state"></p>
+                <div class="settings-actions">
+                  <button type="button" id="update" hidden>切换本机服务版本</button>
+                  <button type="button" id="rollback" hidden>预览回退</button>
+                  <button type="button" id="repair" hidden>修复服务副本</button>
+                  <button type="button" id="stop" hidden>停止服务</button>
+                </div>
+                <div id="plan" role="group" aria-label="确认服务操作" hidden>
+                  <p id="impact"></p>
+                  <div class="settings-actions">
+                    <button type="button" id="cancel" aria-describedby="impact">取消</button>
+                    <button type="button" id="apply" aria-describedby="impact" class="primary">确认执行</button>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <section class="panel" aria-labelledby="depsTitle">
+              <div class="panel-header">
+                <h2 id="depsTitle">运行依赖</h2>
+              </div>
+              <div class="panel-body">
+                <div class="dep-list">
+                  <div class="dep-item"><p id="runtime"></p></div>
+                  <div class="dep-item">
+                    <p id="github"></p>
+                    <a id="getCli" href="https://cli.github.com/" target="_blank" rel="noopener noreferrer" hidden>前往 GitHub CLI 官方安装页 ↗</a>
+                  </div>
+                  <div class="dep-item"><p id="broker"></p></div>
+                </div>
+              </div>
+            </section>
+          </div>
+        </div>
+      </main>
     </div>
-  </main>
+  </div>
 </body>
 </html>

@@ -129,7 +129,6 @@ function installTitlebar(css, macOS, customCaption = true) {
       });
       nav.append(button);
     }
-    item('check-updates', '检查更新', '<path d="M12 3v12m-4-4 4 4 4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>');
     item('desktop-settings', '桌面设置', '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>');
   }
   function installWindowsControls(bar, invoke, error, failed) {
@@ -227,7 +226,7 @@ function installTitlebar(css, macOS, customCaption = true) {
     const toggle = document.querySelector('#mobileMenu');
     const left = bar.querySelector('.topbar-left');
     const tools = bar.querySelector('.topbar-actions');
-    const refresh = document.querySelector('#refreshButton');
+    const refresh = document.querySelector('#refreshButton, #refresh');
     if (!toggle || !left || !tools || !refresh) return;
     const tag = document.querySelector('.sidebar .environment-tag');
     if (tag) left.querySelector('.console-host')?.append(tag);

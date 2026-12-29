@@ -66,16 +66,19 @@ pub enum Action {
     Close,
     DesktopSettings,
     CheckUpdates,
+    OpenPortal,
 }
 
 #[tauri::command]
-pub async fn window_action(window: WebviewWindow, action: Action) -> Result<Option<bool>, String> {
+pub async fn window_action(
+    window: WebviewWindow,
+    action: Action,
+    view: Option<String>,
+) -> Result<Option<bool>, String> {
     // A port authorized earlier in this process may no longer own the active Portal.
-    if window.label() != "main"
-        || !window
-            .url()
-            .is_ok_and(|url| allowed(&url, &window.state::<Portal>()))
-    {
+    let current_url = window.url().map_err(|_| "NOT_CAMP_WINDOW")?;
+    let portal = window.state::<Portal>();
+    if window.label() != "main" || !allowed(&current_url, &portal) {
         return Err("NOT_CAMP_WINDOW".into());
     }
     let maximized = || window.is_maximized().map_err(|_| "WINDOW_STATE_FAILED");
@@ -106,11 +109,17 @@ pub async fn window_action(window: WebviewWindow, action: Action) -> Result<Opti
         #[cfg(windows)]
         Action::Close => window.close(),
         Action::DesktopSettings => {
+            portal.remember_from_url(&current_url);
             window.navigate(Url::parse(&format!("{RECOVERY}/settings.html")).unwrap())
         }
         Action::CheckUpdates => {
+            portal.remember_from_url(&current_url);
             crate::updates::check_from_menu(window.app_handle());
             window.navigate(Url::parse(&format!("{RECOVERY}/settings.html")).unwrap())
+        }
+        Action::OpenPortal => {
+            let target = portal.target_url(view.as_deref());
+            window.navigate(target)
         }
     }
     .map_err(|_| "WINDOW_ACTION_FAILED")?;

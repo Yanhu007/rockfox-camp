@@ -28,7 +28,103 @@ struct Endpoint {
 }
 
 #[derive(Default)]
-struct Portal(Mutex<Option<Endpoint>>);
+struct PortalState {
+    endpoint: Option<Endpoint>,
+    last_fragment: Option<String>,
+}
+
+#[derive(Default)]
+pub(crate) struct Portal(Mutex<PortalState>);
+
+const PORTAL_VIEWS: &[&str] = &[
+    "overview",
+    "connections",
+    "models",
+    "clients",
+    "usage",
+    "diagnostics",
+    "settings",
+];
+
+fn valid_portal_fragment(fragment: &str) -> bool {
+    let base = fragment.split('?').next().unwrap_or("");
+    PORTAL_VIEWS.contains(&base)
+        && fragment.len() <= 80
+        && fragment
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'?' | b'=' | b'&'))
+}
+
+impl Portal {
+    pub(crate) fn set(&self, endpoint: Endpoint) -> Result<(), String> {
+        let mut state = self.0.lock().map_err(|_| "CONTROL_CONNECTION_FAILED")?;
+        state.endpoint = Some(endpoint);
+        Ok(())
+    }
+
+    pub(crate) fn clear(&self) {
+        if let Ok(mut state) = self.0.lock() {
+            state.endpoint = None;
+            state.last_fragment = None;
+        }
+    }
+
+    pub(crate) fn take_if_instance_changed(&self, instance_id: Option<&String>) -> bool {
+        self.0.lock().is_ok_and(|mut state| {
+            if state
+                .endpoint
+                .as_ref()
+                .is_some_and(|p| Some(&p.instance) != instance_id)
+            {
+                state.endpoint = None;
+                state.last_fragment = None;
+                true
+            } else {
+                false
+            }
+        })
+    }
+
+    pub(crate) fn endpoint_url(&self) -> Option<Url> {
+        self.0
+            .lock()
+            .ok()
+            .and_then(|state| state.endpoint.as_ref().map(|p| p.url.clone()))
+    }
+
+    pub(crate) fn remember_from_url(&self, url: &Url) {
+        let Ok(mut state) = self.0.lock() else {
+            return;
+        };
+        let Some(endpoint) = state.endpoint.as_ref() else {
+            return;
+        };
+        let mut page = url.clone();
+        page.set_fragment(None);
+        if page != endpoint.url {
+            return;
+        }
+        state.last_fragment = url
+            .fragment()
+            .filter(|f| valid_portal_fragment(f))
+            .map(ToOwned::to_owned);
+    }
+
+    pub(crate) fn target_url(&self, view: Option<&str>) -> Url {
+        let Ok(state) = self.0.lock() else {
+            return Url::parse(RECOVERY).unwrap();
+        };
+        let Some(endpoint) = state.endpoint.as_ref() else {
+            return Url::parse(RECOVERY).unwrap();
+        };
+        let mut url = endpoint.url.clone();
+        let fragment = view
+            .filter(|v| PORTAL_VIEWS.contains(v))
+            .or(state.last_fragment.as_deref());
+        url.set_fragment(fragment);
+        url
+    }
+}
 
 pub(crate) struct CloseHint {
     path: Option<PathBuf>,
@@ -108,8 +204,9 @@ fn allowed(url: &Url, portal: &Portal) -> bool {
     }
     let mut page = url.clone();
     page.set_fragment(None);
-    portal.0.lock().is_ok_and(|allowed| {
-        allowed
+    portal.0.lock().is_ok_and(|state| {
+        state
+            .endpoint
             .as_ref()
             .is_some_and(|endpoint| endpoint.url == page)
     })
@@ -307,11 +404,7 @@ async fn connect(
     }
     #[cfg(any(windows, target_os = "macos"))]
     titlebar::authorize(&window, &url)?;
-    *window
-        .state::<Portal>()
-        .0
-        .lock()
-        .map_err(|_| "CONTROL_CONNECTION_FAILED")? = Some(endpoint);
+    window.state::<Portal>().set(endpoint)?;
     window.navigate(url).map_err(|_| "PORTAL_UNAVAILABLE")?;
     Ok(None)
 }
@@ -602,8 +695,24 @@ mod tests {
         let mut reply = json!({"ok":true, "version":1, "data":{
             "status":"running", "protocol":1, "instanceId":"test", "operations":["overview"], "url":"http://127.0.0.1:18189"
         }});
-        *portal.0.lock().unwrap() = Some(portal_url(&reply).unwrap());
+        portal.set(portal_url(&reply).unwrap()).unwrap();
         assert!(allowed(&url, &portal));
+        portal.remember_from_url(&url);
+        assert_eq!(
+            portal.target_url(None).as_str(),
+            "http://127.0.0.1:18189/admin#clients"
+        );
+        assert_eq!(
+            portal.target_url(Some("usage")).as_str(),
+            "http://127.0.0.1:18189/admin#usage"
+        );
+        assert_eq!(
+            portal.target_url(Some("javascript:alert(1)")).as_str(),
+            "http://127.0.0.1:18189/admin#clients"
+        );
+        portal.clear();
+        assert!(recovery(&portal.target_url(Some("usage"))));
+        portal.set(portal_url(&reply).unwrap()).unwrap();
         for other in [
             "http://127.0.0.1:18189/admin/api/state",
             "http://127.0.0.1:18190/admin",

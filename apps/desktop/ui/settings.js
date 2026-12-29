@@ -23,9 +23,20 @@ const labels = {
 };
 const describe = code => labels[code] ?? '操作未完成，请重新检测并检查本机安装和权限。';
 const actions = ['stop', 'repair', 'update', 'rollback'];
+const portalNavItems = [...document.querySelectorAll('[data-portal-view]')];
 let pending;
 let info;
 let settingsBusy = false;
+
+async function openPortal(view = null) {
+  if (settingsBusy || updateView?.phase === 'installing') return;
+  document.body.classList.remove('sidebar-open');
+  try {
+    await window.__TAURI__.core.invoke('window_action', { action: 'open-portal', view });
+  } catch {
+    location.href = 'index.html';
+  }
+}
 
 function lock(busy) {
   settingsBusy = busy;
@@ -35,6 +46,7 @@ function lock(busy) {
   for (const id of ['menu', 'service']) element(id).disabled = blocked || element(id).dataset.available !== 'yes';
   for (const id of ['apply', 'cancel']) element(id).disabled = busy;
   element('back').hidden = busy || installing;
+  for (const item of portalNavItems) item.disabled = busy || installing;
   lockUpdates();
 }
 
@@ -72,6 +84,19 @@ async function refresh(message = '', origin) {
     ? '仅显示托盘或菜单栏图标，不弹出窗口，也不启动服务。' : describe(menu.reason));
   element('state').textContent = !info ? describe(doctor.reason) : running ? `运行中 · ${info.serverVersion ? `版本 ${info.serverVersion} · ` : ''}${info.active} 个活跃请求`
     : stopped ? '已停止。返回工作台后可以启动。' : '正在切换版本，请稍后重新检测。';
+  const badge = element('serviceBadge');
+  badge.className = `status-badge ${running ? 'running' : 'warning'}`;
+  badge.textContent = !info ? '未检测到' : running ? '运行中' : stopped ? '已停止' : '切换中';
+  const pulse = element('sidebarPulse');
+  pulse.className = `pulse-dot ${running ? 'running' : 'stopped'}`;
+  element('sidebarStatus').textContent = !info ? '未连接' : running
+    ? `运行中${info.serverVersion ? ` · v${info.serverVersion}` : ''}` : stopped ? '已停止' : '正在切换版本';
+  element('backLabel').textContent = running ? '返回工作台' : '返回启动页';
+  for (const item of portalNavItems) {
+    item.dataset.portalOffline = String(!running);
+    item.title = running ? '' : '本机服务已停止，点击返回启动页';
+  }
+  if (info?.version) element('sidebarVersion').textContent = info.version;
   element('repair').hidden = !stopped || !(managed || ['RUNTIME_DAMAGED', 'M365_BROKER_NOT_INSTALLED'].includes(service.reason));
   element('update').hidden = element('rollback').hidden = !running || !managed;
   element('stop').hidden = !running;
@@ -129,10 +154,21 @@ for (const id of actions) element(id).onclick = () => preview(id);
 element('apply').onclick = () => execute(pending.action, pending.proof);
 element('cancel').onclick = () => refresh('已取消，未执行更改。', pending.action);
 element('refresh').onclick = () => refresh('已重新检测。', 'refresh');
+element('back').onclick = () => openPortal();
+for (const item of portalNavItems) {
+  item.onclick = () => openPortal(item.dataset.portalView);
+}
+element('mobileMenu').onclick = () => document.body.classList.toggle('sidebar-open');
+element('sidebarOverlay').onclick = () => document.body.classList.remove('sidebar-open');
 document.addEventListener('keydown', event => {
-  if (event.key !== 'Escape' || event.isComposing || !pending || element('cancel').disabled) return;
-  event.preventDefault();
-  element('cancel').click();
+  if (event.key !== 'Escape' || event.isComposing) return;
+  if (pending && !element('cancel').disabled) {
+    event.preventDefault();
+    element('cancel').click();
+  } else if (document.body.classList.contains('sidebar-open')) {
+    event.preventDefault();
+    document.body.classList.remove('sidebar-open');
+  }
 });
 
 const updateProblems = {
