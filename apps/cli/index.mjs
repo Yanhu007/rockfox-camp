@@ -6,6 +6,7 @@ import { ProxyError, stateDirectory } from '../../state.mjs';
 import { openDefaultBrowser } from '../../githubAccounts.mjs';
 import { CONTROL_VERSION, PORTAL_PAGES } from '../../packages/contracts/operations.mjs';
 import { callCamp } from '../../packages/control-client/index.mjs';
+import { telemetryRelease } from '../../packages/server/telemetry.mjs';
 import { restartService, serviceStatus, startService, stopService } from '../../packages/bootstrap/service.mjs';
 import { applyRuntimeChange, planRuntimeChange, planRuntimeRepair, repairRuntime } from '../../packages/bootstrap/transition.mjs';
 import { setServiceStartup, startupStatus } from '../../packages/bootstrap/startup.mjs';
@@ -148,6 +149,23 @@ export const commands = {
       : `登录后启动服务：${s.enabled ? '开启' : '关闭'}`,
   },
   portal: { help: `在浏览器打开工作台，页面：${PORTAL_PAGES.join(', ')}`, flags: 'page print-url', run: portal },
+  telemetry: {
+    help: '查看 Camp 基础使用统计；--set on|off 开关，--example 查看示例', flags: 'set example',
+    ops: ['telemetry.status', 'telemetry.set'],
+    async run({ values, call }) {
+      if (values.set === undefined) {
+        const status = await call('telemetry.status');
+        return values.example ? status.example : status;
+      }
+      if (values.example || !['on', 'off'].includes(values.set)) throw new ProxyError('INVALID_ARGUMENT', 400);
+      return call('telemetry.set', { enabled: values.set === 'on' });
+    },
+    format: data => data.product_id ? JSON.stringify(data, null, 2) : [
+      `发送 Camp 基础使用统计：${data.enabled ? '已开启' : '已关闭'}`,
+      data.issue ? ERROR_LABELS[data.issue] : '仅统计启用、活跃、系统和版本。不发送账户、对话、模型调用或设备标识。',
+      '查看示例：rockfox-camp telemetry --example',
+    ].join('\n'),
+  },
   ...overviewCommands,
   ...accountCommands,
   ...modelCommands,
@@ -156,7 +174,13 @@ export const commands = {
   ...diagnosticCommands,
 };
 
-const booleanFlags = new Set(['json', 'no-input', 'help', 'print-url', 'confirm', 'refresh',
+for (const [name, command] of Object.entries(commands)) {
+  if (!['version', 'telemetry', 'status', 'stop', 'service status', 'doctor', 'health', 'models test'].includes(name)) {
+    commands[name] = { ...command, ops: [...(command.ops ?? []), 'telemetry.activity'] };
+  }
+}
+
+const booleanFlags = new Set(['json', 'no-input', 'help', 'example', 'print-url', 'confirm', 'refresh',
   'plan', 'allow-replace', 'allow-restart', 'no-launch', 'wait', 'all', 'key-stdin', 'force']);
 const globalFlags = ['port', 'json', 'no-input', 'help'];
 
@@ -277,6 +301,14 @@ export async function runManagement(args) {
     }
     const output = json ? JSON.stringify({ version: CONTROL_VERSION, ok: true, data }) : (spec.format ?? human)(data);
     stdout.write(`${output}\n`);
+    if (interactive && stdout.isTTY && spec.ops?.includes('telemetry.activity') && telemetryRelease(manifest, process.env)) {
+      await callCamp('telemetry.activity', { entry: 'cli', version: manifest.version, arch: process.arch },
+        { ...options, timeout: 1000 }).catch(error => {
+        if (!['SERVER_NOT_RUNNING', 'UNKNOWN_OPERATION', 'TELEMETRY_UNAVAILABLE'].includes(error.code)) {
+          stderr.write('未能记录本次活跃，命令结果不受影响。\n');
+        }
+      });
+    }
     return 0;
   } catch (cause) {
     const error = cause instanceof ProxyError ? cause

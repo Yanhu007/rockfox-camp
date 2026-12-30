@@ -5,6 +5,7 @@ import { dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { CLI_PACKAGE, describePayload, isPayloadFile } from '../packages/bootstrap/payload.mjs';
 import { recordArtifact } from './release.mjs';
+import { releaseRun } from './production/identity.mjs';
 import source from '../package.json' with { type: 'json' };
 
 const { values } = parseArgs({ options: { out: { type: 'string', default: 'dist' }, revision: { type: 'string' } } });
@@ -39,6 +40,10 @@ try {
     await writeFile(dest, text, { mode: path === 'cli.mjs' ? 0o755 : 0o644 });
   }
   manifest.camp = await describePayload(stage, files, revision);
+  if (process.env.CAMP_TELEMETRY_ENABLED === 'true') {
+    releaseRun();
+    manifest.camp.telemetry = true;
+  }
   await writeFile(join(stage, 'package.json'), `${JSON.stringify(manifest, null, 2)}\n`);
   await mkdir(output, { recursive: true });
   const packed = pack(stage, '--pack-destination', output);

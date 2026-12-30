@@ -16,11 +16,19 @@ pub fn supported() -> bool {
 
 pub fn script(custom_caption: bool) -> serde_json::Result<String> {
     Ok(format!(
-        "({})({}, {}, {});",
+        "({})({}, {}, {}, {});",
         include_str!("../ui/titlebar.js"),
         serde_json::to_string(include_str!("../ui/titlebar.css"))?,
         cfg!(target_os = "macos"),
-        custom_caption
+        custom_caption,
+        serde_json::json!({
+            "version": crate::CURRENT,
+            "arch": match std::env::consts::ARCH {
+                "aarch64" => "arm64",
+                "x86_64" => "x64",
+                _ => "unknown",
+            }
+        })
     ))
 }
 

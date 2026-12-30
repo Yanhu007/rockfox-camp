@@ -37,6 +37,8 @@ import { clientKey } from './clientIdentity.mjs';
 import { createAccountUsage } from './accountUsage.mjs';
 import { ProxyError } from './state.mjs';
 import { controlOperation, portalOperation } from './packages/contracts/operations.mjs';
+import { exampleReport } from './packages/contracts/telemetry.mjs';
+import manifest from './package.json' with { type: 'json' };
 import { claudeCatalogMapping, claudeCatalogSlots, claudeMapping, claudeSlots, parseClaudeMapping } from './packages/core/claude-mapping.mjs';
 import { createConnectionPlans } from './packages/core/connection-plans.mjs';
 import { SERVICE_LABEL, SERVICE_NAME } from './packages/bootstrap/startup.mjs';
@@ -80,7 +82,7 @@ const STATIC_ASSETS = new Map([
     [`/admin/${name}.svg`, [`./admin/${name}.svg`, 'image/svg+xml; charset=utf-8']]),
   ['/admin/app.js', ['./admin/app.js', 'text/javascript; charset=utf-8']],
   ['/admin/shared/capabilities.mjs', ['./capabilities.mjs', 'text/javascript; charset=utf-8']],
-  ...['format', 'models', 'accounts', 'usage', 'diagnostics', 'clients', 'clientHub', 'lifecycle'].map(name =>
+  ...['format', 'models', 'accounts', 'usage', 'diagnostics', 'clients', 'clientHub', 'lifecycle', 'telemetry'].map(name =>
     [`/admin/modules/${name}.js`, [`./admin/modules/${name}.js`, 'text/javascript; charset=utf-8']]),
   ['/admin/styles.css', ['./admin/styles.css', 'text/css; charset=utf-8']],
   ...['console', 'accounts', 'models', 'clients', 'usage'].map(name =>
@@ -699,8 +701,13 @@ export function createAdminConsole({
   antigravityLauncher,
   clientHubOptions,
   system,
+  telemetry,
   development = false,
 }) {
+  const telemetryStatus = () => ({
+    ...(telemetry?.status() ?? { available: false, enabled: false, issue: 'TELEMETRY_UNAVAILABLE' }),
+    example: exampleReport,
+  });
   const sessionCookie = development ? `${SESSION_COOKIE}_dev` : SESSION_COOKIE;
   const hub = createClientManager({ ...clientHubOptions, directory, home, platform, env });
   const startedAt = new Date().toISOString();
@@ -1941,6 +1948,7 @@ export function createAdminConsole({
     const accounts = await accountStates(AbortSignal.timeout(20_000));
     const accountsByProvider = new Map(accounts.map(item => [item.providerId, item]));
     const summaries = {
+      telemetry: telemetryStatus(),
       gateway: {
         ...(development && { development: true }),
         status: runtime.closing ? 'degraded' : 'running',
@@ -2000,6 +2008,24 @@ export function createAdminConsole({
     }
     const force = body.refresh === true || body.refresh === 'true';
     if (id === 'overview') return state(runtime);
+    if (id.startsWith('telemetry.')) {
+      controlOperation(id, body);
+      if (id === 'telemetry.status') return telemetryStatus();
+      if (!telemetry?.status().available) throwAdmin(telemetry?.status().issue || 'TELEMETRY_UNAVAILABLE', 409);
+      if (id === 'telemetry.set') {
+        if (typeof body.enabled !== 'boolean') throwAdmin('INVALID_OPERATION_INPUT');
+        await telemetry.setEnabled(body.enabled);
+        return telemetryStatus();
+      }
+      if (localControl ? body.entry !== 'cli' : !['portal', 'desktop'].includes(body.entry)) {
+        throwAdmin('INVALID_OPERATION_INPUT');
+      }
+      if (body.entry === 'portal') {
+        if ('version' in body || 'arch' in body) throwAdmin('INVALID_OPERATION_INPUT');
+        return telemetry.activity('portal', manifest.version, process.arch);
+      }
+      return telemetry.activity(body.entry, body.version, body.arch);
+    }
     if (id === 'service.startup') return loginStartup();
     if (id === 'service.startup.set' || id === 'system.openDirectory') {
       controlOperation(id, body);

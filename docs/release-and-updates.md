@@ -93,6 +93,10 @@ npm.cmd run release:production -- v0.2.0
 
 完成[首发放行条件](#首发放行条件)并确认以上权限后，最后将仓库变量 `CAMP_RELEASE_ENABLED` 设为 `true`。此开关只控制新的 App 发布，不触发 npm，也不撤回已有发布。
 
+### 基础统计放行
+
+`CAMP_TELEMETRY_ENABLED` 与发布开关独立，默认不设置。不因发版自动开启遥测。完成[基础统计放行条件](telemetry.md#隔离运行与上线边界)并单独获准后，只有 App 正式标签工作流的 `prepare` 可以将 `true` 传给[公共包构建](../scripts/pack-cli.mjs)。脚本核对受保护标签、仓库与发布者后写入 `camp.telemetry`。普通候选包不带此标记，开发与验证不向生产发送。移除变量仅影响之后构建的包；已发布版本紧急停收须在接收端按产品暂停。
+
 ### CLI 独立发布
 
 **当前暂停。** [Camp CLI · npm](../.github/workflows/release-npm.yml) 没有标签或分支推送触发器，不使用 App 的标签、签名环境、安装包、GitHub Release 或 CDN。恢复 CLI 发布时另行确认包名、所有权和 npm 当时的发布政策。

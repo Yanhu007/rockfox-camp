@@ -105,7 +105,7 @@ Windows 左键唤起或还原已有窗口，右键显示菜单；macOS 点击菜
 
 **Camp 是 Rockfox 旗下的一个产品，App 和 CLI 是两种发行形态。** Camp Core 是业务模块，Camp Server 是运行它的唯一常驻服务。两种发行包都包含 Server 与 Portal，运行时由同一个实例提供与自身匹配的页面。
 
-**产品遥测（规划中）：** 按 [Rockfox 多产品遥测方案](telemetry.md)，同一状态目录中的 App、CLI 和工作台共用 `camp` 的统计与开关。一期只统计首次启用、主动活跃及平台和版本分布，不读取本机用量或审计；业务遥测暂缓。进度见[实施清单](product-checklist.md#产品遥测)。
+**产品遥测（未上线）：** 按 [Rockfox 多产品遥测方案](telemetry.md)，同一状态目录中的 App、CLI 和工作台共用 `camp` 的统计与开关。一期只统计首次启用、主动活跃及平台和版本分布，不读取本机用量或审计；业务遥测暂缓。进度见[实施清单](product-checklist.md#产品遥测)。
 
 ```mermaid
 flowchart TB

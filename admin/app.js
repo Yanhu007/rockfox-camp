@@ -61,6 +61,7 @@ import {
   renderRestorePreviewParts,
 } from './modules/clients.js';
 import { createHubUI, installationLabel, pendingConnection } from './modules/clientHub.js';
+import { createTelemetryUI } from './modules/telemetry.js';
 
 const store = {
   view: readView(),
@@ -122,6 +123,7 @@ const store = {
 };
 
 const elements = {};
+const telemetry = createTelemetryUI({ store, post, render: renderCurrent, offline: () => !elements.offline.hidden });
 let drawerReturnFocus = null;
 let refreshTimer;
 let reconnectTimer;
@@ -296,12 +298,14 @@ async function loadState({ silent = false, automatic = false, clientRefresh } = 
   elements.refresh?.classList.add('loading');
   elements.refresh?.setAttribute('disabled', '');
   try {
+    const telemetryRevision = telemetry.revision;
     const next = await api('/admin/api/state', { signal: AbortSignal.timeout(15000) });
     const recovered = !elements.offline.hidden;
     if (automatic && pauseRefresh() && !recovered) return;
     clearInterval(reconnectTimer);
     reconnectTimer = null;
     elements.offline.hidden = true;
+    telemetry.reconcile(next, telemetryRevision);
     store.snapshot = next;
     if (next.gateway.development) {
       document.documentElement.dataset.development = 'true';
@@ -1497,6 +1501,7 @@ function renderSettings() {
       </div>
     </div>
     <div class="stack">
+      ${telemetry.panel()}
       ${gateway.development ? '' : `<details class="panel system-commands" id="systemCommands">
         <summary id="systemCommandsLabel">启动与诊断命令</summary>
         <div class="panel-body">
@@ -2670,6 +2675,7 @@ function handlePageClick(event) {
   const action = button.dataset.action;
   if (action === 'refresh-state') loadState();
   if (action === 'change-startup') return changeStartup();
+  if (action === 'change-telemetry') return telemetry.toggle();
   if (action === 'refresh-startup') {
     store.startupMessage = '';
     return refreshStartup();
@@ -3125,6 +3131,7 @@ function init() {
   elements.drawerBody = document.querySelector('#drawerBody');
   elements.drawerFooter = document.querySelector('#drawerFooter');
   elements.toasts = document.querySelector('#toastRegion');
+  telemetry.bind();
   bindEvents();
   loadState().then(() => {
     if (store.view === 'models') {

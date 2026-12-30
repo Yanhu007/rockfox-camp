@@ -1,6 +1,7 @@
 // Installed by the desktop shell at document start, including on an older Server's Portal.
-function installTitlebar(css, macOS, customCaption = true) {
+function installTitlebar(css, macOS, customCaption = true, build) {
   if (window !== window.top) return;
+  if (build) Object.defineProperty(window, '__campDesktop', { value: Object.freeze(build) });
   if (customCaption) {
     const sheet = new CSSStyleSheet();
     sheet.replaceSync(css);

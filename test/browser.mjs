@@ -27,6 +27,7 @@ const { startGateway } = await import(entry);
 const { createProviders } = await import(new URL('./providers.mjs', entry));
 const { clientKey } = await import(new URL('./clientIdentity.mjs', entry));
 const { ProxyError } = await import(new URL('./state.mjs', entry));
+const { openTelemetry } = await import(new URL('./packages/server/telemetry.mjs', entry));
 const root = await mkdtemp(join(tmpdir(), 'rockfox-browser-'));
 const directory = join(root, 'state');
 await mkdir(directory);
@@ -67,6 +68,12 @@ function systemFixture() {
   };
 }
 const macSystem = systemFixture();
+async function isolatedTelemetry(directory, platform) {
+  const telemetry = await openTelemetry({ directory, platform, fetchImpl: async () => new Response(null, { status: 204 }) });
+  telemetry.start();
+  return telemetry;
+}
+const macTelemetry = await isolatedTelemetry(directory, 'darwin');
 const providers = {
   providerIds: () => ['github-personal'],
   providerDefinitions: () => [{ id: 'github-personal', name: 'GitHub Personal', kind: 'github', host: 'github.com' }],
@@ -88,7 +95,7 @@ const providers = {
   },
 };
 const gateway = await startGateway({ port: 0, key: 'fixture', home: join(root, 'home'),
-  directory, env: {}, platform: 'darwin', providers, audit: async () => {}, system: macSystem,
+  directory, env: {}, platform: 'darwin', providers, audit: async () => {}, system: macSystem, telemetry: macTelemetry,
   clientHubOptions: {
     arch: 'arm64',
     detect: async entry => ({ status: (entry.id === 'antigravity-cli' && !cliInstalled)
@@ -175,6 +182,27 @@ async function checkCatalogComposition(page) {
   } finally { page.off('request', observe); }
 }
 
+async function checkTelemetrySettings(page) {
+  const panel = page.locator('.telemetry-panel');
+  const toggle = panel.getByRole('switch', { name: '发送 Camp 基础使用统计' });
+  assert.equal(await toggle.getAttribute('aria-checked'), 'true');
+  await panel.locator('summary').click();
+  const sample = JSON.parse(await panel.locator('pre').innerText());
+  assert.equal(sample.product_id, 'camp');
+  assert.equal(sample.installation_id, undefined);
+  await toggle.focus();
+  await page.keyboard.press('Space');
+  await panel.getByText(/已关闭，待发送的统计已清空/).waitFor();
+  assert.equal(await toggle.getAttribute('aria-checked'), 'false');
+  assert(await toggle.evaluate(el => el === document.activeElement));
+  assert(await panel.locator('details').evaluate(el => el.open));
+  await toggle.click();
+  await panel.getByText(/已开启，不补报/).waitFor();
+  assert.equal(await toggle.getAttribute('aria-checked'), 'true');
+  assert(await panel.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+  await panel.locator('summary').click();
+}
+
 async function checkServiceSettings(page, system, windows = false) {
   const panel = page.locator('.service-panel');
   await panel.getByText('运行中', { exact: true }).waitFor();
@@ -217,6 +245,7 @@ async function checkServiceSettings(page, system, windows = false) {
   assert.equal((await opened).status(), 200);
   assert.equal(system.folders, folders + 1);
   assert(await panel.locator('dd, button').evaluateAll(nodes => nodes.every(el => el.scrollWidth <= el.clientWidth + 1)));
+  await checkTelemetrySettings(page);
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
 }
 
@@ -1107,7 +1136,8 @@ async function checkWindows(browser) {
   let startRestricted = false;
   const system = systemFixture();
   system.verified = false;
-  const windows = await startGateway({ port: 0, key: 'fixture', directory: state, home,
+  const telemetry = await isolatedTelemetry(state, 'win32');
+  const windows = await startGateway({ port: 0, key: 'fixture', directory: state, home, telemetry,
     platform: 'win32', env: {}, providers, audit: async () => {}, system,
     clientHubOptions: { arch: 'x64', detect: async ({ id }) => {
       probes.push(id);
@@ -1136,7 +1166,7 @@ base_url = "${windows.url}/github/v1"
     assert(command.includes(state.replaceAll("'", "''")));
     assert.match(command, /cli\.mjs' serve --port \d+/);
     await page.locator('.service-panel').getByText('未核验', { exact: true }).waitFor();
-    assert.equal(await page.getByRole('switch').count(), 0);
+    assert.equal(await page.locator('.service-panel').getByRole('switch').count(), 0);
     system.verified = true;
     await page.locator('.service-panel').getByRole('button', { name: '重新检测' }).click();
     await checkServiceSettings(page, system, true);
@@ -1227,6 +1257,7 @@ base_url = "${windows.url}/github/v1"
   } finally {
     await page.close();
     await windows.close();
+    await telemetry.close();
   }
   console.log(browser.browserType().name(), 'Windows console checks passed');
 }
@@ -1252,5 +1283,6 @@ try {
   }
 } finally {
   await gateway.close();
+  await macTelemetry.close();
   await rm(root, { recursive: true, force: true });
 }

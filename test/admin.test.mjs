@@ -302,6 +302,7 @@ test('each current control operation has a real Portal equivalent and a CLI bind
   const cases = {
     overview: [{}, v => v.gateway.url], health: [{}, v => v.status],
     'service.startup': [{}, v => v.status], 'service.startup.set': [{ enabled: true }], 'system.openDirectory': [{}],
+    'telemetry.status': [{}, v => v.available], 'telemetry.set': [{ enabled: true }], 'telemetry.activity': [{}],
     'accounts.list': [providerOnly, v => v.accounts], 'accounts.status': [providerOnly, v => v.status],
     'accounts.cancel': [providerOnly, v => v.status],
     'accounts.default': [account], 'accounts.assign': [account], 'accounts.login': [account], 'accounts.remove': [account],

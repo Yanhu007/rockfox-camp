@@ -94,6 +94,8 @@ flowchart LR
 
 **长期趋势：** [usageHistory.mjs](../usageHistory.mjs)在读取长期趋势时从近期记录按 UTC 日聚合，并非持续采集。默认启用、保留 90 天，目标上限 512 KiB。`usage-daily.json` 还存去重标识，不能当作只含计数的公开报表。保留天数不等于完整覆盖，清空汇总不删除审计日志。
 
+**产品遥测：** [一期基础统计](telemetry.md)与本机趋势、审计和推理链路隔离。仅由 Camp Server 管理开关、私有队列和投递；不得从 `gateway.log`、`usage-daily.json`、客户端或账户配置派生报告。测试只注入模拟接收端，不能依靠真实上报验收。统计损坏或投递失败只暂停统计或延后投递，不得触发网关停服。
+
 **健康分析：** [healthAnalysis.mjs](../healthAnalysis.mjs)使用近期内存记录（最多 750 条）和账户快照。身份和目录异常按当前状态提示；推理按账户观察近 60 分钟，至少 3 条、失败至少 2 条且占比不低于 30%，最近连续 2 次成功解除该告警。样本按账户判断，不能用全局总数证明每个账户健康。先区分本机准入与上游错误，再解释 HTTP 状态。
 
 ## 开发规范
@@ -155,6 +157,7 @@ node --test test/providerAccounts.test.mjs test/server.test.mjs test/admin.test.
 | Antigravity | `antigravity.test.mjs`、`browser.mjs` | 账户绑定、跨品牌 Chat 能力与授权范围、托管冲突、HTTPS、流式转发与启动命令；不替代真实 App 和 CLI 对话验收 |
 | 管理 API | `admin.test.mjs` | 会话、同源、确认、精确账户、正式路由、来源标记、日志恢复 |
 | 统计 | `usage.test.mjs`、`accountUsage.test.mjs` | 三类原生用量、缓存加权、缺失样本、额度及账单权限状态 |
+| 产品基础统计 | `telemetry.test.mjs`、`telemetry-worker.test.mjs` | 同状态目录多入口去重、停用清队列、重试与回执、字段白名单、产品隔离及留存口径 |
 | 架构契约 | `architecture.test.mjs` | 七类协议映射、无文件系统的同步决策、合并与恢复重试 |
 | 产品行为 | `product.test.mjs` | 按日汇总、清空与重读、恢复范围与冲突、健康样本与恢复条件 |
 | 跨浏览器 | `browser.mjs`（`npm run test:browser`） | 两个视口的七页、刷新按钮实测对比度、菜单指针与键盘、非默认目标和预览。依赖安装见 [CI 与发布](ci-and-release.md) |

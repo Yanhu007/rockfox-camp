@@ -49,6 +49,19 @@ rockfox-camp service status
 
 `system open-directory` 经确认打开正在运行的服务的数据目录，不接受路径参数。
 
+### 基础使用统计
+
+```sh
+rockfox-camp telemetry
+rockfox-camp telemetry --example
+rockfox-camp telemetry --set off
+rockfox-camp telemetry --set on
+```
+
+对应「系统信息 → 隐私与数据」。这些命令需要正在运行且支持该功能的本机服务，不会为统计启动服务，本身不计活跃。`--example` 显示合成示例，不显示你的历史；支持 `--json`。未放行的版本只提供状态和示例，不发送数据。
+
+正式放行后默认开启。App、CLI 和浏览器工作台在同一状态目录共用开关，每个 UTC 活跃日最多生成一份报告，仅用于统计启用、活跃、系统和版本。关闭会清空待发报告，重新开启不补报。不发送账户、对话、客户端配置、模型调用或设备标识，不改变本机「用量与配额」设置。
+
 ## 供应商与账户
 
 ```sh

@@ -91,6 +91,43 @@ test('offline commands and declined setup do not initialize state, open a browse
   assert.deepEqual(await readdir(home), []);
 });
 
+test('CLI and Portal share the privacy preference without reporting a read, a synthetic check or an opt-out', async t => {
+  const sent = [];
+  const { cli, server, directory } = await fixture(t, {
+    telemetryFetch: async (_, options) => { sent.push(options.body); return new Response(null, { status: 204 }); },
+    providers: {
+      githubAccount: async () => 'fixture',
+      send: async () => Response.json({ output: [], usage: { total_tokens: 50 } }),
+    },
+  });
+  assert.equal((await cli(['telemetry'])).enabled, true);
+  assert.equal((await cli(['telemetry', '--example'])).product_id, 'camp');
+  assert.equal((await cli(['telemetry', '--set', 'maybe'], 2)).code, 'INVALID_ARGUMENT');
+  const cookie = (await fetch(`${server.url}/admin`)).headers.get('set-cookie').split(';')[0];
+  const post = (path, body) => fetch(`${server.url}/admin/api/telemetry${path}`, {
+    method: 'POST', headers: { Cookie: cookie, Origin: server.url, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+  const key = await readFile(join(directory, 'proxy.key'), 'utf8');
+  const response = await fetch(`${server.url}/github/v1/responses`, {
+    method: 'POST', headers: { 'x-api-key': key, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model: 'fixture', input: 'local-only' }),
+  });
+  assert.equal(response.status, 200);
+  assert.equal((await post('/activity', { entry: 'cli', version: '1.2.3', arch: 'x64' })).status, 400);
+  assert.equal((await post('/activity', { entry: 'portal', tokens: 50 })).status, 400);
+  assert.equal((await post('', { enabled: false, url: 'https://example.invalid' })).status, 400);
+  assert.equal((await post('', { enabled: false })).status, 200);
+  assert.equal((await cli(['telemetry'])).enabled, false);
+  assert.equal((await post('/activity', { entry: 'portal' })).status, 200);
+  assert.equal((await cli(['telemetry', '--set', 'on'])).enabled, true);
+  assert.deepEqual(sent, []);
+  assert.equal((await post('/activity', { entry: 'desktop', arch: 'arm64', version: '1.2.3' })).status, 200);
+  await cli(['telemetry']);
+  assert.equal(sent.length, 1);
+  assert.equal(JSON.parse(sent[0]).entry, 'desktop');
+  assert(!sent[0].includes('local-only'));
+});
+
 test('confirmed CLI startup uses the same running instance without changing its lifecycle', async t => {
   let enabled = false;
   let opened = 0;

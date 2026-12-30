@@ -34,8 +34,13 @@ const gate = Promise.withResolvers();
 let installed = false;
 let downloads = 0;
 let sessions = 0;
+const reports = [];
 const fixture = {
   directory, home, env: {}, port: 0, notify: async () => {},
+  telemetryFetch: async (_, options) => {
+    reports.push(JSON.parse(options.body));
+    return new Response(null, { status: 204 });
+  },
   providers: {
     setCatalogChangeListener() {}, startCatalogRefresh() {}, close() {},
     isSupported: id => id === 'github', githubAccount: async account => account,
@@ -303,11 +308,19 @@ try {
       server = await startCampServer(fixture);
       info = await serviceStatus({ directory });
       originalUrl = server.url;
+      if (values.first === 'cli') {
+        await call('telemetry.activity', { entry: 'cli', version: info.version, arch: process.arch });
+      }
     } else if (step === 'hidden') {
       assert.equal((await serviceStatus({ directory })).instanceId, info.instanceId);
       const second = spawn(exe, [], { cwd: home, env, stdio: 'ignore', timeout: 15_000 });
       assert.deepEqual(await once(second, 'exit'), [0, null]);
     } else if (step === 'disconnect') {
+      for (const end = Date.now() + 5000; !reports.length && Date.now() < end;) await delay(50);
+      assert.equal(reports.length, 1);
+      assert.equal(reports[0].entry, values.first === 'cli' ? 'cli' : 'desktop');
+      assert.equal(reports[0].version, info.version);
+      assert.equal(reports[0].arch, process.arch);
       await server.close();
     } else if (step === 'stopped') {
       assert.equal((await serviceStatus({ directory })).status, 'stopped');
@@ -331,6 +344,9 @@ try {
         const { url } = await cli.command('portal', '--page', 'clients', '--print-url');
         await page.goto(`${url}?job=${jobId}`);
         await page.locator('#drawerBody [role="progressbar"][aria-valuenow="50"]').waitFor();
+        const activity = page.waitForResponse(response => response.url().endsWith('/telemetry/activity'));
+        await page.keyboard.press('Tab');
+        assert.equal((await activity).status(), 200);
       }
       gate.resolve();
     } else if (step === 'session') {
@@ -370,7 +386,10 @@ try {
   }
   assert.equal((await serviceStatus({ directory })).instanceId, info.instanceId);
   assert.equal((await call('jobs.show', { jobId })).outcome, 'saved');
+  assert.equal(reports.length, 1, 'App, CLI and Portal must share one daily report across server restarts');
   if (mixed) {
+    assert.equal((await cli.command('telemetry', '--set', 'off')).enabled, false);
+    assert.equal((await call('telemetry.status')).enabled, false);
     const final = await cli.command('jobs', 'watch', jobId);
     assert.equal(final.id, jobId);
     assert.equal(final.outcome, 'saved');

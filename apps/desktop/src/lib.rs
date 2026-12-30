@@ -479,6 +479,10 @@ fn request_close(app: &AppHandle) {
 fn activate(app: &AppHandle) {
     if show_main(app).is_err() {
         eprintln!("CAMP_WINDOW_ACTIVATION_FAILED");
+    } else if let Some(window) = app.get_webview_window("main") {
+        if window.eval("window.__campOpened?.()").is_err() {
+            eprintln!("CAMP_OPEN_SIGNAL_FAILED");
+        }
     }
 }
 
@@ -572,8 +576,9 @@ pub fn build(
     );
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _| {
-            if !args.iter().any(|arg| arg == "--menu-only") {
-                activate(app)
+            // A second process can also be launched by an installer or updater.
+            if !args.iter().any(|arg| arg == "--menu-only") && show_main(app).is_err() {
+                eprintln!("CAMP_WINDOW_ACTIVATION_FAILED");
             }
         }))
         .plugin(

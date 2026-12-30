@@ -281,7 +281,11 @@ test('candidate checks preview synchronization without writing and require insta
   const before = await readFile(config.catalogPath, 'utf8');
   const port = Number(new URL(first.url).port);
   await first.close();
-  const options = { ...f, port, validate: true };
+  const reports = [];
+  const options = { ...f, port, validate: true, telemetryFetch: async (_, request) => {
+    reports.push(request.body);
+    return new Response(null, { status: 204 });
+  } };
   await assert.rejects(startCampServer({ ...options, providers: { ...f.providers, models: async () => [] } }),
     { code: 'RUNTIME_SYNC_CHECK_FAILED' });
   await assert.rejects(stat(join(f.directory, 'client-hub.json')), { code: 'ENOENT' });
@@ -290,6 +294,8 @@ test('candidate checks preview synchronization without writing and require insta
   const invoke = (op, input) => callCamp(op, input, { directory: f.directory });
   const info = await serviceStatus({ directory: f.directory });
   assert.equal(info.status, 'validating');
+  await assert.rejects(stat(join(f.directory, 'telemetry.json')), { code: 'ENOENT' });
+  await assert.rejects(invoke('telemetry.activity', { entry: 'cli', arch: 'arm64', version: '1.0.0' }), { code: 'SERVER_NOT_READY' });
   assert.equal(f.providers.starts, 1);
   assert.equal(await readFile(config.catalogPath, 'utf8'), before);
   assert.equal((await fetch(`${candidate.url}/v1/responses`, { method: 'POST', headers: { 'x-api-key': key } })).status, 503);
@@ -300,6 +306,8 @@ test('candidate checks preview synchronization without writing and require insta
   await invoke('server.activate', approval);
   await assert.rejects(invoke('server.activate', approval), { code: 'RUNTIME_NOT_PENDING' });
   assert.equal((await serviceStatus({ directory: f.directory })).status, 'running');
+  assert.equal((await invoke('telemetry.status')).enabled, true);
+  assert.deepEqual(reports, []);
   assert.equal(f.providers.starts, 2);
   assert.equal(await readFile(config.catalogPath, 'utf8'), before);
   assert.deepEqual((await invoke('overview')).clientHub.members.map(item => item.id), ['codex']);
