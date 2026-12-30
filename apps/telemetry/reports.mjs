@@ -64,7 +64,8 @@ async function summary(db, id, product, day, today) {
     const cohort = shiftDay(day, -offset);
     const base = rows.find(row => row.day === cohort);
     const returned = current?.[`retained_${offset}`] ?? null;
-    const incomplete = current?.active >= product.dailyLimit || base?.active >= product.dailyLimit;
+    const incomplete = (day === today && returned === 0)
+      || current?.active >= product.dailyLimit || base?.active >= product.dailyLimit;
     return { cohort, offset, activated: base?.activated ?? null, returned,
       percent: incomplete ? null : rate(returned, base?.activated) };
   });

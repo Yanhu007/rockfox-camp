@@ -7,19 +7,21 @@ export function createTelemetryUI({ store, post, render, offline }) {
   let revision = 0;
 
   function interaction(event) {
-    if (event.isTrusted && !document.hidden && !event.repeat && !event.target.closest?.('.telemetry-panel')) void activity();
+    if (event.isTrusted && !document.hidden && !event.repeat
+      && !event.target.closest?.('.telemetry-panel, [data-caption="menu"]')) void activity();
   }
 
   async function activity() {
-    if (!store.snapshot?.telemetry?.enabled || changing || offline()) return;
+    if (store.snapshot?.telemetry?.enabled === false || changing || offline()) return;
     const day = new Date().toISOString().slice(0, 10);
     if (day === lastDay) return;
     const build = window.__campDesktop;
     if (window.__TAURI__ && !build) return;
     lastDay = day;
     try {
-      await post('/admin/api/telemetry/activity', build
+      const result = await post('/admin/api/telemetry/activity', build
         ? { entry: 'desktop', version: build.version, arch: build.arch } : { entry: 'portal' });
+      if (!result.enabled) lastDay = null;
     } catch (error) {
       lastDay = null;
       feedback = errorMessage(error);

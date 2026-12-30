@@ -10,12 +10,14 @@ import {
 } from '../contracts/telemetry.mjs';
 
 const endpoint = 'https://telemetry.rockfoxai.com/v1/daily';
+// Set only in the staged release, before the shared payload digest is computed.
+const releaseEnabled = false;
 const maxAttempts = 36;
 const platforms = { darwin: 'macos', win32: 'windows', linux: 'linux' };
 
 export function telemetryRelease(pkg, env) {
-  return pkg.name === CLI_PACKAGE && !pkg.private && pkg.camp?.telemetry === true
-    && typeof pkg.camp.revision === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(pkg.camp.revision)
+  return releaseEnabled && pkg.name === CLI_PACKAGE && !pkg.private
+    && typeof pkg.camp?.revision === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(pkg.camp.revision)
     && isProductionVersion(pkg.version)
     && !env.CI && !env.GITHUB_ACTIONS && !env.NODE_TEST_CONTEXT && !env.CAMP_TEST_NO_UPDATES;
 }
@@ -56,10 +58,13 @@ async function load(file, directory) {
 
 function addActivity(state, { entry, version, platform, arch }, now, random) {
   const day = utcDay(now);
-  if (!state.enabled || (state.lastDay && state.lastDay >= day)) return;
+  if (!state.enabled || (state.lastDay && state.lastDay > day)) return;
+  const prior = state.versions[entry];
+  if (state.lastDay === day && prior === version) return;
+  const versions = { ...state.versions, [entry]: version };
+  if (state.lastDay === day) return { ...state, versions };
   const firstDay = state.activation === 'new' ? day : state.firstDay;
   const age = firstDay ? (Date.parse(day) - Date.parse(firstDay)) / DAY_MS : null;
-  const prior = state.versions[entry];
   const report = {
     product_id: CAMP_PRODUCT, report_id: randomUUID(), day, platform, arch, entry, version,
     activation: state.activation,
@@ -69,13 +74,13 @@ function addActivity(state, { entry, version, platform, arch }, now, random) {
     version_change: !prior ? null : prior === version ? 'same' : compareVersion(version, prior) > 0 ? 'up' : 'down',
   };
   const queue = state.queue.filter(item => inReportWindow(item.report.day, day));
-  const due = now + (state.lastDay ? Math.floor(random() * 300_000) : 0);
+  const due = state.lastDay ? now + Math.floor(random() * 300_000) : 0;
   queue.push({ report, attempts: 0, due });
   // Keep the activation acknowledgement until the final retention report can no longer be retried.
   const expired = age >= RETENTION_DAYS.at(-1) + REPORT_DAYS;
   return {
     ...state, lastDay: day, activation: 'none', firstDay: expired ? null : firstDay,
-    confirmed: state.confirmed && !expired, versions: { ...state.versions, [entry]: version }, queue,
+    confirmed: state.confirmed && !expired, versions, queue,
   };
 }
 
@@ -90,10 +95,15 @@ export async function openTelemetry({ directory, platform, fetchImpl, now = Date
   let sending;
   let writes = Promise.resolve();
 
-  function pause(code) {
-    fault = code;
+  function cancelDelivery() {
     clearTimeout(timer);
     sending?.abort();
+    sending = undefined;
+  }
+
+  function pause(code) {
+    fault = code;
+    cancelDelivery();
     process.stderr.write(`${code}: basic statistics paused.\n`);
   }
   try { data = await load(file, directory); }
@@ -136,9 +146,20 @@ export async function openTelemetry({ directory, platform, fetchImpl, now = Date
 
   async function deliver() {
     if (!status().enabled || sending || !data.queue.length) return;
-    const item = data.queue[0];
     const controller = new AbortController();
     sending = controller;
+    try {
+      await sendFirst(data.queue[0], controller);
+    } finally {
+      // A cancelled delivery must not reschedule the old queue while opt-out is being persisted.
+      if (sending === controller) {
+        sending = undefined;
+        schedule();
+      }
+    }
+  }
+
+  async function sendFirst(item, controller) {
     let outcome = 'expired';
     try {
       if (inReportWindow(item.report.day, utcDay(now()))) {
@@ -153,8 +174,6 @@ export async function openTelemetry({ directory, platform, fetchImpl, now = Date
       }
     } catch {
       outcome = 'retry';
-    } finally {
-      sending = undefined;
     }
     if (closed || fault || controller.signal.aborted) return;
     await update(current => {
@@ -190,22 +209,21 @@ export async function openTelemetry({ directory, platform, fetchImpl, now = Date
       if (!supportsTarget(campTargets, source) || !isProductionVersion(version) || version.length > 32) {
         throw new ProxyError('INVALID_OPERATION_INPUT', 400);
       }
-      return update(current => addActivity(current, source, now(), random));
+      const receivedAt = now();
+      return update(current => addActivity(current, source, receivedAt, random));
     },
     setEnabled(enabled) {
       return update(current => {
         if (current.enabled === enabled) return;
         if (enabled) return { ...current, enabled };
-        clearTimeout(timer);
-        sending?.abort();
+        cancelDelivery();
         deliveryIssue = undefined;
         return { ...current, enabled, activation: 'none', firstDay: null, confirmed: false, versions: {}, queue: [] };
       });
     },
     close() {
       closed = true;
-      clearTimeout(timer);
-      sending?.abort();
+      cancelDelivery();
       return writes;
     },
   };

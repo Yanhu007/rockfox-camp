@@ -1,9 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { mkdtemp, readFile, stat, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
+import { verifyPayload } from '../packages/bootstrap/payload.mjs';
+import source from '../package.json' with { type: 'json' };
 import { openTelemetry, telemetryRelease } from '../packages/server/telemetry.mjs';
 import { exampleReport, shiftDay } from '../packages/contracts/telemetry.mjs';
 
@@ -75,9 +79,62 @@ test('one immutable daily report per state directory across entries, restart, we
     [r.entry, r.activation, r.first_in_week, r.first_in_month, r.retention_day, r.version_change]), [
     ['desktop', 'new', true, true, null, null],
     ['desktop', 'none', true, false, 1, 'up'],
-    ['cli', 'none', false, true, 7, null],
+    ['cli', 'none', false, true, 7, 'same'],
     ['desktop', 'none', true, false, 30, 'down'],
   ]);
+});
+
+test('a later entry updates its version baseline without changing the first report', async t => {
+  const f = await fixture(t);
+  const collector = await f.start();
+  await collector.activity('cli', '1.0.0', 'arm64');
+  await f.waitFor(data => data.confirmed);
+  f.nextDay(1);
+  await collector.activity('desktop', '1.0.0', 'arm64');
+  await collector.activity('cli', '3.0.0', 'arm64');
+  await f.waitFor(data => !data.queue.length);
+  f.nextDay(2);
+  await collector.activity('cli', '2.0.0', 'arm64');
+  await f.waitFor(data => !data.queue.length);
+  assert.deepEqual(f.sent.map(({ body }) => [body.entry, body.version, body.version_change]), [
+    ['cli', '1.0.0', null], ['desktop', '1.0.0', null], ['cli', '2.0.0', 'down'],
+  ]);
+});
+
+test('an activity queued before midnight keeps its UTC day without persisting the precise activation time', async t => {
+  const f = await fixture(t);
+  const received = Date.parse('2026-12-31T23:59:59.999Z');
+  let time = received;
+  const collector = await openTelemetry({ directory: f.directory, platform: 'darwin',
+    now: () => time, fetchImpl: async () => new Promise(() => {}) });
+  t.after(() => collector.close());
+  collector.start();
+  const cli = collector.activity('cli', '1.0.0', 'arm64');
+  time += 2;
+  await Promise.all([cli, collector.activity('desktop', '1.0.0', 'arm64')]);
+  const data = await f.read();
+  assert.deepEqual(data.queue.map(({ report: r }) => [r.day, r.entry, r.first_in_month]),
+    [['2026-12-31', 'cli', true], ['2027-01-01', 'desktop', true]]);
+  assert(!JSON.stringify(data).includes(String(received)));
+});
+
+test('a concurrent private write cannot reschedule an acknowledged report before removal', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const reply = Promise.withResolvers();
+  const f = await fixture(t, () => reply.promise);
+  const collector = await f.start();
+  await collector.activity('cli', '1.0.0', 'arm64');
+  t.mock.timers.tick(1);
+  assert.equal(f.sent.length, 1);
+  f.nextDay(1);
+  const activity = collector.activity('desktop', '1.0.0', 'arm64');
+  reply.resolve(accepted());
+  await activity;
+  t.mock.timers.tick(1);
+  assert.equal(f.sent.length, 1);
+  await collector.activity('desktop', '1.0.0', 'arm64');
+  t.mock.timers.tick(1);
+  assert.deepEqual(f.sent.map(s => s.body.day), [first, shiftDay(first, 1)]);
 });
 
 test('lost replies retry the same bytes after restart; permanent errors drop and a stale queue expires', async t => {
@@ -179,14 +236,54 @@ test('unknown and existing state are not new activations; invalid local data is 
   }
 });
 
-test('only a release-stamped package can select production transport, never validation or CI', () => {
-  const pkg = { name: 'rockfox-camp-cli', version: '1.2.3', camp: { revision: 'a'.repeat(40), telemetry: true } };
-  assert.equal(telemetryRelease(pkg, {}), true);
-  for (const key of ['CI', 'GITHUB_ACTIONS', 'NODE_TEST_CONTEXT', 'CAMP_TEST_NO_UPDATES']) {
-    assert.equal(telemetryRelease(pkg, { [key]: '1' }), false);
+test('only an approved staged payload can select production transport; metadata alone cannot enable it', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'camp-stamp-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  // Substitute npm's inventory and archive steps; exercise the real staging code without packaging or publishing.
+  const npm = join(root, 'fixture.cjs');
+  await writeFile(npm, `
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const files = ['cli.mjs','server.mjs','admin/index.html','admin/app.js','packages/server/runtime.mjs',
+      'packages/contracts/operations.mjs','packages/bootstrap/launcher.mjs','start-camp-server.vbs','broker-worker.mjs',
+      'LICENSE','packages/server/telemetry.mjs','packages/contracts/telemetry.mjs','packages/contracts/version.mjs',
+      'packages/bootstrap/payload.mjs','state.mjs','windows.mjs'];
+    if (process.argv.includes('--dry-run')) console.log(JSON.stringify([{ files: files.map(path => ({ path })) }]));
+    else {
+      const out = process.argv.at(-1);
+      const { name, version } = require(path.resolve('package.json'));
+      const filename = name + '-' + version + '.tgz';
+      fs.cpSync(process.cwd(), path.join(out, 'stage'), { recursive: true });
+      fs.writeFileSync(path.join(out, filename), 'fixture');
+      console.log(JSON.stringify([{ name, version, filename, files: [...files, 'package.json'].map(path => ({ path })) }]));
+    }
+  `);
+  const revision = 'a'.repeat(40);
+  async function staged(enabled) {
+    const out = join(root, String(enabled));
+    execFileSync(process.execPath, ['scripts/pack-cli.mjs', '--out', out], { env: {
+      HOME: root, USERPROFILE: root, TEMP: root, TMP: root, TMPDIR: root,
+      npm_execpath: npm, GITHUB_SHA: revision, GITHUB_RUN_ID: '123', GITHUB_REF: `refs/tags/v${source.version}`,
+      GITHUB_REPOSITORY: 'Yanhu007/rockfox-camp', GITHUB_EVENT_NAME: 'push', GITHUB_REF_PROTECTED: 'true',
+      GITHUB_ACTOR: 'Yanhu007', CAMP_TELEMETRY_ENABLED: String(enabled),
+    } });
+    const directory = join(out, 'stage');
+    const pkg = JSON.parse(await readFile(join(directory, 'package.json'), 'utf8'));
+    const mod = await import(pathToFileURL(join(directory, 'packages/server/telemetry.mjs')));
+    const payload = await verifyPayload(directory, source.version, revision);
+    assert.equal(mod.telemetryRelease(pkg, {}), enabled);
+    return { ...payload, pkg, mod, directory };
   }
-  for (const changes of [{ private: true }, { name: 'rockfox-camp' }, { version: '1.2.3-dev' },
-    { camp: { revision: pkg.camp.revision } }, { camp: { telemetry: true } }]) {
-    assert.equal(telemetryRelease({ ...pkg, ...changes }, {}), false);
+  const off = await staged(false);
+  const { pkg, mod, payloadSha256, directory } = await staged(true);
+  assert.notEqual(off.payloadSha256, payloadSha256);
+  assert.equal(telemetryRelease({ ...pkg, camp: { ...pkg.camp, telemetry: true } }, {}), false);
+  await writeFile(join(directory, 'package.json'), JSON.stringify(off.pkg));
+  await assert.rejects(verifyPayload(directory, source.version, revision), /digest mismatch/);
+  for (const key of ['CI', 'GITHUB_ACTIONS', 'NODE_TEST_CONTEXT', 'CAMP_TEST_NO_UPDATES']) {
+    assert.equal(mod.telemetryRelease(pkg, { [key]: '1' }), false);
+  }
+  for (const changes of [{ private: true }, { name: 'rockfox-camp' }, { version: '1.2.3-dev' }, { camp: {} }]) {
+    assert.equal(mod.telemetryRelease({ ...pkg, ...changes }, {}), false);
   }
 });

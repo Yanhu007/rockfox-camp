@@ -78,13 +78,13 @@ async function record(db, report, limit) {
   return empty(204);
 }
 
-async function ingest(request, env, registry, today) {
+async function ingest(request, env, registry, now) {
   const url = new URL(request.url);
   if (url.pathname !== '/v1/daily' || url.search) return empty(404);
   if (request.method !== 'POST') return empty(405);
   const row = await readReport(request);
   if (row instanceof Response) return row;
-  if (!isDailyReport(row) || !inReportWindow(row.day, today)) return empty(400);
+  if (!isDailyReport(row) || !inReportWindow(row.day, utcDay(now()))) return empty(400);
   const product = registry.get(row.product_id);
   if (!product || product.protocol !== 'v1' || !supportsTarget(product.targets, row)) return empty(400);
   const releases = env.RELEASES?.[row.product_id];
@@ -93,18 +93,19 @@ async function ingest(request, env, registry, today) {
   if (!Array.isArray(builds) || !builds.includes(`${row.platform}-${row.arch}`)) return empty(400);
   const { success } = await env.LIMITER.limit({ key: row.product_id });
   if (!success) return empty(429);
+  // A delayed request must not recreate a receipt removed by the UTC cleanup.
+  if (!inReportWindow(row.day, utcDay(now()))) return empty(400);
   return record(env.DB, row, product.dailyLimit);
 }
 
 export function createWorker(registry = products, now = Date.now) {
   return {
     async fetch(request, env) {
-      const today = utcDay(now());
       try {
         const url = new URL(request.url);
         if (url.protocol !== 'https:' && !['127.0.0.1', '[::1]', 'localhost'].includes(url.hostname)) return empty(403);
-        if (env.ROLE === 'ingest') return await ingest(request, env, registry, today);
-        if (env.ROLE === 'reports') return await serveReports(request, env, registry, today);
+        if (env.ROLE === 'ingest') return await ingest(request, env, registry, now);
+        if (env.ROLE === 'reports') return await serveReports(request, env, registry, utcDay(now()));
         return empty(503);
       } catch {
         // Do not emit request bodies, headers, database errors or credentials into Workers Logs.

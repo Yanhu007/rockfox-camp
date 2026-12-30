@@ -182,6 +182,48 @@ async function checkCatalogComposition(page) {
   } finally { page.off('request', observe); }
 }
 
+async function checkActivitySignals(browser) {
+  const page = await browser.newPage();
+  const initial = Promise.withResolvers();
+  const signals = [];
+  try {
+    await page.addInitScript(() => { window.__campDesktop = { version: '1.2.3', arch: 'x64' }; });
+    await page.route('**/admin/api/state', async route => {
+      await initial.promise;
+      await route.continue();
+    });
+    await page.route('**/admin/api/telemetry/activity', route => {
+      signals.push(route.request().postDataJSON());
+      return route.fulfill({ json: { available: true, enabled: signals.length !== 2 } });
+    });
+    await page.goto(`${gateway.url}/admin#settings`);
+    await page.evaluate(() => window.__campOpened());
+    initial.resolve();
+    await page.locator('#basicTelemetry').waitFor();
+    assert.deepEqual(signals, [{ entry: 'desktop', version: '1.2.3', arch: 'x64' }]);
+    await page.reload();
+    await page.locator('#basicTelemetry').waitFor();
+    await page.evaluate(() => {
+      const button = document.createElement('button');
+      button.dataset.caption = 'menu';
+      button.innerHTML = '<span>Menu</span>';
+      document.querySelector('.topbar').append(button);
+    });
+    await page.locator('[data-caption="menu"] span').click();
+    await page.locator('[data-caption="menu"]').press('Enter');
+    assert.equal(signals.length, 1);
+    // Another entry disabled telemetry after the snapshot. A later real interaction must still count.
+    await page.evaluate(() => window.__campOpened());
+    assert.equal(signals.length, 2);
+    await page.evaluate(() => window.__campOpened());
+    await page.evaluate(() => window.__campOpened());
+    assert.equal(signals.length, 3);
+  } finally {
+    initial.resolve();
+    await page.close();
+  }
+}
+
 async function checkTelemetrySettings(page) {
   const panel = page.locator('.telemetry-panel');
   const toggle = panel.getByRole('switch', { name: '发送 Camp 基础使用统计' });
@@ -1273,6 +1315,7 @@ try {
           if (includes('connections')) await checkAgnes(browser, viewport);
         }
       }
+      if (includes('settings')) await checkActivitySignals(browser);
       if (includes('windows')) await checkWindows(browser);
       if (includes('connections')) {
         await checkGitHubRepair(browser);

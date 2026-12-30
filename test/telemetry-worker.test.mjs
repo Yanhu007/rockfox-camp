@@ -115,6 +115,33 @@ test('receipts and all three counters commit once across domains, concurrent ret
   assert.equal(sql.prepare("SELECT active FROM product_daily WHERE product_id = 'camp'").get().active, 2);
 });
 
+test('a replay delayed through UTC cleanup cannot recreate an expired receipt', async t => {
+  const { clock, env, worker, post, sql } = fixture(t);
+  assert.equal((await post(exampleReport)).status, 204);
+  clock.day = shiftDay(exampleReport.day, 6);
+  env.LIMITER.limit = async () => {
+    clock.day = shiftDay(exampleReport.day, 7);
+    await worker.scheduled({}, env);
+    return { success: true };
+  };
+  assert.equal((await post(exampleReport)).status, 400);
+  assert.equal(sql.prepare('SELECT COUNT(*) AS n FROM report_receipts').get().n, 0);
+  for (const table of tables.slice(1)) assert.equal(sql.prepare(`SELECT active FROM ${table}`).get().active, 1);
+});
+
+test('an unfinished UTC day cannot establish zero retention; a closed observation day can', async t => {
+  const { clock, send, get } = fixture(t);
+  assert.equal((await send()).status, 204);
+  const next = shiftDay(clock.day, 1);
+  clock.day = next;
+  assert.equal((await send()).status, 204);
+  const read = async () => (await (await get(`/camp.json?day=${next}`)).json()).retention[0];
+  assert.equal((await read()).percent, null);
+  assert.doesNotMatch(await (await get('/camp')).text(), /<td>1 天<\/td><td>1<\/td><td>0<\/td><td>0%/);
+  clock.day = shiftDay(next, 1);
+  assert.equal((await read()).percent, 0);
+});
+
 test('product-scoped reports separate calendar periods, cohorts, upgrades and empty data; exports cannot cross products', async t => {
   const { get, send, env, worker, clock } = fixture(t);
   assert.equal((await get('/', '')).status, 401);

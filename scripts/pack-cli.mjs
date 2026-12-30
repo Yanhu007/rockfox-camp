@@ -30,20 +30,27 @@ const stage = await mkdtemp(join(tmpdir(), 'camp-cli-pack-'));
 try {
   // Copy only runtime files selected by the private root package, never the checkout or its node_modules.
   const files = pack(base, '--dry-run').files.map(item => item.path).filter(isPayloadFile);
+  const telemetry = process.env.CAMP_TELEMETRY_ENABLED === 'true';
+  const collector = 'packages/server/telemetry.mjs';
+  if (telemetry) {
+    releaseRun();
+    if (!files.includes(collector)) throw new Error('Missing telemetry module in release payload');
+  }
   for (const path of files) {
     const file = join(base, path);
     if (!(await lstat(file)).isFile()) throw new Error(`Not a regular file: ${path}`);
     const dest = join(stage, path);
     await mkdir(dirname(dest), { recursive: true });
     // npm normalizes a CRLF bin shebang on installation. Hash the same UTF-8 bytes on every OS.
-    const text = (await readFile(file, 'utf8')).replaceAll('\r\n', '\n');
+    let text = (await readFile(file, 'utf8')).replaceAll('\r\n', '\n');
+    if (telemetry && path === collector) {
+      const marker = /^const releaseEnabled = false;$/m;
+      if (!marker.test(text)) throw new Error('Unexpected telemetry release marker');
+      text = text.replace(marker, 'const releaseEnabled = true;');
+    }
     await writeFile(dest, text, { mode: path === 'cli.mjs' ? 0o755 : 0o644 });
   }
   manifest.camp = await describePayload(stage, files, revision);
-  if (process.env.CAMP_TELEMETRY_ENABLED === 'true') {
-    releaseRun();
-    manifest.camp.telemetry = true;
-  }
   await writeFile(join(stage, 'package.json'), `${JSON.stringify(manifest, null, 2)}\n`);
   await mkdir(output, { recursive: true });
   const packed = pack(stage, '--pack-destination', output);
