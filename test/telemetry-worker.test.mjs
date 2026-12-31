@@ -1,16 +1,36 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { DatabaseSync } from 'node:sqlite';
 import { createWorker } from '../apps/telemetry/worker.mjs';
 import { campTargets, exampleReport, shiftDay } from '../packages/contracts/telemetry.mjs';
 
 const schema = readFileSync(new URL('../apps/telemetry/migrations/0001_daily.sql', import.meta.url), 'utf8');
 const tables = ['report_receipts', 'product_daily', 'platform_daily', 'entry_daily'];
+const sqlite = process.getBuiltinModule('node:sqlite');
+
+if (!sqlite) {
+  // Node 22.12 needs the flag; keep it scoped to this suite, not Camp or the entire test runner.
+  test('run the Worker tests with built-in SQLite enabled', () => {
+    assert(!process.execArgv.includes('--experimental-sqlite'), 'SQLite is unavailable in this Node build');
+    const result = spawnSync(process.execPath, ['--experimental-sqlite', import.meta.filename], {
+      env: { SystemRoot: process.env.SystemRoot }, encoding: 'utf8', timeout: 30_000,
+    });
+    if (result.error) throw result.error;
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+  });
+} else {
+  test('daily ingestion rejects invalid products, extra data, dates, builds and inconsistent first-use flags', validation);
+  test('receipts and all three counters commit once across domains, concurrent retries and independent products', receipts);
+  test('a replay delayed through UTC cleanup cannot recreate an expired receipt', cleanup);
+  test('an unfinished UTC day cannot establish zero retention; a closed observation day can', observation);
+  test('a small positive return rate remains positive in the dashboard and JSON export', smallRates);
+  test('product-scoped reports separate calendar periods, cohorts, upgrades and empty data; exports cannot cross products', reports);
+}
 
 function fixture(t, dailyLimit = 100) {
-  const sql = new DatabaseSync(':memory:');
+  const sql = new sqlite.DatabaseSync(':memory:');
   t.after(() => sql.close());
   sql.exec(schema);
   // Run the actual migration and statements with the same all-or-nothing boundary as D1.batch.
@@ -63,7 +83,7 @@ function fixture(t, dailyLimit = 100) {
   return { sql, env, clock, worker, post, send, get };
 }
 
-test('daily ingestion rejects invalid products, extra data, dates, builds and inconsistent first-use flags', async t => {
+async function validation(t) {
   const { sql, env, clock, send } = fixture(t);
   for (const changes of [
     { product_id: undefined }, { product_id: 'missing' }, { product_id: 'constructor' }, { org: 'rockfox' },
@@ -80,9 +100,9 @@ test('daily ingestion rejects invalid products, extra data, dates, builds and in
   assert.equal((await send()).status, 403);
   for (const table of tables) assert.equal(sql.prepare(`SELECT count(*) AS n FROM ${table}`).get().n, 0);
   assert.equal((await send({ product_id: 'fixture' })).status, 204);
-});
+}
 
-test('receipts and all three counters commit once across domains, concurrent retries and independent products', async t => {
+async function receipts(t) {
   const { sql, env, worker, clock, post, send, get } = fixture(t, 2);
   sql.exec("CREATE TRIGGER fail BEFORE INSERT ON entry_daily BEGIN SELECT RAISE(ABORT, 'fixture'); END");
   assert.equal((await post(exampleReport)).status, 503);
@@ -113,9 +133,9 @@ test('receipts and all three counters commit once across domains, concurrent ret
   assert.equal((await post(exampleReport)).status, 400);
   assert.deepEqual(sql.prepare('SELECT product_id FROM report_receipts').all().map(r => r.product_id), ['fixture']);
   assert.equal(sql.prepare("SELECT active FROM product_daily WHERE product_id = 'camp'").get().active, 2);
-});
+}
 
-test('a replay delayed through UTC cleanup cannot recreate an expired receipt', async t => {
+async function cleanup(t) {
   const { clock, env, worker, post, sql } = fixture(t);
   assert.equal((await post(exampleReport)).status, 204);
   clock.day = shiftDay(exampleReport.day, 6);
@@ -127,9 +147,9 @@ test('a replay delayed through UTC cleanup cannot recreate an expired receipt', 
   assert.equal((await post(exampleReport)).status, 400);
   assert.equal(sql.prepare('SELECT COUNT(*) AS n FROM report_receipts').get().n, 0);
   for (const table of tables.slice(1)) assert.equal(sql.prepare(`SELECT active FROM ${table}`).get().active, 1);
-});
+}
 
-test('an unfinished UTC day cannot establish zero retention; a closed observation day can', async t => {
+async function observation(t) {
   const { clock, send, get } = fixture(t);
   assert.equal((await send()).status, 204);
   const next = shiftDay(clock.day, 1);
@@ -140,9 +160,21 @@ test('an unfinished UTC day cannot establish zero retention; a closed observatio
   assert.doesNotMatch(await (await get('/camp')).text(), /<td>1 天<\/td><td>1<\/td><td>0<\/td><td>0%/);
   clock.day = shiftDay(next, 1);
   assert.equal((await read()).percent, 0);
-});
+}
 
-test('product-scoped reports separate calendar periods, cohorts, upgrades and empty data; exports cannot cross products', async t => {
+async function smallRates(t) {
+  const { clock, get, send, sql } = fixture(t, 10_000);
+  assert.equal((await send()).status, 204);
+  sql.exec('UPDATE product_daily SET active = 3000, activated = 3000');
+  clock.day = shiftDay(clock.day, 1);
+  assert.equal((await send({ activation: 'none', retention_day: 1 })).status, 204);
+  const { retention } = await (await get('/camp.json')).json();
+  assert.equal(retention[0].returned, 1);
+  assert(retention[0].percent > 0 && retention[0].percent < 0.05);
+  assert((await (await get('/camp')).text()).includes(`<td>1</td><td>${retention[0].percent}%</td>`));
+}
+
+async function reports(t) {
   const { get, send, env, worker, clock } = fixture(t);
   assert.equal((await get('/', '')).status, 401);
   assert.equal((await get('/camp.json', 'Basic invalid!')).status, 401);
@@ -189,4 +221,4 @@ test('product-scoped reports separate calendar periods, cohorts, upgrades and em
   assert.equal(data.retention[0].percent, null);
   assert.equal(data.provisional, true);
   assert.match(await (await get('/camp')).text(), /Rockfox Camp[\s\S]*导出汇总 JSON/);
-});
+}

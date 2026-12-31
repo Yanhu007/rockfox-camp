@@ -12,7 +12,8 @@ export function createTelemetryUI({ store, post, render, offline }) {
   }
 
   async function activity() {
-    if (store.snapshot?.telemetry?.enabled === false || changing || offline()) return;
+    // Another entry may have changed the preference while this page was hidden.
+    if (store.snapshot?.telemetry?.available === false || changing || offline()) return;
     const day = new Date().toISOString().slice(0, 10);
     if (day === lastDay) return;
     const build = window.__campDesktop;
@@ -24,7 +25,7 @@ export function createTelemetryUI({ store, post, render, offline }) {
       if (!result.enabled) lastDay = null;
     } catch (error) {
       lastDay = null;
-      feedback = errorMessage(error);
+      if (!changing && !feedback) feedback = errorMessage(error);
     }
   }
 
@@ -59,7 +60,7 @@ export function createTelemetryUI({ store, post, render, offline }) {
           aria-label="发送 Camp 基础使用统计" aria-describedby="telemetryHint" aria-checked="${enabled}" aria-disabled="${changing}">
           ${enabled ? '已开启' : '已关闭'}<span aria-hidden="true"></span></button>` : '未启用'}</dd>
       </div></dl>
-      <div class="startup-feedback" role="status">${esc(ERROR_LABELS[issue] || feedback)}</div>
+      <div class="startup-feedback" role="status">${esc(feedback || ERROR_LABELS[issue])}</div>
       <details id="telemetrySample"><summary>查看上报示例</summary><div class="panel-body">
         <p>这是示例，不是你的数据。随机编号只用于同一份报告重试，下一份会更换。关闭后清空待发报告，不影响本机用量统计。</p>
         ${codeBlock(JSON.stringify(example, null, 2))}
@@ -72,7 +73,7 @@ export function createTelemetryUI({ store, post, render, offline }) {
     get revision() { return revision; },
     reconcile(next, previousRevision) {
       if (changing || revision !== previousRevision) next.telemetry = store.snapshot.telemetry;
-      else if (next.telemetry?.enabled !== store.snapshot?.telemetry?.enabled) feedback = '';
+      else feedback = '';
     },
     bind() {
       document.addEventListener('click', interaction, true);

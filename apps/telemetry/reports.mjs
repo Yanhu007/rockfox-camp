@@ -31,8 +31,11 @@ function reader(request, secret) {
   return supplied.length === expected.length && timingSafeEqual(supplied, expected) ? products : null;
 }
 
-const rate = (count, total) => count != null && total > 0 && count <= total
-  ? Math.round(count * 1000 / total) / 10 : null;
+function rate(count, total) {
+  if (count == null || !(total > 0) || count > total) return null;
+  const rounded = Math.round(count * 1000 / total) / 10;
+  return count > 0 && rounded === 0 ? Number((count * 100 / total).toPrecision(2)) : rounded;
+}
 
 async function summary(db, id, product, day, today) {
   const week = weekStart(day);

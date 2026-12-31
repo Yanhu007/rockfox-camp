@@ -218,10 +218,42 @@ async function checkActivitySignals(browser) {
     await page.evaluate(() => window.__campOpened());
     await page.evaluate(() => window.__campOpened());
     assert.equal(signals.length, 3);
+
+    // A hidden window can still have an off snapshot when CLI has turned reporting back on.
+    await page.reload();
+    await page.locator('#basicTelemetry').click();
+    await page.locator('.telemetry-panel').getByText(/已关闭，待发送/).waitFor();
+    await macTelemetry.setEnabled(true);
+    await page.evaluate(() => window.__campOpened());
+    assert.equal(signals.length, 4);
   } finally {
     initial.resolve();
+    await macTelemetry.setEnabled(true);
     await page.close();
   }
+}
+
+async function checkTelemetryWriteError(browser) {
+  const page = await browser.newPage();
+  try {
+    let issue = 'TELEMETRY_RETRY';
+    await page.route('**/admin/api/state', async route => {
+      const response = await route.fetch();
+      const json = await response.json();
+      json.telemetry.issue = issue;
+      await route.fulfill({ response, json });
+    });
+    await page.route('**/admin/api/telemetry', route =>
+      route.fulfill({ status: 500, json: { error: { code: 'TELEMETRY_STATE_WRITE_FAILED' } } }));
+    await page.goto(`${gateway.url}/admin#settings`);
+    const panel = page.locator('.telemetry-panel');
+    await panel.getByText(/稍后自动重试/).waitFor();
+    await panel.locator('#basicTelemetry').click();
+    await panel.getByText(/无法保存统计设置/).waitFor({ timeout: 3000 });
+    issue = null;
+    await page.locator('#refreshButton').click();
+    await panel.getByText(/无法保存统计设置/).waitFor({ state: 'hidden', timeout: 3000 });
+  } finally { await page.close(); }
 }
 
 async function checkTelemetrySettings(page) {
@@ -1315,7 +1347,10 @@ try {
           if (includes('connections')) await checkAgnes(browser, viewport);
         }
       }
-      if (includes('settings')) await checkActivitySignals(browser);
+      if (includes('settings')) {
+        await checkActivitySignals(browser);
+        await checkTelemetryWriteError(browser);
+      }
       if (includes('windows')) await checkWindows(browser);
       if (includes('connections')) {
         await checkGitHubRepair(browser);
