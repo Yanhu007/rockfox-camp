@@ -194,17 +194,18 @@ async function checkActivitySignals(browser) {
     });
     await page.route('**/admin/api/telemetry/activity', route => {
       signals.push(route.request().postDataJSON());
-      return route.fulfill({ json: { available: true, enabled: signals.length !== 2 } });
+      if (signals.length === 2) return route.fulfill({ status: 503, json: { error: { code: 'SERVER_NOT_READY' } } });
+      return route.fulfill({ json: { available: true, issue: null } });
     });
     await page.goto(`${gateway.url}/admin`);
     assert.equal(signals.length, 0, 'loading the default window alone must not count');
     await page.evaluate(() => window.__campOpened());
     initial.resolve();
     await page.goto(`${gateway.url}/admin#settings`);
-    await page.locator('#basicTelemetry').waitFor();
+    await page.locator('#telemetrySample').waitFor();
     assert.deepEqual(signals, [{ entry: 'desktop', version: '1.2.3', arch: 'x64' }]);
     await page.reload();
-    await page.locator('#basicTelemetry').waitFor();
+    await page.locator('#telemetrySample').waitFor();
     await page.evaluate(() => {
       const button = document.createElement('button');
       button.dataset.caption = 'menu';
@@ -214,22 +215,12 @@ async function checkActivitySignals(browser) {
     await page.locator('[data-caption="menu"] span').click();
     await page.locator('[data-caption="menu"]').press('Enter');
     assert.equal(signals.length, 1);
-    // Another entry disabled telemetry after the snapshot. A later real interaction must still count.
+    // A rejected local activity must not suppress the next real interaction.
     await page.evaluate(() => window.__campOpened());
     assert.equal(signals.length, 2);
     await page.evaluate(() => window.__campOpened());
     await page.evaluate(() => window.__campOpened());
     assert.equal(signals.length, 3);
-
-    // A hidden window can still have an off snapshot when CLI has turned reporting back on.
-    await page.reload();
-    await page.locator('#basicTelemetry').click();
-    await page.locator('.telemetry-panel').getByText(/已关闭，待发送/).waitFor();
-    await macTelemetry.setEnabled(true);
-    await page.evaluate(() => window.__campOpened());
-    assert.equal(signals.length, 4);
-    assert.equal(await page.locator('#basicTelemetry').getAttribute('aria-checked'), 'true');
-    assert.doesNotMatch(await page.locator('.telemetry-panel').innerText(), /待发送的统计已清空/);
 
     // Native menus navigate from the local settings document to an explicit workbench target.
     await page.goto('about:blank');
@@ -238,44 +229,9 @@ async function checkActivitySignals(browser) {
     assert.equal((await opened).status(), 200);
     await page.reload();
     await page.getByRole('heading', { level: 1, name: '用量与配额' }).waitFor();
-    assert.equal(signals.length, 5, 'targeted desktop navigation counts, reload does not');
+    assert.equal(signals.length, 4, 'targeted desktop navigation counts, reload does not');
   } finally {
     initial.resolve();
-    await macTelemetry.setEnabled(true);
-    await page.close();
-  }
-}
-
-async function checkLateActivity(page, refresh) {
-  const reply = Promise.withResolvers();
-  await page.route('**/admin/api/telemetry/activity', async route => {
-    await reply.promise;
-    await route.fulfill({ json: { available: true, enabled: true, issue: null } });
-  });
-  await page.goto(`${gateway.url}/admin#settings`);
-  const toggle = page.locator('#basicTelemetry');
-  await toggle.waitFor();
-  try {
-    const started = page.waitForRequest(r => r.url().endsWith('/telemetry/activity'), { timeout: 3000 });
-    await page.keyboard.press('Tab');
-    await started;
-    if (refresh) {
-      await macTelemetry.setEnabled(false);
-      await page.locator('#refreshButton').click();
-      await page.locator('#basicTelemetry[aria-checked="false"]').waitFor();
-    } else {
-      await toggle.click();
-      await page.locator('.telemetry-panel').getByText(/已关闭，待发送/).waitFor();
-    }
-    const response = page.waitForResponse(r => r.url().endsWith('/telemetry/activity'));
-    reply.resolve();
-    await (await response).finished();
-    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => resolve())));
-    assert.equal(await toggle.getAttribute('aria-checked'), 'false');
-    if (!refresh) assert.match(await page.locator('.telemetry-panel').innerText(), /待发送的统计已清空/);
-  } finally {
-    reply.resolve();
-    await macTelemetry.setEnabled(true);
     await page.close();
   }
 }
@@ -289,7 +245,7 @@ async function checkUnapprovedShell(browser) {
       if (request.url().endsWith('/telemetry/activity')) signals.push(request.postDataJSON());
     });
     await page.goto(`${gateway.url}/admin#settings`);
-    await page.locator('#basicTelemetry').waitFor();
+    await page.locator('#telemetrySample').waitFor();
     await page.keyboard.press('Tab');
     const response = page.waitForResponse(r => r.url().endsWith('/admin/api/state'));
     await page.locator('#refreshButton').click();
@@ -298,7 +254,7 @@ async function checkUnapprovedShell(browser) {
   } finally { await page.close(); }
 }
 
-async function checkTelemetryWriteError(browser) {
+async function checkTelemetryStatus(browser) {
   const page = await browser.newPage();
   try {
     let issue = 'TELEMETRY_RETRY';
@@ -308,36 +264,24 @@ async function checkTelemetryWriteError(browser) {
       json.telemetry.issue = issue;
       await route.fulfill({ response, json });
     });
-    await page.route('**/admin/api/telemetry', route =>
-      route.fulfill({ status: 500, json: { error: { code: 'TELEMETRY_STATE_WRITE_FAILED' } } }));
     await page.goto(`${gateway.url}/admin#settings`);
     const panel = page.locator('.telemetry-panel');
     await panel.getByText(/稍后自动重试/).waitFor();
-    await panel.locator('#basicTelemetry').click();
-    await panel.getByText(/无法保存统计设置/).waitFor({ timeout: 3000 });
     issue = null;
     await page.locator('#refreshButton').click();
-    await panel.getByText(/无法保存统计设置/).waitFor({ state: 'hidden', timeout: 3000 });
+    await panel.getByText(/稍后自动重试/).waitFor({ state: 'hidden', timeout: 3000 });
   } finally { await page.close(); }
 }
 
 async function checkTelemetrySettings(page) {
   const panel = page.locator('.telemetry-panel');
-  const toggle = panel.getByRole('switch', { name: '发送 Camp 基础使用统计' });
-  assert.equal(await toggle.getAttribute('aria-checked'), 'true');
+  await panel.getByText(/Camp 基础使用统计/).waitFor();
+  assert.equal(await panel.locator('[role="switch"], input, select').count(), 0);
   await panel.locator('summary').click();
   const sample = JSON.parse(await panel.locator('pre').innerText());
   assert.equal(sample.product_id, 'camp');
   assert.equal(sample.installation_id, undefined);
-  await toggle.focus();
-  await page.keyboard.press('Space');
-  await panel.getByText(/已关闭，待发送的统计已清空/).waitFor();
-  assert.equal(await toggle.getAttribute('aria-checked'), 'false');
-  assert(await toggle.evaluate(el => el === document.activeElement));
-  assert(await panel.locator('details').evaluate(el => el.open));
-  await toggle.click();
-  await panel.getByText(/已开启，不补报/).waitFor();
-  assert.equal(await toggle.getAttribute('aria-checked'), 'true');
+  assert.doesNotMatch(await panel.innerText(), /关闭后|开关|补报关闭/);
   assert(await panel.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
   await panel.locator('summary').click();
 }
@@ -1305,7 +1249,7 @@ base_url = "${windows.url}/github/v1"
     assert(command.includes(state.replaceAll("'", "''")));
     assert.match(command, /cli\.mjs' serve --port \d+/);
     await page.locator('.service-panel').getByText('未核验', { exact: true }).waitFor();
-    assert.equal(await page.locator('.service-panel').getByRole('switch').count(), 0);
+    assert.equal(await page.getByRole('switch').count(), 0);
     system.verified = true;
     await page.locator('.service-panel').getByRole('button', { name: '重新检测' }).click();
     await checkServiceSettings(page, system, true);
@@ -1414,10 +1358,8 @@ try {
       }
       if (includes('settings')) {
         await checkActivitySignals(browser);
-        await checkLateActivity(await browser.newPage(), false);
-        await checkLateActivity(await browser.newPage(), true);
         await checkUnapprovedShell(browser);
-        await checkTelemetryWriteError(browser);
+        await checkTelemetryStatus(browser);
       }
       if (includes('windows')) await checkWindows(browser);
       if (includes('connections')) {

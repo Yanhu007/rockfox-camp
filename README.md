@@ -21,7 +21,7 @@ run `npm test` and `npm run build`, then follow the configuration below.
 | 任务 | 仓库文档 |
 |---|---|
 | 查看产品规划 | [Rockfox Camp CLI 与 App：共享服务、使用体验与发布计划](docs/product-plan.md) · [实施 Checklist](docs/product-checklist.md) |
-| 了解基础使用统计 | [隐私开关与上报示例](docs/cli.md#基础使用统计) · [Rockfox 多产品遥测与 Camp 统计口径](docs/telemetry.md) · [实施与验收](docs/product-checklist.md#产品遥测) |
+| 了解基础使用统计 | [查看统计状态与上报示例](docs/cli.md#基础使用统计) · [Rockfox 多产品遥测与 Camp 统计口径](docs/telemetry.md) · [实施与验收](docs/product-checklist.md#产品遥测) |
 | 使用 CLI 管理本机服务 | [CLI 命令手册](docs/cli.md) |
 | 构建并隔离验证桌面应用 | [桌面开发版](docs/ci-and-release.md#桌面开发版) |
 | 下载品牌标志 | [Rockfox 与 Camp 原图、尺寸、浅色和深色版本](docs/brand/README.md) |

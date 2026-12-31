@@ -23,7 +23,7 @@ export function telemetryRelease(pkg, env) {
 }
 
 function validState(data) {
-  if (data?.format !== 1 || typeof data.enabled !== 'boolean'
+  if (data?.format !== 1
     || !['new', 'existing', 'unknown', 'none'].includes(data.activation)
     || !(data.lastDay === null || isDay(data.lastDay))
     || !(data.firstDay === null || (isDay(data.firstDay) && data.firstDay <= data.lastDay))
@@ -31,7 +31,7 @@ function validState(data) {
     || !data.versions || typeof data.versions !== 'object' || Array.isArray(data.versions)
     || !Object.entries(data.versions).every(([entry, version]) => Object.hasOwn(campTargets, entry)
       && isProductionVersion(version) && version.length <= 32)
-    || !Array.isArray(data.queue) || data.queue.length > REPORT_DAYS || (!data.enabled && data.queue.length)) return false;
+    || !Array.isArray(data.queue) || data.queue.length > REPORT_DAYS) return false;
   return data.queue.every(({ report, attempts, due }, i) =>
     Number.isInteger(attempts) && attempts >= 0 && attempts < maxAttempts && Number.isSafeInteger(due)
     && isDailyReport(report) && report.product_id === CAMP_PRODUCT && supportsTarget(campTargets, report)
@@ -46,19 +46,20 @@ async function load(file, directory) {
     // The Server already owns the directory lock, but has not initialized the gateway yet.
     const names = await readdir(directory);
     return {
-      format: 1, enabled: true, activation: !names.length ? 'new' : names.includes('proxy.key') ? 'existing' : 'unknown',
+      format: 1, activation: !names.length ? 'new' : names.includes('proxy.key') ? 'existing' : 'unknown',
       firstDay: null, confirmed: false, lastDay: null, versions: {}, queue: [],
     };
   }
   if (!info.isFile() || info.size > 32_768) throw new ProxyError('TELEMETRY_STATE_UNREADABLE', 500);
   const data = JSON.parse(await readFile(file, 'utf8'));
   if (!validState(data)) throw new ProxyError('TELEMETRY_STATE_UNREADABLE', 500);
-  return data;
+  const { format, activation, firstDay, confirmed, lastDay, versions, queue } = data;
+  return { format, activation, firstDay, confirmed, lastDay, versions, queue };
 }
 
 function addActivity(state, { entry, version, platform, arch }, now, random) {
   const day = utcDay(now);
-  if (!state.enabled || (state.lastDay && state.lastDay > day)) return;
+  if (state.lastDay && state.lastDay > day) return;
   const prior = state.versions[entry];
   if (state.lastDay === day && prior === version) return;
   const versions = { ...state.versions, [entry]: version };
@@ -110,19 +111,18 @@ export async function openTelemetry({ directory, platform, fetchImpl, now = Date
   catch { pause('TELEMETRY_STATE_UNREADABLE'); }
 
   function status() {
-    const available = started && !closed && !fault;
-    return { available, enabled: available && data.enabled, issue: fault ?? deliveryIssue ?? null };
+    return { available: started && !closed && !fault, issue: fault ?? deliveryIssue ?? null };
   }
 
   function schedule() {
     clearTimeout(timer);
-    if (!status().enabled || sending || !data.queue.length) return;
+    if (!status().available || sending || !data.queue.length) return;
     const wait = Math.max(0, Math.min(data.queue[0].due - now(), DAY_MS));
     timer = setTimeout(() => void deliver(), wait);
     timer.unref();
   }
 
-  // Serialize only private writes. A slow receiver must never hold the privacy switch or shutdown.
+  // Serialize only private writes. Shutdown must never wait for a network response.
   function update(change) {
     const result = writes.then(async () => {
       if (fault || closed) throw new ProxyError(fault ?? 'TELEMETRY_UNAVAILABLE', 503);
@@ -145,7 +145,7 @@ export async function openTelemetry({ directory, platform, fetchImpl, now = Date
   }
 
   async function deliver() {
-    if (!status().enabled || sending || !data.queue.length) return;
+    if (!status().available || sending || !data.queue.length) return;
     const controller = new AbortController();
     sending = controller;
     try {
@@ -153,7 +153,7 @@ export async function openTelemetry({ directory, platform, fetchImpl, now = Date
     } catch (error) {
       if (!closed && !fault) pause(error.code || 'TELEMETRY_STATE_WRITE_FAILED');
     } finally {
-      // A cancelled delivery must not reschedule the old queue while opt-out is being persisted.
+      // Keep the send occupied until the acknowledgement is durable.
       if (sending === controller) {
         sending = undefined;
         schedule();
@@ -192,15 +192,19 @@ export async function openTelemetry({ directory, platform, fetchImpl, now = Date
     }
     if (controller.signal.aborted) return;
     await update(current => {
-      if (controller.signal.aborted || (!final && current.queue[0] !== attempt)) return;
+      if (controller.signal.aborted) return;
+      const activated = outcome === 'accepted' && item.report.activation === 'new'
+        && current.firstDay === item.report.day;
+      // Day seven can evict the activation retry while its successful reply is in flight.
+      const stillFirst = current.queue[0] === attempt;
+      if (!stillFirst && !final && !activated) return;
       if (outcome === 'retry' && !final) {
         deliveryIssue = 'TELEMETRY_RETRY';
         return;
       }
       deliveryIssue = outcome === 'accepted' ? null : 'TELEMETRY_DROPPED';
-      const queue = final ? current.queue : current.queue.slice(1);
-      const confirmed = current.confirmed || (outcome === 'accepted' && item.report.activation === 'new');
-      return { ...current, confirmed, queue };
+      const queue = stillFirst ? current.queue.slice(1) : current.queue;
+      return { ...current, confirmed: current.confirmed || activated, queue };
     });
   }
 
@@ -221,15 +225,6 @@ export async function openTelemetry({ directory, platform, fetchImpl, now = Date
       }
       const receivedAt = now();
       return update(current => addActivity(current, source, receivedAt, random));
-    },
-    setEnabled(enabled) {
-      return update(current => {
-        if (current.enabled === enabled) return;
-        if (enabled) return { ...current, enabled };
-        cancelDelivery();
-        deliveryIssue = undefined;
-        return { ...current, enabled, activation: 'none', firstDay: null, confirmed: false, versions: {}, queue: [] };
-      });
     },
     close() {
       closed = true;

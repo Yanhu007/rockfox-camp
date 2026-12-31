@@ -49,20 +49,21 @@ async function fixture(t, fetchImpl = accepted) {
   }
   return {
     directory, file, sent, read, start, waitFor,
-    nextDay: days => { time = Date.parse(shiftDay(first, days)); },
+    nextDay: (days, offset = 0) => { time = Date.parse(shiftDay(first, days)) + offset; },
   };
 }
 
 test('one immutable daily report per state directory across entries, restart, weeks, months, upgrades and returns', async t => {
   const f = await fixture(t);
   let collector = await f.start();
-  assert.equal(collector.status().enabled, true);
+  assert.equal(collector.status().available, true);
   await Promise.all([
     collector.activity('desktop', '1.2.9', 'arm64'),
     collector.activity('cli', '1.0.0', 'arm64'),
     collector.activity('portal', '1.2.9', 'arm64'),
   ]);
-  await f.waitFor(data => data.confirmed);
+  const state = await f.waitFor(data => data.confirmed);
+  assert(!Object.hasOwn(state, 'enabled'));
   assert.equal(f.sent.length, 1);
   const { url, options, body } = f.sent[0];
   assert.equal(url, 'https://telemetry.rockfoxai.com/v1/daily');
@@ -193,34 +194,50 @@ test('lost replies retry the same bytes after restart; permanent errors drop and
   assert.equal(f.sent.length, 4);
 });
 
-test('disabling cancels an in-flight send, clears the queue and never replays the disabled window', async t => {
-  const entered = Promise.withResolvers();
-  let attempts = 0;
-  const f = await fixture(t, async (_, { signal }) => {
-    if (attempts++) return accepted();
-    entered.resolve(signal);
-    return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
-  });
-  let collector = await f.start();
-  await collector.activity('desktop', '1.0.0', 'arm64');
-  await f.waitFor(() => f.sent.length === 1);
-  const signal = await entered.promise;
-  await collector.setEnabled(false);
-  assert(signal.aborted);
-  assert.deepEqual((await f.read()).queue, []);
-  collector = await f.start();
-  assert.equal(collector.status().enabled, false);
-  f.nextDay(1);
-  await collector.activity('desktop', '2.0.0', 'arm64');
-  assert.equal((await f.read()).lastDay, first);
-  await collector.setEnabled(true);
+test('an activation reply crossing the seven-day cutoff preserves the successor and only credits accepted cohorts', async t => {
+  for (const status of [204, 400]) {
+    const reply = Promise.withResolvers();
+    const f = await fixture(t, () => {
+      if (f.sent.length === 1) return new Response(null, { status: 503 });
+      if (f.sent.length === 2) return reply.promise;
+      return accepted();
+    });
+    let collector = await f.start();
+    await collector.activity('cli', '1.0.0', 'arm64');
+    await f.waitFor(() => collector.status().issue === 'TELEMETRY_RETRY');
+    f.nextDay(7, -200);
+    collector = await f.start();
+    await f.waitFor(() => f.sent.length === 2);
+    assert.equal(f.sent[0].options.body, f.sent[1].options.body);
+    f.nextDay(7, 100);
+    await collector.activity('desktop', '1.0.0', 'arm64');
+    const successor = (await f.read()).queue[0].report;
+    assert.equal(successor.day, shiftDay(first, 7));
+    reply.resolve(new Response(null, { status }));
+    const after = await f.waitFor(data => !data.queue.length);
+    assert.equal(after.confirmed, status === 204);
+    assert.equal(f.sent[2].body.report_id, successor.report_id);
+    f.nextDay(30);
+    collector = await f.start();
+    await collector.activity('portal', '1.0.0', 'arm64');
+    await f.waitFor(data => !data.queue.length);
+    assert.deepEqual(f.sent.slice(2).map(item => item.body.retention_day), status === 204 ? [7, 30] : [null, null]);
+  }
+});
+
+test('a pre-release v1 state keeps its last active day without carrying over a preference', async t => {
+  const f = await fixture(t);
+  await writeFile(f.file, JSON.stringify({
+    format: 1, enabled: false, activation: 'none', firstDay: null, confirmed: false, lastDay: first, versions: {}, queue: [],
+  }));
+  const collector = await f.start();
+  await collector.activity('portal', '1.0.0', 'arm64');
   f.nextDay(7);
-  await collector.activity('desktop', '3.0.0', 'arm64');
-  await f.waitFor(data => !data.queue.length);
-  assert.equal(f.sent.length, 2);
-  assert.equal(f.sent[1].body.activation, 'none');
-  assert.equal(f.sent[1].body.retention_day, null);
-  assert.equal(f.sent[1].body.version_change, null);
+  await collector.activity('portal', '1.0.0', 'arm64');
+  const state = await f.waitFor(data => !data.queue.length);
+  assert(!Object.hasOwn(state, 'enabled'));
+  assert.deepEqual(f.sent.map(({ body }) => [body.day, body.activation, body.retention_day]),
+    [[shiftDay(first, 7), 'none', null]]);
 });
 
 test('an offline installation keeps only seven days, does not invent retention and can stop during a stalled delivery', async t => {

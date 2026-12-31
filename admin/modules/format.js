@@ -10,8 +10,8 @@ export const VIEW_META = {
 
 export const ERROR_LABELS = {
   TELEMETRY_UNAVAILABLE: '此版本未启用基础统计，不会发送数据。',
-  TELEMETRY_STATE_UNREADABLE: '无法读取统计设置，已暂停发送。请检查数据目录和文件权限后重启服务。',
-  TELEMETRY_STATE_WRITE_FAILED: '无法保存统计设置，已暂停发送。请检查磁盘空间和权限后重启服务。',
+  TELEMETRY_STATE_UNREADABLE: '无法读取本机统计记录，已暂停发送。请检查数据目录和文件权限后重启服务。',
+  TELEMETRY_STATE_WRITE_FAILED: '无法保存本机统计记录，已暂停发送。请检查磁盘空间和权限后重启服务。',
   TELEMETRY_RETRY: '暂时无法送达，稍后自动重试，不影响使用。',
   TELEMETRY_DROPPED: '有报告未能送达，已停止重试该报告，不影响使用。',
   DEV_OPERATION_DISABLED: 'Dev 仅连接 Agnes，不管理系统启动项或正式版服务。',

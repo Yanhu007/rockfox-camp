@@ -12,7 +12,6 @@ const routes = [
   ['service.startup', 'GET', 'service/startup', 'read'],
   ['service.startup.set', 'POST', 'service/startup', 'write', 'enabled confirm'],
   ['telemetry.status', 'GET', 'telemetry', 'read'],
-  ['telemetry.set', 'POST', 'telemetry', 'write', 'enabled'],
   ['telemetry.activity', 'POST', 'telemetry/activity', 'write', 'entry version arch'],
   ['system.openDirectory', 'POST', 'system/open-directory', 'launch', 'confirm'],
   ['accounts.list', 'GET', 'providers/accounts', 'read', 'provider refresh'],

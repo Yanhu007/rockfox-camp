@@ -306,7 +306,8 @@ test('candidate checks preview synchronization without writing and require insta
   await invoke('server.activate', approval);
   await assert.rejects(invoke('server.activate', approval), { code: 'RUNTIME_NOT_PENDING' });
   assert.equal((await serviceStatus({ directory: f.directory })).status, 'running');
-  assert.equal((await invoke('telemetry.status')).enabled, true);
+  assert.equal((await invoke('telemetry.status')).available, true);
+  await assert.rejects(invoke('telemetry.set', { enabled: false }), { code: 'UNKNOWN_OPERATION' });
   assert.deepEqual(reports, []);
   assert.equal(f.providers.starts, 2);
   assert.equal(await readFile(config.catalogPath, 'utf8'), before);

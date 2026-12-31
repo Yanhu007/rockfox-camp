@@ -393,8 +393,7 @@ try {
   assert.equal(reports.length, mixed ? 1 : 0, 'the test shell must not consume the shared daily report');
   if (mixed) {
     assert.equal(reports[0].entry, values.first === 'cli' ? 'cli' : 'portal');
-    assert.equal((await cli.command('telemetry', '--set', 'off')).enabled, false);
-    assert.equal((await call('telemetry.status')).enabled, false);
+    assert.deepEqual(await cli.command('telemetry'), await call('telemetry.status'));
     const final = await cli.command('jobs', 'watch', jobId);
     assert.equal(final.id, jobId);
     assert.equal(final.outcome, 'saved');

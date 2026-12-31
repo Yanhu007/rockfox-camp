@@ -91,7 +91,7 @@ test('offline commands and declined setup do not initialize state, open a browse
   assert.deepEqual(await readdir(home), []);
 });
 
-test('CLI and Portal share the privacy preference without reporting a read, a synthetic check or an opt-out', async t => {
+test('basic telemetry is read-only for users and independent of local usage history and inference', async t => {
   const sent = [];
   const { cli, server, directory } = await fixture(t, {
     telemetryFetch: async (_, options) => { sent.push(options.body); return new Response(null, { status: 204 }); },
@@ -100,9 +100,11 @@ test('CLI and Portal share the privacy preference without reporting a read, a sy
       send: async () => Response.json({ output: [], usage: { total_tokens: 50 } }),
     },
   });
-  assert.equal((await cli(['telemetry'])).enabled, true);
+  const status = await cli(['telemetry']);
+  assert.equal(status.available, true);
+  assert(!Object.hasOwn(status, 'enabled'));
   assert.equal((await cli(['telemetry', '--example'])).product_id, 'camp');
-  assert.equal((await cli(['telemetry', '--set', 'maybe'], 2)).code, 'INVALID_ARGUMENT');
+  for (const value of ['on', 'off']) assert.equal((await cli(['telemetry', '--set', value], 2)).code, 'INVALID_ARGUMENT');
   const cookie = (await fetch(`${server.url}/admin`)).headers.get('set-cookie').split(';')[0];
   const post = (path, body) => fetch(`${server.url}/admin/api/telemetry${path}`, {
     method: 'POST', headers: { Cookie: cookie, Origin: server.url, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
@@ -115,14 +117,13 @@ test('CLI and Portal share the privacy preference without reporting a read, a sy
   assert.equal(response.status, 200);
   assert.equal((await post('/activity', { entry: 'cli', version: '1.2.3', arch: 'x64' })).status, 400);
   assert.equal((await post('/activity', { entry: 'portal', tokens: 50 })).status, 400);
-  assert.equal((await post('', { enabled: false, url: 'https://example.invalid' })).status, 400);
-  assert.equal((await post('', { enabled: false })).status, 200);
-  assert.equal((await cli(['telemetry'])).enabled, false);
-  assert.equal((await post('/activity', { entry: 'portal' })).status, 200);
-  assert.equal((await cli(['telemetry', '--set', 'on'])).enabled, true);
+  assert.equal((await post('', { enabled: false })).status, 404);
+  await cli(['usage', 'settings', '--enabled', 'false', '--confirm']);
+  assert.equal((await cli(['usage', 'settings'])).enabled, false);
+  assert.equal((await cli(['telemetry'])).available, true);
   assert.deepEqual(sent, []);
   assert.equal((await post('/activity', { entry: 'desktop', arch: 'arm64', version: '1.2.3' })).status, 200);
-  await cli(['telemetry']);
+  for (let i = 0; !sent.length && i < 100; i++) await new Promise(resolve => setTimeout(resolve, 10));
   assert.equal(sent.length, 1);
   assert.equal(JSON.parse(sent[0]).entry, 'desktop');
   assert(!sent[0].includes('local-only'));

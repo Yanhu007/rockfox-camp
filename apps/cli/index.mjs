@@ -150,18 +150,14 @@ export const commands = {
   },
   portal: { help: `在浏览器打开工作台，页面：${PORTAL_PAGES.join(', ')}`, flags: 'page print-url', run: portal },
   telemetry: {
-    help: '查看 Camp 基础使用统计；--set on|off 开关，--example 查看示例', flags: 'set example',
-    ops: ['telemetry.status', 'telemetry.set'],
+    help: '查看 Camp 基础统计状态，--example 查看上报示例', flags: 'example',
+    ops: ['telemetry.status'],
     async run({ values, call }) {
-      if (values.set === undefined) {
-        const status = await call('telemetry.status');
-        return values.example ? status.example : status;
-      }
-      if (values.example || !['on', 'off'].includes(values.set)) throw new ProxyError('INVALID_ARGUMENT', 400);
-      return call('telemetry.set', { enabled: values.set === 'on' });
+      const status = await call('telemetry.status');
+      return values.example ? status.example : status;
     },
     format: data => data.product_id ? JSON.stringify(data, null, 2) : [
-      `发送 Camp 基础使用统计：${data.enabled ? '已开启' : '已关闭'}`,
+      `Camp 基础使用统计（本机服务）：${data.available ? '自动统计' : '未运行'}`,
       data.issue ? ERROR_LABELS[data.issue] : '仅统计启用、活跃、系统和版本。不发送账户、对话、模型调用或设备标识。',
       '查看示例：rockfox-camp telemetry --example',
     ].join('\n'),

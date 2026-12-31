@@ -705,7 +705,7 @@ export function createAdminConsole({
   development = false,
 }) {
   const telemetryStatus = () => ({
-    ...(telemetry?.status() ?? { available: false, enabled: false, issue: 'TELEMETRY_UNAVAILABLE' }),
+    ...(telemetry?.status() ?? { available: false, issue: 'TELEMETRY_UNAVAILABLE' }),
     example: exampleReport,
   });
   const sessionCookie = development ? `${SESSION_COOKIE}_dev` : SESSION_COOKIE;
@@ -2008,15 +2008,10 @@ export function createAdminConsole({
     }
     const force = body.refresh === true || body.refresh === 'true';
     if (id === 'overview') return state(runtime);
-    if (id.startsWith('telemetry.')) {
+    if (id === 'telemetry.status' || id === 'telemetry.activity') {
       controlOperation(id, body);
       if (id === 'telemetry.status') return telemetryStatus();
       if (!telemetry?.status().available) throwAdmin(telemetry?.status().issue || 'TELEMETRY_UNAVAILABLE', 409);
-      if (id === 'telemetry.set') {
-        if (typeof body.enabled !== 'boolean') throwAdmin('INVALID_OPERATION_INPUT');
-        await telemetry.setEnabled(body.enabled);
-        return telemetryStatus();
-      }
       if (localControl ? body.entry !== 'cli' : !['portal', 'desktop'].includes(body.entry)) {
         throwAdmin('INVALID_OPERATION_INPUT');
       }
