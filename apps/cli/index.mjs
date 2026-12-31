@@ -251,10 +251,13 @@ export async function runManagement(args) {
     const context = parse(args);
     const { options, values, spec } = context;
     const interactive = Boolean(stdin.isTTY && stderr.isTTY && !json && !values['no-input']);
+    let answered = false;
     const ask = async question => {
       if (!interactive) throw new ProxyError('INVALID_ARGUMENT', 400);
       prompt ??= createInterface({ input: stdin, output: stderr });
-      return (await prompt.question(question)).trim();
+      const answer = await prompt.question(question);
+      answered = true;
+      return answer.trim();
     };
     const askSecret = async question => {
       if (!interactive) throw new ProxyError('AGNES_KEY_INPUT_REQUIRED', 400);
@@ -264,8 +267,11 @@ export async function runManagement(args) {
       const cancel = new AbortController();
       prompt.once('SIGINT', () => cancel.abort());
       stderr.write(question);
-      try { return (await prompt.question('', { signal: cancel.signal })).trim(); }
-      catch (error) {
+      try {
+        const answer = await prompt.question('', { signal: cancel.signal });
+        answered = true;
+        return answer.trim();
+      } catch (error) {
         if (cancel.signal.aborted) throw new ProxyError('OPERATION_CANCELLED', 409);
         throw error;
       } finally {
@@ -301,7 +307,7 @@ export async function runManagement(args) {
     }
     const output = json ? JSON.stringify({ version: CONTROL_VERSION, ok: true, data }) : (spec.format ?? human)(data);
     stdout.write(`${output}\n`);
-    if (interactive && stdout.isTTY && spec.ops?.includes('telemetry.activity') && telemetryRelease(manifest, process.env)) {
+    if (answered && stdout.isTTY && spec.ops?.includes('telemetry.activity') && telemetryRelease(manifest, process.env)) {
       await callCamp('telemetry.activity', { entry: 'cli', version: manifest.version, arch: process.arch },
         { ...options, timeout: 1000 }).catch(error => {
         if (!['SERVER_NOT_RUNNING', 'UNKNOWN_OPERATION', 'TELEMETRY_UNAVAILABLE'].includes(error.code)) {

@@ -196,9 +196,11 @@ async function checkActivitySignals(browser) {
       signals.push(route.request().postDataJSON());
       return route.fulfill({ json: { available: true, enabled: signals.length !== 2 } });
     });
-    await page.goto(`${gateway.url}/admin#settings`);
+    await page.goto(`${gateway.url}/admin`);
+    assert.equal(signals.length, 0, 'loading the default window alone must not count');
     await page.evaluate(() => window.__campOpened());
     initial.resolve();
+    await page.goto(`${gateway.url}/admin#settings`);
     await page.locator('#basicTelemetry').waitFor();
     assert.deepEqual(signals, [{ entry: 'desktop', version: '1.2.3', arch: 'x64' }]);
     await page.reload();
@@ -226,8 +228,46 @@ async function checkActivitySignals(browser) {
     await macTelemetry.setEnabled(true);
     await page.evaluate(() => window.__campOpened());
     assert.equal(signals.length, 4);
+    assert.equal(await page.locator('#basicTelemetry').getAttribute('aria-checked'), 'true');
+    assert.doesNotMatch(await page.locator('.telemetry-panel').innerText(), /待发送的统计已清空/);
+
+    // Native menus navigate from the local settings document to an explicit workbench target.
+    await page.goto('about:blank');
+    const opened = page.waitForResponse(r => r.url().endsWith('/telemetry/activity'), { timeout: 3000 });
+    await page.goto(`${gateway.url}/admin#usage`);
+    assert.equal((await opened).status(), 200);
+    await page.reload();
+    await page.getByRole('heading', { level: 1, name: '用量与配额' }).waitFor();
+    assert.equal(signals.length, 5, 'targeted desktop navigation counts, reload does not');
   } finally {
     initial.resolve();
+    await macTelemetry.setEnabled(true);
+    await page.close();
+  }
+}
+
+async function checkLateActivity(page) {
+  const reply = Promise.withResolvers();
+  await page.route('**/admin/api/telemetry/activity', async route => {
+    await reply.promise;
+    await route.fulfill({ json: { available: true, enabled: true, issue: null } });
+  });
+  await page.goto(`${gateway.url}/admin#settings`);
+  const toggle = page.locator('#basicTelemetry');
+  await toggle.waitFor();
+  try {
+    const started = page.waitForRequest(r => r.url().endsWith('/telemetry/activity'), { timeout: 3000 });
+    await page.keyboard.press('Tab');
+    await started;
+    await toggle.click();
+    await page.locator('.telemetry-panel').getByText(/已关闭，待发送/).waitFor();
+    const response = page.waitForResponse(r => r.url().endsWith('/telemetry/activity'));
+    reply.resolve();
+    await (await response).finished();
+    assert.equal(await toggle.getAttribute('aria-checked'), 'false');
+    assert.match(await page.locator('.telemetry-panel').innerText(), /待发送的统计已清空/);
+  } finally {
+    reply.resolve();
     await macTelemetry.setEnabled(true);
     await page.close();
   }
@@ -1349,6 +1389,7 @@ try {
       }
       if (includes('settings')) {
         await checkActivitySignals(browser);
+        await checkLateActivity(await browser.newPage());
         await checkTelemetryWriteError(browser);
       }
       if (includes('windows')) await checkWindows(browser);

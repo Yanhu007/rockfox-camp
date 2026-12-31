@@ -1,14 +1,17 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { mkdtemp, readFile, stat, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import { verifyPayload } from '../packages/bootstrap/payload.mjs';
 import source from '../package.json' with { type: 'json' };
 import { openTelemetry, telemetryRelease } from '../packages/server/telemetry.mjs';
+import { startCampServer } from '../packages/server/runtime.mjs';
+import { callCamp } from '../packages/control-client/index.mjs';
 import { exampleReport, shiftDay } from '../packages/contracts/telemetry.mjs';
 
 const first = '2026-12-27';
@@ -244,10 +247,11 @@ test('only an approved staged payload can select production transport; metadata 
   await writeFile(npm, `
     const fs = require('node:fs');
     const path = require('node:path');
-    const files = ['cli.mjs','server.mjs','admin/index.html','admin/app.js','packages/server/runtime.mjs',
-      'packages/contracts/operations.mjs','packages/bootstrap/launcher.mjs','start-camp-server.vbs','broker-worker.mjs',
-      'LICENSE','packages/server/telemetry.mjs','packages/contracts/telemetry.mjs','packages/contracts/version.mjs',
-      'packages/bootstrap/payload.mjs','state.mjs','windows.mjs'];
+    const files = ['LICENSE','start-camp-server.vbs','admin/index.html','admin/app.js',
+      ...fs.readdirSync('admin/modules').filter(name => name.endsWith('.js')).map(name => 'admin/modules/' + name),
+      ...fs.readdirSync('.').filter(name => name.endsWith('.mjs')),
+      ...['packages','apps/cli'].flatMap(dir => fs.readdirSync(dir, { recursive: true })
+        .filter(name => name.endsWith('.mjs')).map(name => path.posix.join(dir, ...name.split(path.sep))))];
     if (process.argv.includes('--dry-run')) console.log(JSON.stringify([{ files: files.map(path => ({ path })) }]));
     else {
       const out = process.argv.at(-1);
@@ -278,6 +282,43 @@ test('only an approved staged payload can select production transport; metadata 
   const { pkg, mod, payloadSha256, directory } = await staged(true);
   assert.notEqual(off.payloadSha256, payloadSha256);
   assert.equal(telemetryRelease({ ...pkg, camp: { ...pkg.camp, telemetry: true } }, {}), false);
+  await t.test('inherited terminal streams alone do not count; answering a management prompt does', async () => {
+    const state = join(root, 'state');
+    const reports = [];
+    const server = await startCampServer({
+      home: root, directory: state, env: {}, port: 0, platform: 'darwin', notify: async () => {},
+      providers: { setCatalogChangeListener() {}, startCatalogRefresh() {}, close() {} },
+      telemetryFetch: async (_, options) => { reports.push(JSON.parse(options.body)); return accepted(); },
+    });
+    const run = (args, input = '') => {
+      const result = promisify(execFile)(process.execPath, ['--input-type=module', '-e', `
+        for (const stream of [process.stdin, process.stdout, process.stderr]) {
+          Object.defineProperty(stream, 'isTTY', { value: true });
+        }
+        const { runManagement } = await import('./apps/cli/index.mjs');
+        process.exitCode = await runManagement(process.argv.slice(1));
+      `, ...args], {
+        cwd: directory, timeout: 10_000,
+        env: { HOME: root, USERPROFILE: root, SystemRoot: process.env.SystemRoot, ROCKFOX_CAMP_HOME: state },
+      });
+      result.child.stdin.end(input);
+      return result;
+    };
+    const lastDay = async () => {
+      await callCamp('telemetry.status', {}, { directory: state });
+      return JSON.parse(await readFile(join(state, 'telemetry.json'), 'utf8')).lastDay;
+    };
+    try {
+      await run(['portal', '--print-url']);
+      await run(['usage', 'clear', '--confirm']);
+      assert.equal(await lastDay(), null);
+      const { stderr } = await run(['usage', 'clear'], 'y\n');
+      assert.match(stderr, /\[y\/N\]/);
+      assert(await lastDay());
+      for (let i = 0; !reports.length && i < 100; i++) await delay(10);
+      assert.deepEqual(reports.map(r => r.entry), ['cli']);
+    } finally { await server.close(); }
+  });
   await writeFile(join(directory, 'package.json'), JSON.stringify(off.pkg));
   await assert.rejects(verifyPayload(directory, source.version, revision), /digest mismatch/);
   for (const key of ['CI', 'GITHUB_ACTIONS', 'NODE_TEST_CONTEXT', 'CAMP_TEST_NO_UPDATES']) {

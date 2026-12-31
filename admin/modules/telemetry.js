@@ -18,11 +18,19 @@ export function createTelemetryUI({ store, post, render, offline }) {
     if (day === lastDay) return;
     const build = window.__campDesktop;
     if (window.__TAURI__ && !build) return;
+    const sentAt = revision;
     lastDay = day;
     try {
       const result = await post('/admin/api/telemetry/activity', build
         ? { entry: 'desktop', version: build.version, arch: build.arch } : { entry: 'portal' });
       if (!result.enabled) lastDay = null;
+      const current = store.snapshot?.telemetry;
+      if (current && revision === sentAt && current.enabled !== result.enabled) {
+        revision++;
+        store.snapshot.telemetry = { ...current, ...result };
+        feedback = '';
+        if (store.view === 'settings') render();
+      }
     } catch (error) {
       lastDay = null;
       if (!changing && !feedback) feedback = errorMessage(error);
@@ -79,7 +87,12 @@ export function createTelemetryUI({ store, post, render, offline }) {
       document.addEventListener('click', interaction, true);
       document.addEventListener('keydown', interaction, true);
       // An explicit native Open is authoritative even before the WebView's first visible frame.
-      if (window.__campDesktop) window.__campOpened = activity;
+      if (window.__campDesktop) {
+        window.__campOpened = activity;
+        // Native menu navigation from Settings replaces the document. Automatic startup has no target view.
+        if (location.hash.slice(1).split('?')[0] === store.view
+          && performance.getEntriesByType('navigation')[0]?.type === 'navigate') void activity();
+      }
     },
   };
 }
