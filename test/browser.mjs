@@ -222,16 +222,81 @@ async function checkActivitySignals(browser) {
     await page.evaluate(() => window.__campOpened());
     assert.equal(signals.length, 3);
 
-    // Native menus navigate from the local settings document to an explicit workbench target.
-    await page.goto('about:blank');
-    const opened = page.waitForResponse(r => r.url().endsWith('/telemetry/activity'), { timeout: 3000 });
-    await page.goto(`${gateway.url}/admin#usage`);
-    assert.equal((await opened).status(), 200);
-    await page.reload();
-    await page.getByRole('heading', { level: 1, name: '用量与配额' }).waitFor();
-    assert.equal(signals.length, 4, 'targeted desktop navigation counts, reload does not');
+    // The native menu and the recovery page's explicit Open both select a workbench target.
+    for (const view of ['usage', 'overview']) {
+      const before = signals.length;
+      await page.goto('about:blank');
+      const opened = page.waitForResponse(r => r.url().endsWith('/telemetry/activity'), { timeout: 3000 });
+      await page.goto(`${gateway.url}/admin#${view}`);
+      assert.equal((await opened).status(), 200);
+      await page.reload();
+      await page.getByRole('heading', { level: 1, name: views[view] }).waitFor();
+      assert.equal(signals.length, before + 1, 'targeted desktop navigation counts, reload does not');
+    }
   } finally {
     initial.resolve();
+    await page.close();
+  }
+}
+
+async function checkTelemetryReconnect(browser) {
+  const page = await browser.newPage();
+  const entered = Promise.withResolvers();
+  const late = Promise.withResolvers();
+  const signals = [];
+  let instance = 'A';
+  try {
+    await page.addInitScript(() => { window.__campDesktop = { version: '1.2.3', arch: 'x64' }; });
+    await page.route('**/admin/api/state', async route => {
+      const response = await route.fetch();
+      const json = await response.json();
+      json.storage.stateDirectory = `~/state-${instance}`;
+      if (instance === 'legacy') delete json.telemetry;
+      await route.fulfill({ response, json });
+    });
+    await page.route('**/admin/api/telemetry/activity', async route => {
+      signals.push(instance);
+      if (instance === 'legacy') return route.fulfill({ status: 404, json: { error: { code: 'ADMIN_ROUTE_NOT_FOUND' } } });
+      if (instance === 'B') {
+        entered.resolve();
+        await late.promise;
+        return route.fulfill({ status: 503, json: { error: { code: 'SERVER_NOT_READY' } } });
+      }
+      return route.fulfill({ json: { available: true, issue: null } });
+    });
+    const open = () => page.evaluate(() => window.__campOpened());
+    const refresh = async target => {
+      instance = target;
+      await page.locator('#refreshButton').click();
+      await page.waitForFunction(id => document.querySelector('#serviceDetails')?.textContent.includes(`~/state-${id}`),
+        target, { timeout: 3000 });
+      assert.match(await page.locator('#lastUpdated').textContent(), /^更新于/);
+    };
+    const first = page.waitForResponse(r => r.url().endsWith('/telemetry/activity'), { timeout: 3000 });
+    await page.goto(`${gateway.url}/admin#settings`);
+    await (await first).finished();
+    await page.locator('#telemetrySample').waitFor();
+    await refresh('B');
+    const pending = open();
+    await Promise.race([entered.promise, pending]);
+    assert.deepEqual(signals, ['A', 'B'], 'a new instance needs its own activity on the same day');
+    await refresh('C');
+    await open();
+    late.resolve();
+    await pending;
+    await open();
+    assert.deepEqual(signals, ['A', 'B', 'C'], 'a late failure cannot clear the new connection signal');
+
+    await page.locator('#telemetrySample summary').click();
+    await page.locator('#serviceDetails summary').click();
+    await refresh('legacy');
+    assert.equal(await page.locator('#telemetrySample').count(), 0);
+    assert(await page.locator('#serviceDetails').evaluate(el => el.open));
+    await open();
+    await open();
+    assert.deepEqual(signals, ['A', 'B', 'C'], 'a legacy snapshot cannot accept activity');
+  } finally {
+    late.resolve();
     await page.close();
   }
 }
@@ -1358,6 +1423,7 @@ try {
       }
       if (includes('settings')) {
         await checkActivitySignals(browser);
+        await checkTelemetryReconnect(browser);
         await checkUnapprovedShell(browser);
         await checkTelemetryStatus(browser);
       }

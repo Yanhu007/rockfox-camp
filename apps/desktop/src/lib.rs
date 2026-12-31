@@ -27,6 +27,18 @@ struct Endpoint {
     instance: String,
 }
 
+impl Endpoint {
+    fn recovery_target(&self, dev: bool, reuse: bool) -> Url {
+        let mut target = self.url.clone();
+        if dev {
+            target.set_fragment(Some("connections"));
+        } else if reuse {
+            target.set_fragment(Some("overview"));
+        }
+        target
+    }
+}
+
 #[derive(Default)]
 struct PortalState {
     endpoint: Option<Endpoint>,
@@ -395,13 +407,10 @@ async fn connect(
             return Ok(Some(offer));
         }
     }
-    let mut url = endpoint.url.clone();
-    if dev {
-        if std::env::var("CAMP_DEV_INSTANCE").as_deref() != Ok(endpoint.instance.as_str()) {
-            return Err("DEV_SERVER_REQUIRED".into());
-        }
-        url.set_fragment(Some("connections"));
+    if dev && std::env::var("CAMP_DEV_INSTANCE").as_deref() != Ok(endpoint.instance.as_str()) {
+        return Err("DEV_SERVER_REQUIRED".into());
     }
+    let url = endpoint.recovery_target(dev, reuse);
     #[cfg(any(windows, target_os = "macos"))]
     titlebar::authorize(&window, &url)?;
     window.state::<Portal>().set(endpoint)?;
@@ -700,7 +709,17 @@ mod tests {
         let mut reply = json!({"ok":true, "version":1, "data":{
             "status":"running", "protocol":1, "instanceId":"test", "operations":["overview"], "url":"http://127.0.0.1:18189"
         }});
-        portal.set(portal_url(&reply).unwrap()).unwrap();
+        let endpoint = portal_url(&reply).unwrap();
+        assert_eq!(endpoint.recovery_target(false, false), endpoint.url);
+        assert_eq!(
+            endpoint.recovery_target(false, true).as_str(),
+            "http://127.0.0.1:18189/admin#overview"
+        );
+        assert_eq!(
+            endpoint.recovery_target(true, false).fragment(),
+            Some("connections")
+        );
+        portal.set(endpoint).unwrap();
         assert!(allowed(&url, &portal));
         portal.remember_from_url(&url);
         assert_eq!(

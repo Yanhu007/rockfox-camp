@@ -304,6 +304,9 @@ async function loadState({ silent = false, automatic = false, clientRefresh } = 
     clearInterval(reconnectTimer);
     reconnectTimer = null;
     elements.offline.hidden = true;
+    const previous = store.snapshot;
+    if (previous && (recovered || previous.gateway.startedAt !== next.gateway.startedAt
+      || previous.storage?.stateDirectory !== next.storage?.stateDirectory)) telemetry.reconnect();
     store.snapshot = next;
     if (next.gateway.development) {
       document.documentElement.dataset.development = 'true';
@@ -677,7 +680,10 @@ function renderCurrent() {
   page.dataset.view = store.view;
   elements.page.innerHTML = renderers[store.view]();
   if (store.view === 'settings') {
-    for (const id of expanded) document.getElementById(id).open = true;
+    for (const id of expanded) {
+      const details = document.getElementById(id);
+      if (details) details.open = true;
+    }
   }
   elements.page.scrollTop = scroll;
   if (preserve && active !== page) {
