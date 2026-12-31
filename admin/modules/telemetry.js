@@ -14,7 +14,7 @@ export function createTelemetryUI({ store, post, offline }) {
     if (day === lastSignal?.day) return;
     const build = window.__campDesktop;
     if (build === null || (window.__TAURI__ && !build)) return;
-    // A late reply can only change its own signal, even after reconnecting on the same day.
+    // A late failure must not clear the next day's signal.
     const signal = { day };
     lastSignal = signal;
     try {
@@ -46,7 +46,6 @@ export function createTelemetryUI({ store, post, offline }) {
 
   return {
     panel,
-    reconnect() { lastSignal = null; },
     bind() {
       document.addEventListener('click', interaction, true);
       document.addEventListener('keydown', interaction, true);

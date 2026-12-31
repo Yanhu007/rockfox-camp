@@ -161,7 +161,13 @@ Antigravity 的「详情」显示各自的配置路径和目标。「仅保存�
 
 若选统一入口，OpenAI 基础地址使用 `http://127.0.0.1:18189/v1`，模型改用 `供应商/账户/原始模型ID`。不要把完整 ID 与固定账户地址混用。
 
-**管理 API 兼容变化**：`POST /admin/api/configure` 必须回传 `/admin/api/configure/preview` 的完整 `expectedHashes`（含目标与目录摘要 `selection`）。省略 `restart` 不重启；只有显式 `true` 才请求重启。恢复必须回传预览的 `currentHash` 和 `backupHash`，参数名分别为 `expectedCurrentHash`、`expectedBackupHash`。冲突返回 409，重新预览后再决定；升级后请重新加载控制台。CLI 参数不变。
+**管理 API 兼容变化**：`POST /admin/api/configure` 必须回传 `/admin/api/configure/preview` 的完整 `expectedHashes`（含目标与目录摘要 `selection`）。省略 `restart` 不重启；只有显式 `true` 才请求重启。恢复必须回传预览的 `currentHash` 和 `backupHash`，参数名分别为 `expectedCurrentHash`、`expectedBackupHash`。冲突返回 409，重新预览后再决定。CLI 参数不变。
+
+## 工作台与后台重启
+
+工作台始终使用当前后台提供的版本。后台重启、升级或回退后，即使端口和版本号没变，工作台检测到新实例也会自动重新加载。浏览器在管理请求、前台定时刷新（每 30 秒）或页面重新可见时检查；桌面应用通过本机监视器重新核实服务，不会自行启动已停止的服务。短暂断网或会话过期但后台没换时，不必重载。
+
+重新加载会丢弃未提交的输入，取消旧页面的在途请求，不会自动重新提交安装、写入或推理。已完成的操作不会撤销；若提交时连接中断，先查看任务和实际结果，再决定是否重试。
 
 ## 登录启动
 

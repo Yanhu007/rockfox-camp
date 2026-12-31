@@ -709,6 +709,8 @@ export function createAdminConsole({
     example: exampleReport,
   });
   const sessionCookie = development ? `${SESSION_COOKIE}_dev` : SESSION_COOKIE;
+  // Bind the document to this server run, independently of cookies shared by tabs.
+  const portalInstance = randomBytes(16).toString('hex');
   const hub = createClientManager({ ...clientHubOptions, directory, home, platform, env });
   const startedAt = new Date().toISOString();
   const sessions = new Map();
@@ -2505,14 +2507,16 @@ export function createAdminConsole({
       let requestUrl;
       try { requestUrl = new URL(req.url, origin); }
       catch { failure(res, 400, 'INVALID_ADMIN_URL'); return; }
+      res.setHeader('X-Rockfox-Portal', portalInstance);
       try {
         const asset = STATIC_ASSETS.get(requestUrl.pathname);
         if (asset) {
           if (req.method !== 'GET') throwAdmin('ADMIN_METHOD_NOT_ALLOWED', 405);
+          let data = await readFile(new URL(asset[0], import.meta.url));
           if (requestUrl.pathname === '/admin' || requestUrl.pathname === '/admin/') {
             if (!validSession(req)) issueSession(res);
+            data = data.toString().replace('__CAMP_SERVER__', portalInstance);
           }
-          const data = await readFile(new URL(asset[0], import.meta.url));
           send(res, 200, asset[1], data);
           return;
         }
@@ -2527,6 +2531,8 @@ export function createAdminConsole({
           throwAdmin('ADMIN_JSON_CONTENT_TYPE_REQUIRED', 415);
         }
         if (req.headers['sec-fetch-site'] === 'cross-site') throwAdmin('INVALID_ADMIN_ORIGIN', 403);
+        const expected = req.headers['x-rockfox-portal'];
+        if (expected !== undefined && expected !== portalInstance) throwAdmin('SERVER_INSTANCE_CHANGED', 409);
         const { operation, params } = portalOperation(req.method, requestUrl.pathname);
         const input = req.method === 'POST' && operation.id !== 'jobs.cancel'
           ? await requestJson(req) : Object.fromEntries(requestUrl.searchParams);

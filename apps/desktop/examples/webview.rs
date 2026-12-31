@@ -485,7 +485,6 @@ fn check(window: &WebviewWindow) -> Result<()> {
     checkpoint("disconnect")?;
     wait_for(window, offline)?;
     checkpoint("stopped")?;
-    window.eval("document.querySelector('#retry').click()")?;
     wait_for(window, "location.pathname === '/admin' && document.querySelector('h1')?.textContent.trim() === '总览'")?;
     check_caption(window)?;
     wait_menu(window, "camp.add", "添加客户端")?;
