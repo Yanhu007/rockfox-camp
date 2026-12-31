@@ -246,7 +246,7 @@ async function checkActivitySignals(browser) {
   }
 }
 
-async function checkLateActivity(page) {
+async function checkLateActivity(page, refresh) {
   const reply = Promise.withResolvers();
   await page.route('**/admin/api/telemetry/activity', async route => {
     await reply.promise;
@@ -259,18 +259,43 @@ async function checkLateActivity(page) {
     const started = page.waitForRequest(r => r.url().endsWith('/telemetry/activity'), { timeout: 3000 });
     await page.keyboard.press('Tab');
     await started;
-    await toggle.click();
-    await page.locator('.telemetry-panel').getByText(/已关闭，待发送/).waitFor();
+    if (refresh) {
+      await macTelemetry.setEnabled(false);
+      await page.locator('#refreshButton').click();
+      await page.locator('#basicTelemetry[aria-checked="false"]').waitFor();
+    } else {
+      await toggle.click();
+      await page.locator('.telemetry-panel').getByText(/已关闭，待发送/).waitFor();
+    }
     const response = page.waitForResponse(r => r.url().endsWith('/telemetry/activity'));
     reply.resolve();
     await (await response).finished();
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => resolve())));
     assert.equal(await toggle.getAttribute('aria-checked'), 'false');
-    assert.match(await page.locator('.telemetry-panel').innerText(), /待发送的统计已清空/);
+    if (!refresh) assert.match(await page.locator('.telemetry-panel').innerText(), /待发送的统计已清空/);
   } finally {
     reply.resolve();
     await macTelemetry.setEnabled(true);
     await page.close();
   }
+}
+
+async function checkUnapprovedShell(browser) {
+  const page = await browser.newPage();
+  const signals = [];
+  try {
+    await page.addInitScript(() => { window.__campDesktop = null; });
+    page.on('request', request => {
+      if (request.url().endsWith('/telemetry/activity')) signals.push(request.postDataJSON());
+    });
+    await page.goto(`${gateway.url}/admin#settings`);
+    await page.locator('#basicTelemetry').waitFor();
+    await page.keyboard.press('Tab');
+    const response = page.waitForResponse(r => r.url().endsWith('/admin/api/state'));
+    await page.locator('#refreshButton').click();
+    await (await response).finished();
+    assert.deepEqual(signals, [], 'an unapproved desktop cannot become a browser entry on a shared server');
+  } finally { await page.close(); }
 }
 
 async function checkTelemetryWriteError(browser) {
@@ -1389,7 +1414,9 @@ try {
       }
       if (includes('settings')) {
         await checkActivitySignals(browser);
-        await checkLateActivity(await browser.newPage());
+        await checkLateActivity(await browser.newPage(), false);
+        await checkLateActivity(await browser.newPage(), true);
+        await checkUnapprovedShell(browser);
         await checkTelemetryWriteError(browser);
       }
       if (includes('windows')) await checkWindows(browser);

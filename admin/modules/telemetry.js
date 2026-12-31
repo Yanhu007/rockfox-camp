@@ -17,7 +17,7 @@ export function createTelemetryUI({ store, post, render, offline }) {
     const day = new Date().toISOString().slice(0, 10);
     if (day === lastDay) return;
     const build = window.__campDesktop;
-    if (window.__TAURI__ && !build) return;
+    if (build === null || (window.__TAURI__ && !build)) return;
     const sentAt = revision;
     lastDay = day;
     try {
@@ -81,7 +81,10 @@ export function createTelemetryUI({ store, post, render, offline }) {
     get revision() { return revision; },
     reconcile(next, previousRevision) {
       if (changing || revision !== previousRevision) next.telemetry = store.snapshot.telemetry;
-      else feedback = '';
+      else {
+        revision++;
+        feedback = '';
+      }
     },
     bind() {
       document.addEventListener('click', interaction, true);

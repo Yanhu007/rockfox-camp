@@ -316,11 +316,15 @@ try {
       const second = spawn(exe, [], { cwd: home, env, stdio: 'ignore', timeout: 15_000 });
       assert.deepEqual(await once(second, 'exit'), [0, null]);
     } else if (step === 'disconnect') {
-      for (const end = Date.now() + 5000; !reports.length && Date.now() < end;) await delay(50);
-      assert.equal(reports.length, 1);
-      assert.equal(reports[0].entry, values.first === 'cli' ? 'cli' : 'desktop');
-      assert.equal(reports[0].version, info.version);
-      assert.equal(reports[0].arch, process.arch);
+      if (values.first === 'cli') {
+        for (const end = Date.now() + 5000; !reports.length && Date.now() < end;) await delay(50);
+        assert.equal(reports.length, 1);
+        assert.equal(reports[0].entry, 'cli');
+        assert.equal(reports[0].version, info.version);
+        assert.equal(reports[0].arch, process.arch);
+      } else {
+        assert.deepEqual(reports, [], 'the unstamped test shell must not emit via an enabled server');
+      }
       await server.close();
     } else if (step === 'stopped') {
       assert.equal((await serviceStatus({ directory })).status, 'stopped');
@@ -386,8 +390,9 @@ try {
   }
   assert.equal((await serviceStatus({ directory })).instanceId, info.instanceId);
   assert.equal((await call('jobs.show', { jobId })).outcome, 'saved');
-  assert.equal(reports.length, 1, 'App, CLI and Portal must share one daily report across server restarts');
+  assert.equal(reports.length, mixed ? 1 : 0, 'the test shell must not consume the shared daily report');
   if (mixed) {
+    assert.equal(reports[0].entry, values.first === 'cli' ? 'cli' : 'portal');
     assert.equal((await cli.command('telemetry', '--set', 'off')).enabled, false);
     assert.equal((await call('telemetry.status')).enabled, false);
     const final = await cli.command('jobs', 'watch', jobId);

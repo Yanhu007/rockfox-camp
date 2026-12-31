@@ -150,6 +150,8 @@ export async function openTelemetry({ directory, platform, fetchImpl, now = Date
     sending = controller;
     try {
       await sendFirst(data.queue[0], controller);
+    } catch (error) {
+      if (!closed && !fault) pause(error.code || 'TELEMETRY_STATE_WRITE_FAILED');
     } finally {
       // A cancelled delivery must not reschedule the old queue while opt-out is being persisted.
       if (sending === controller) {
@@ -160,6 +162,19 @@ export async function openTelemetry({ directory, platform, fetchImpl, now = Date
   }
 
   async function sendFirst(item, controller) {
+    // Reserve before I/O: shutdown can abort fetch without ever seeing its response.
+    const attempts = item.attempts + 1;
+    const final = attempts === maxAttempts;
+    let attempt;
+    await update(current => {
+      if (current.queue[0] !== item || controller.signal.aborted) return;
+      const interval = Math.min(60_000 * 2 ** item.attempts, 6 * 3600_000);
+      attempt = { ...item, attempts, due: now() + Math.floor(interval * (1 + random() / 4)) };
+      const queue = current.queue.slice(1);
+      if (!final) queue.unshift(attempt);
+      return { ...current, queue };
+    });
+    if (!attempt || controller.signal.aborted) return;
     let outcome = 'expired';
     try {
       if (inReportWindow(item.report.day, utcDay(now()))) {
@@ -175,22 +190,17 @@ export async function openTelemetry({ directory, platform, fetchImpl, now = Date
     } catch {
       outcome = 'retry';
     }
-    if (closed || fault || controller.signal.aborted) return;
+    if (controller.signal.aborted) return;
     await update(current => {
-      if (current.queue[0] !== item) return;
-      const queue = current.queue.slice(1);
-      const attempts = item.attempts + 1;
-      if (outcome === 'retry' && attempts < maxAttempts) {
-        const interval = Math.min(60_000 * 2 ** item.attempts, 6 * 3600_000);
-        queue.unshift({ ...item, attempts, due: now() + Math.floor(interval * (1 + random() / 4)) });
+      if (controller.signal.aborted || (!final && current.queue[0] !== attempt)) return;
+      if (outcome === 'retry' && !final) {
         deliveryIssue = 'TELEMETRY_RETRY';
-      } else {
-        deliveryIssue = outcome === 'accepted' ? null : 'TELEMETRY_DROPPED';
+        return;
       }
+      deliveryIssue = outcome === 'accepted' ? null : 'TELEMETRY_DROPPED';
+      const queue = final ? current.queue : current.queue.slice(1);
       const confirmed = current.confirmed || (outcome === 'accepted' && item.report.activation === 'new');
       return { ...current, confirmed, queue };
-    }).catch(error => {
-      if (!closed && !fault) pause(error.code || 'TELEMETRY_STATE_WRITE_FAILED');
     });
   }
 

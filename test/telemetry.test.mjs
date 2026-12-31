@@ -105,11 +105,11 @@ test('a later entry updates its version baseline without changing the first repo
 });
 
 test('an activity queued before midnight keeps its UTC day without persisting the precise activation time', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const f = await fixture(t);
   const received = Date.parse('2026-12-31T23:59:59.999Z');
   let time = received;
-  const collector = await openTelemetry({ directory: f.directory, platform: 'darwin',
-    now: () => time, fetchImpl: async () => new Promise(() => {}) });
+  const collector = await openTelemetry({ directory: f.directory, platform: 'darwin', now: () => time, fetchImpl: accepted });
   t.after(() => collector.close());
   collector.start();
   const cli = collector.activity('cli', '1.0.0', 'arm64');
@@ -128,7 +128,7 @@ test('a concurrent private write cannot reschedule an acknowledged report before
   const collector = await f.start();
   await collector.activity('cli', '1.0.0', 'arm64');
   t.mock.timers.tick(1);
-  assert.equal(f.sent.length, 1);
+  await f.waitFor(() => f.sent.length === 1);
   f.nextDay(1);
   const activity = collector.activity('desktop', '1.0.0', 'arm64');
   reply.resolve(accepted());
@@ -137,7 +137,37 @@ test('a concurrent private write cannot reschedule an acknowledged report before
   assert.equal(f.sent.length, 1);
   await collector.activity('desktop', '1.0.0', 'arm64');
   t.mock.timers.tick(1);
+  await f.waitFor(() => f.sent.length === 2);
   assert.deepEqual(f.sent.map(s => s.body.day), [first, shiftDay(first, 1)]);
+});
+
+test('restarting during a send preserves the backoff and cannot exceed the last attempt', async t => {
+  const f = await fixture(t, (_, { signal }) =>
+    new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true })));
+  const collector = await f.start();
+  await collector.activity('portal', '1.0.0', 'arm64');
+  await f.waitFor(() => f.sent.length === 1);
+  await collector.close();
+  const state = await f.read();
+  assert.equal(state.queue[0].attempts, 1);
+  assert(state.queue[0].due > Date.parse(first));
+  const restart = await f.start();
+  await restart.activity('portal', '1.0.0', 'arm64');
+  await delay(25);
+  assert.equal(f.sent.length, 1);
+  await restart.close();
+  state.queue[0].attempts = 35;
+  state.queue[0].due = 0;
+  await writeFile(f.file, JSON.stringify(state));
+  const last = await f.start();
+  await f.waitFor(() => f.sent.length === 2);
+  await last.close();
+  assert.equal(f.sent[0].options.body, f.sent[1].options.body);
+  assert.deepEqual((await f.read()).queue, []);
+  const final = await f.start();
+  await final.activity('portal', '1.0.0', 'arm64');
+  assert.deepEqual((await f.read()).queue, []);
+  assert.equal(f.sent.length, 2);
 });
 
 test('lost replies retry the same bytes after restart; permanent errors drop and a stale queue expires', async t => {
@@ -145,7 +175,7 @@ test('lost replies retry the same bytes after restart; permanent errors drop and
   const f = await fixture(t, () => new Response(null, { status: results.shift() }));
   let collector = await f.start('win32');
   await collector.activity('cli', '1.0.0', 'x64');
-  await f.waitFor(data => data.queue[0]?.attempts === 1);
+  await f.waitFor(data => data.queue[0]?.attempts === 1 && collector.status().issue === 'TELEMETRY_RETRY');
   f.nextDay(1);
   collector = await f.start('win32');
   await collector.activity('desktop', '1.0.1', 'x64');
@@ -156,7 +186,7 @@ test('lost replies retry the same bytes after restart; permanent errors drop and
   assert.equal(collector.status().issue, 'TELEMETRY_DROPPED');
   f.nextDay(2);
   await collector.activity('desktop', '1.0.1', 'x64');
-  await f.waitFor(data => data.queue[0]?.attempts === 1);
+  await f.waitFor(data => data.queue[0]?.attempts === 1 && collector.status().issue === 'TELEMETRY_RETRY');
   f.nextDay(9);
   collector = await f.start('win32');
   await f.waitFor(data => !data.queue.length);
@@ -197,7 +227,7 @@ test('an offline installation keeps only seven days, does not invent retention a
   const f = await fixture(t, async () => { throw new TypeError('offline'); });
   const collector = await f.start();
   await collector.activity('desktop', '1.0.0', 'arm64');
-  await f.waitFor(data => data.queue[0]?.attempts > 0);
+  await f.waitFor(data => data.queue[0]?.attempts > 0 && collector.status().issue === 'TELEMETRY_RETRY');
   for (let day = 1; day <= 8; day++) {
     f.nextDay(day);
     await collector.activity('desktop', '1.0.0', 'arm64');
