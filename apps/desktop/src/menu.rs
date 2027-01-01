@@ -250,9 +250,12 @@ fn update(app: &AppHandle, old: &Snapshot, state: &Snapshot) -> tauri::Result<()
     let lost = app
         .state::<Portal>()
         .take_if_instance_changed(state.instance_id.as_ref());
-    if lost {
+    let returned =
+        !old.status.is_empty() && old.instance_id.is_none() && state.instance_id.is_some();
+    if lost || returned {
         if let Some(window) = app.get_webview_window("main") {
-            if !crate::preferences::local(&window.url()?) {
+            let url = window.url()?;
+            if (lost && !crate::preferences::local(&url)) || (returned && crate::recovery(&url)) {
                 window.navigate(Url::parse(RECOVERY).unwrap())?;
             }
         }

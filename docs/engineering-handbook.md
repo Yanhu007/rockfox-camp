@@ -2,7 +2,7 @@
 
 面向开发者和评审者。**现状**描述仓库已有行为；**规范**是新增或修改功能时的验收要求，不代表旧实现已全部满足。待办和分平台验收证据只登记在[实施 Checklist](product-checklist.md#待办总表)。
 
-[CLI 与 App 产品规划](product-plan.md) · [架构设计](#架构设计) · [开发规范](#开发规范) · [管理后台 UX](#管理后台-ux) · [测试规范](#测试规范) · [部署手册](deployment.md) · [CI 与发布](ci-and-release.md)
+[桌面 App 产品规划](product-plan.md) · [架构设计](#架构设计) · [开发规范](#开发规范) · [管理后台 UX](#管理后台-ux) · [测试规范](#测试规范) · [部署手册](deployment.md) · [CI 与发布](ci-and-release.md)
 
 ## 架构设计
 
@@ -38,9 +38,13 @@ flowchart LR
 
 新管理操作在[操作契约](../packages/contracts/operations.mjs)登记方法、路径、风险和允许输入。Portal 先做 HTTP 会话与来源校验，再和进程内 `gateway.invoke` 共用 `admin.mjs` 的 `execute`。旧兼容路径不导出到本机控制通道；不从外部输入拼接管理 URL、脚本或命令。
 
+**工作台与后台同版。** [后台](../admin.mjs)每次启动生成仅在本机使用的临时标记，随页面下发。[工作台](../admin/app.js)的管理请求携带 `X-Rockfox-Portal`；后台在执行操作前拒绝不匹配的标记。工作台在续期、解析数据和暂停重绘判断之前核对响应，发现后台换代便取消旧页面的请求并整页重载。标记不替代 HttpOnly 会话、来源校验或控制凭据，不持久化、不上报。
+
 [Server 本机控制通道](../packages/server/control.mjs)在初始化账户、审计与同步前独占实际状态目录对应的命名管道或 Unix 域套接字，不增加 TCP 端口。每次启动生成独立 TLS 身份和控制凭据，私有 `camp-control.json` 仅供[本机控制客户端](../packages/control-client/index.mjs)验证实例和协议，不能用 `proxy.key` 代替。Windows 创建文件时限定当前用户与 SYSTEM；Unix 使用私有目录和 `0600`。该文件不纳入备份、诊断或发布包。退出后移除；异常中断后由下一位持锁者重建。
 
 [服务生命周期](../packages/bootstrap/service.mjs)通过 `server.info` 读取当前实例和活动摘要，不触发账户刷新或客户端探测。停止和重启确认绑定 `instanceId`。有未结束请求、授权、同步或安装时返回 `SERVER_BUSY`，由调用者稍后重试；不强杀或切换端口。新生成的 macOS LaunchAgent 仅在异常退出时重启，已有的常驻启动项须单独核对。
+
+[服务升级](../packages/bootstrap/transition.mjs)和修复只使用当前 App 附带的载荷，在预览和持锁执行时都拒绝低版本。安装或激活失败才尝试恢复原服务；激活成功后不得复用旧交接凭据。临时目录链接用于原子替换，私有状态备份用于数据恢复，两者都不是历史版本选择器。
 
 [登录启动](../packages/bootstrap/startup.mjs)与进程状态分开核验。CLI 和内置设置通过受信本机入口确认；来自 HTTP 的请求即使带 `confirm: true` 也必须通过[独立系统弹窗](../packages/server/system.mjs)，不能由网页声明本机确认。只接受开关值，不接受任务名、文件、路径或命令。固定目录操作只打开当前服务数据目录。嵌入式测试默认没有这些系统权限；浏览器和控制通道测试注入替身。详见[切换方案](camp-naming.md)。
 
@@ -93,6 +97,8 @@ flowchart LR
 **统计边界：** 当前审计日志按 5 MiB 轮转，只保留上一份。后台用量从合并后的最近 10,000 条记录中筛选。`historyWindow.truncated` 只表示合并去重后超出条数上限；`omittedRequests` 按当前统计的时间和筛选条件计算被上限排除的调用，不能用最早载入时间推断。`malformed` 单独记录无法解析的日志条数。两项均为零也不能排除更早的日志已轮转。Responses、Chat、Messages 的用量覆盖率是上报用量的成功数除以成功总数，不是历史覆盖天数。后台测试不是原生客户端验收。
 
 **长期趋势：** [usageHistory.mjs](../usageHistory.mjs)在读取长期趋势时从近期记录按 UTC 日聚合，并非持续采集。默认启用、保留 90 天，目标上限 512 KiB。`usage-daily.json` 还存去重标识，不能当作只含计数的公开报表。保留天数不等于完整覆盖，清空汇总不删除审计日志。
+
+**产品遥测：** [一期基础统计](telemetry.md)与本机趋势、审计和推理链路隔离。仅由 Camp Server 管理私有队列和投递；一期无用户开关，不读取二期授权或本机用量偏好。不得从 `gateway.log`、`usage-daily.json`、客户端或账户配置派生报告。测试只注入模拟接收端，不能依靠真实上报验收。统计损坏或投递失败只暂停统计或延后投递，不得触发网关停服。
 
 **健康分析：** [healthAnalysis.mjs](../healthAnalysis.mjs)使用近期内存记录（最多 750 条）和账户快照。身份和目录异常按当前状态提示；推理按账户观察近 60 分钟，至少 3 条、失败至少 2 条且占比不低于 30%，最近连续 2 次成功解除该告警。样本按账户判断，不能用全局总数证明每个账户健康。先区分本机准入与上游错误，再解释 HTTP 状态。
 
@@ -155,6 +161,7 @@ node --test test/providerAccounts.test.mjs test/server.test.mjs test/admin.test.
 | Antigravity | `antigravity.test.mjs`、`browser.mjs` | 账户绑定、跨品牌 Chat 能力与授权范围、托管冲突、HTTPS、流式转发与启动命令；不替代真实 App 和 CLI 对话验收 |
 | 管理 API | `admin.test.mjs` | 会话、同源、确认、精确账户、正式路由、来源标记、日志恢复 |
 | 统计 | `usage.test.mjs`、`accountUsage.test.mjs` | 三类原生用量、缓存加权、缺失样本、额度及账单权限状态 |
+| 产品基础统计 | `telemetry.test.mjs`、`telemetry-worker.test.mjs` | 同状态目录多入口去重、重启退避、跨日激活确认、字段白名单、产品隔离及留存口径 |
 | 架构契约 | `architecture.test.mjs` | 七类协议映射、无文件系统的同步决策、合并与恢复重试 |
 | 产品行为 | `product.test.mjs` | 按日汇总、清空与重读、恢复范围与冲突、健康样本与恢复条件 |
 | 跨浏览器 | `browser.mjs`（`npm run test:browser`） | 两个视口的七页、刷新按钮实测对比度、菜单指针与键盘、非默认目标和预览。依赖安装见 [CI 与发布](ci-and-release.md) |

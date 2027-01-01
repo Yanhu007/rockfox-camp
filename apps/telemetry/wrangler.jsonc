@@ -1,0 +1,45 @@
+{
+  "name": "rockfox-telemetry-local",
+  "main": "worker.mjs",
+  "compatibility_date": "2025-10-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": { "enabled": false },
+  "env": {
+    "ingest": {
+      "name": "rockfox-ingest-local",
+      "triggers": { "crons": ["5 0 * * *"] },
+      "d1_databases": [
+        { "binding": "DB", "database_name": "rockfox-telemetry-local", "database_id": "00000000-0000-0000-0000-000000000000" }
+      ],
+      "ratelimits": [
+        { "name": "LIMITER", "namespace_id": "1001", "simple": { "limit": 120, "period": 60 } }
+      ],
+      "vars": {
+        "ROLE": "ingest",
+        // Synthetic release for isolated development only. Omit a product to pause ingestion.
+        "RELEASES": {
+          "camp": {
+            "1.2.3": {
+              "desktop": ["macos-arm64", "macos-x64", "windows-arm64", "windows-x64"],
+              "cli": ["macos-arm64", "macos-x64", "windows-arm64", "windows-x64"],
+              "portal": ["macos-arm64", "macos-x64", "windows-arm64", "windows-x64"]
+            }
+          }
+        }
+      }
+    },
+    "reports": {
+      "name": "rockfox-analytics-local",
+      "workers_dev": false,
+      "preview_urls": false,
+      "observability": { "enabled": false },
+      "triggers": { "crons": [] },
+      "vars": { "ROLE": "reports" },
+      "d1_databases": [
+        { "binding": "DB", "database_name": "rockfox-telemetry-local", "database_id": "00000000-0000-0000-0000-000000000000" }
+      ]
+    }
+  }
+}

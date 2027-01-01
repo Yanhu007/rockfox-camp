@@ -39,16 +39,12 @@ export async function checkTag(revision) {
 
 async function guard() {
   const { revision } = releaseRun();
-  await verifyMainHead(revision);
+  checkMainHead(await api('branches/main'), revision);
   await checkVersions(tag);
   checkReleaseIdentities();
   if (required('TAURI_SIGNING_PUBLIC_KEY') !== updatePublicKey) throw new Error('Desktop updater public key mismatch');
   if (!/^[\da-f]{64}$/i.test(required('CAMP_WINDOWS_CERT_SHA256'))) throw new Error('Invalid Windows certificate fingerprint');
   await checkTag(revision);
-}
-
-export async function verifyMainHead(revision) {
-  checkMainHead(await api('branches/main'), revision);
 }
 
 export function verifyDraft(release, { revision, runId }, releaseTag = tag) {

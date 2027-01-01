@@ -4,8 +4,8 @@ Read these authoritative documents before changing architecture, UX, client onbo
 
 1. `docs/engineering-handbook.md` — engineering standards, UX principles, testing & isolation rules, and RCA guardrails.
 2. `docs/client-hub.md` — Client Hub product specification, one-click onboarding flow, and cross-platform capability matrix.
-3. `docs/deployment.md` — deployment, service lifecycle, and rollback rules.
-4. `docs/product-plan.md` and `docs/product-checklist.md` — CLI/App target architecture, release naming and per-item acceptance evidence. Keep all outstanding work in `docs/product-checklist.md`, not in parallel task lists. Record device acceptance by OS and CPU separately; missing hardware means Hold, not passed or unsupported. Hosted builds and simulated checks are separate evidence.
+3. `docs/deployment.md` — deployment, service lifecycle, forward upgrades and failure recovery.
+4. `docs/product-plan.md` and `docs/product-checklist.md` — desktop App and embedded CLI architecture, release naming and per-item acceptance evidence. Keep all outstanding work in `docs/product-checklist.md`, not in parallel task lists. Record device acceptance by OS and CPU separately; missing hardware means Hold, not passed or unsupported. Hosted builds and simulated checks are separate evidence.
 5. `docs/provider-adapter-guide.md` — standard architecture, model catalog metadata contract (including required token limits for Antigravity Tier 2 / Codex / VS Code / Claude), and verification checklist for adding or adapting upstream LLM providers.
 
 ## Non-Negotiable Product & Engineering Guardrails

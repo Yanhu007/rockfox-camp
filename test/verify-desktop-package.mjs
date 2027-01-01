@@ -185,7 +185,6 @@ async function verifyAppUpgrade(home, install, port) {
   const bootstrap = (root, name) => import(pathToFileURL(join(root, 'packages', 'bootstrap', `${name}.mjs`)));
   const { startService } = await bootstrap(previous.root, 'service');
   const app = await bootstrap(runtime, 'transition');
-  const cli = await bootstrap(previous.root, 'transition');
   let server;
   const options = {
     directory, home, env, port,
@@ -213,15 +212,10 @@ async function verifyAppUpgrade(home, install, port) {
     assert.equal(current.instanceId, updated.instanceId);
     assert.equal(current.payloadSha256, receipt.payloadSha256);
     await verifyWindow(home, install, { existing: server });
-    const rollback = await previous.command('service', 'rollback', '--plan');
-    assert.deepEqual(await appCommand(home, install, 'service', 'rollback', '--plan'), rollback);
-    const restored = await cli.applyRuntimeChange(options, rollback.planId, true);
-    assert.notEqual(restored.instanceId, updated.instanceId);
-    assert.equal(server.url, first.url);
-    assert.equal((await appCommand(home, install, 'status')).payloadSha256, baseline.payloadSha256);
+    assert.equal((await appCommand(home, install, 'service', 'update', '--plan')).unchanged, true);
     previous.uninstall();
     await assert.rejects(access(previous.root), { code: 'ENOENT' });
-    return { server, instanceId: restored.instanceId };
+    return { server, instanceId: updated.instanceId };
   } catch (error) {
     await server?.close();
     throw error;
@@ -264,10 +258,10 @@ for (const first of mixed ? ['cli', 'app'] : ['app']) {
       if (retained) {
         const info = await cli.command('status');
         assert.equal(info.instanceId, retained.instanceId);
-        assert.equal(info.payloadSha256, baseline.payloadSha256);
-        assertClientCatalog((await cli.command('clients', 'catalog', '--all')).entries, { allowBeforeClaudeCode: true });
+        assert.equal(info.payloadSha256, receipt.payloadSha256);
+        assertClientCatalog((await cli.command('clients', 'catalog', '--all')).entries);
         await retained.server.close();
-        console.log(`${target}: App upgrade, CLI rollback and service survival after removing both source installations verified.`);
+        console.log(`${target}: App upgrade and service survival after removing both source installations verified.`);
       }
       assert.equal((await cli.command('status')).status, 'stopped');
       const server = await isolatedServer(cli.root, home);

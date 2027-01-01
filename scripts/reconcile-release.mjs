@@ -1,24 +1,8 @@
 import { lstat, readFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
-import { CLI_PACKAGE } from '../packages/bootstrap/payload.mjs';
-import { cliIntegrity, releaseManifest } from './release.mjs';
-
-async function npmState(file, version, observed, candidateTag) {
-  if (observed === null) return 'absent';
-  const tags = observed?.['dist-tags'];
-  if (observed?.name !== CLI_PACKAGE || observed.version !== version
-    || !tags || typeof tags !== 'object' || Array.isArray(tags)
-    || Object.values(tags).some(value => typeof value !== 'string' || !value)) {
-    throw new Error('Missing or inconsistent npm observation');
-  }
-  if (observed.dist?.integrity !== await cliIntegrity(file)) {
-    throw new Error('npm integrity conflict; do not republish this version');
-  }
-  if (tags.latest === version) return 'latest';
-  return candidateTag && tags[candidateTag] === version ? 'staged' : 'unlinked';
-}
+import { releaseManifest } from './release.mjs';
 
 function githubState(observed, manifest, remaining) {
   if (observed === null) return 'absent';
@@ -39,31 +23,18 @@ function githubState(observed, manifest, remaining) {
 }
 
 export async function reconcileRelease(directory, tag, revision, snapshot) {
-  const manifest = await releaseManifest(directory, tag, revision);
-  const appOnly = snapshot?.format === 2 && snapshot.channel === 'app';
-  if ((!appOnly && snapshot?.format !== 1) || snapshot.tag !== tag || snapshot.revision !== revision
-    || (appOnly && ('npm' in snapshot || 'candidateTag' in snapshot))
-    || (snapshot.candidateTag !== undefined && (typeof snapshot.candidateTag !== 'string'
-      || !/^[a-z][a-z0-9-]*$/.test(snapshot.candidateTag) || snapshot.candidateTag === 'latest'))) {
+  if (snapshot?.format !== 2 || snapshot.channel !== 'app' || snapshot.tag !== tag || snapshot.revision !== revision
+    || 'npm' in snapshot || 'candidateTag' in snapshot) {
     throw new Error('Expected observations for this tag and revision');
   }
-  const [cli, ...apps] = manifest.artifacts;
+  const manifest = await releaseManifest(directory, tag, revision);
+  const apps = manifest.artifacts.filter(artifact => artifact.target !== 'cli');
   const remaining = new Map(apps.map(app => [app.name, app]));
   const github = githubState(snapshot.github, manifest, remaining);
   const missing = [...remaining.values()].map(app => app.target);
-  if (appOnly) {
-    const status = github === 'absent' ? 'not-staged' : missing.length ? 'incomplete'
-      : github === 'published' && snapshot.github.immutable === true ? 'app-published' : 'hold';
-    return { tag, revision, github, missing, status };
-  }
-  const npm = await npmState(join(directory, cli.name), manifest.version, snapshot.npm, snapshot.candidateTag);
-  if (npm === 'absent') missing.unshift('cli');
-  const status = npm === 'absent' && github === 'absent' ? 'not-staged'
-    : missing.length ? 'incomplete'
-      : npm === 'staged' && github === 'draft' ? 'awaiting-approval'
-        : npm === 'latest' && github === 'published' ? 'visible-on-both'
-          : 'hold';
-  return { tag, revision, npm, github, missing, status };
+  const status = github === 'absent' ? 'not-staged' : missing.length ? 'incomplete'
+    : github === 'published' && snapshot.github.immutable === true ? 'app-published' : 'hold';
+  return { tag, revision, github, missing, status };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
@@ -84,5 +55,5 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   catch { throw new Error('Invalid channel snapshot JSON'); }
   const report = await reconcileRelease(resolve(values.dir), values.tag, revision, snapshot);
   process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
-  if (!['app-published', 'visible-on-both'].includes(report.status)) process.exitCode = 2;
+  if (report.status !== 'app-published') process.exitCode = 2;
 }

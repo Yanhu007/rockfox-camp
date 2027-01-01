@@ -1,12 +1,12 @@
-# 本机部署、验收与回滚
+# 本机部署、验收与故障恢复
 
-适用于从独立 `rockfox-camp-cli` 候选包安装 Rockfox Camp。使用 `npm run pack:cli` 制作归档，详见 [CI 与发布规范](ci-and-release.md)。持久服务必须使用固定安装路径，不能依赖源码工作树、临时目录或其他应用的 Node。桌面应用内置同一份服务，无需另装 CLI。
+适用于 macOS 和 Windows 上的 Rockfox Camp 桌面应用。安装包自带 Node.js、CLI、后台服务和工作台，不需要另装 Camp 命令行或 npm。开发与构建验收见 [CI 与发布规范](ci-and-release.md)。
 
 ## 安装前
 
 | 项目 | macOS | Windows |
 |---|---|---|
-| 运行时 | 独立 Node.js ≥ 22.12.0、npm | 独立 Node.js ≥ 22.12.0、npm |
+| 安装包 | 对应架构的 `.dmg` | 对应架构的 `.exe` |
 | GitHub | `gh` 在 PATH 中，使用获授权的主机与账户 | 同左 |
 | 智谱 GLM | 智谱 API Key，不需要 `gh` 或 Broker 授权 | 同左 |
 | Agnes | Agnes API Key，保存在当前用户的钥匙串 | Agnes API Key，保存在当前用户的 Windows 凭据管理器 |
@@ -14,56 +14,24 @@
 | 默认状态目录 | `~/Library/Application Support/Rockfox/Camp/State` | `%LOCALAPPDATA%\Rockfox\Camp\State` |
 | 登录启动 | 当前用户 LaunchAgent | 当前用户计划任务 |
 
-Linux 客户端适配为实验性支持。使用 Node.js ≥ 22.12、`gh` 和当前用户图形会话；默认状态目录为 `~/.local/share/Rockfox/Camp/State`，也可用 `ROCKFOX_CAMP_HOME` 指定私有持久目录。VS Code 使用 `${XDG_CONFIG_HOME:-$HOME/.config}/Code/User/chatLanguageModels.json`。不支持 M365 Broker。
+Linux 客户端适配仍属源码实验范围，不单独发行 Camp CLI。默认状态目录为 `~/.local/share/Rockfox/Camp/State`，也可用 `ROCKFOX_CAMP_HOME` 指定私有持久目录。VS Code 使用 `${XDG_CONFIG_HOME:-$HOME/.config}/Code/User/chatLanguageModels.json`。不支持 M365 Broker。
 
-1. 从可信渠道取得对应版本的安装包和发布方提供的 SHA-256。升级已有服务时先看[升级与回滚](#升级与回滚)。
+1. 从可信渠道取得对应版本的安装包和发布方提供的 SHA-256。升级已有服务时先看[升级与恢复](#升级与恢复)。
 2. 确认预期端口（默认 `18189`）没有被另一个网关占用。使用当前用户的私有目录，macOS 检查目录 `0700` 和敏感文件 `0600`，Windows 检查实际 ACL。
 3. **首次启动前也要检查已有客户端。** `serve` 会在启动和定时刷新时发现账户，目录变化可能改写受管 Codex 模型文件或匹配的 VS Code 单端点模型组。先私下备份这些文件。`ROCKFOX_CAMP_HOME` 只改网关状态目录，不隔离 `gh`、Broker 或客户端配置。
 
-## 设置路径并校验安装包
-
-按平台选择一段命令，将 `ARCHIVE` 设为安装包的绝对路径。状态目录更名不自动读取原目录；从旧品牌版本切换前，参见[命名改造与回退](camp-naming.md)。
-
-**macOS（终端）**
-
-```sh
-ARCHIVE='/absolute/path/rockfox-camp-cli-X.Y.Z.tgz'
-export ROCKFOX_CAMP_HOME="${ROCKFOX_CAMP_HOME:-$HOME/Library/Application Support/Rockfox/Camp/State}"
-APP="$HOME/Library/Application Support/Rockfox/Camp/CLI"
-CLI="$APP/node_modules/rockfox-camp-cli/cli.mjs"
-shasum -a 256 "$ARCHIVE"
-```
-
-**Windows（PowerShell）**
-
-```powershell
-$ARCHIVE = 'C:\packages\rockfox-camp-cli-X.Y.Z.tgz'
-if (-not $env:ROCKFOX_CAMP_HOME) {
-    $env:ROCKFOX_CAMP_HOME = Join-Path $env:LOCALAPPDATA 'Rockfox\Camp\State'
-}
-$APP = Join-Path $env:LOCALAPPDATA 'Rockfox\Camp\CLI'
-$CLI = Join-Path $APP 'node_modules\rockfox-camp-cli\cli.mjs'
-Get-FileHash -Algorithm SHA256 -LiteralPath $ARCHIVE
-```
-
 ## 安装与启动
 
-**摘要不匹配就停止。** 一致后在同一终端逐条执行以下命令，两平台通用。每一步成功后再继续，不跳过 npm 的原生依赖安装脚本。`init` 创建或复用私有 `proxy.key`，它不是上游令牌。遇到密钥格式错误时先核对目录，不要直接删除或重建。
+从 [GitHub Releases](https://github.com/Yanhu007/rockfox-camp/releases/latest) 下载对应系统与 CPU 的安装包，按同一版本的 `SHA256SUMS` 核对文件名和摘要。macOS 可用 `shasum -a 256 文件路径`，Windows PowerShell 用 `Get-FileHash -Algorithm SHA256 -LiteralPath 文件路径`。**摘要不匹配就停止。** 从旧品牌切换前，参见[旧服务交接](camp-naming.md#旧服务交接)。
 
-```sh
-npm install --prefix "$APP" "$ARCHIVE"
-node "$CLI" init
-node "$CLI" serve --port 18189
-```
-
-打开启动输出中的 `http://127.0.0.1:18189/admin`，在「供应商连接」核对账户。已有可用账户无需登录。缺少账户时选择「添加账户」，或在另一个终端重新设置上面的路径变量后执行对应命令，**不用重复安装**。
-
-| 需要的身份 | 命令 |
+| 系统 | 安装方式 |
 |---|---|
-| GitHub | `node "$CLI" login-github --provider github-personal`，按实际目标替换为 `github-emu`、`microsoft-ghe` 或 `msft-ghe` |
-| M365，仅 Windows | `node "$CLI" login-m365`，在系统 Broker 中完成登录 |
-| 智谱 GLM | 在「添加账户 → 智谱 GLM」粘贴 API Key，或按 [CLI 手册](cli.md#供应商与账户)运行 `node "$CLI" accounts login --provider zhipu` |
-| Agnes | `node "$CLI" accounts login --provider agnes`，按提示粘贴 API Key（不回显） |
+| macOS | 打开 DMG，将 `Rockfox Camp.app` 拷贝到「应用程序」后从那里打开。 |
+| Windows | 双击 EXE，按本机系统提示完成当前用户安装。若应用没有自动打开，从开始菜单打开 Rockfox Camp。 |
+
+如果提示「本机服务已停止」，点击「启动本机服务」。看到工作台后，进入「供应商连接」核对账户，缺少时选择「添加账户」。已有可用账户无需重新登录。服务创建或复用私有 `proxy.key`，它不是上游令牌。遇到密钥格式错误时先核对目录，不要直接删除或重建。
+
+需要自动化或诊断时，按[内置 CLI 手册](cli.md#调用内置命令)在当前终端设置 `rockfox-camp` 简写。App 安装器不会注册全局命令。
 
 智谱密钥通过本机私有文件 `zhipu-accounts.json` 保存，不随服务升级备份复制。内置目录不验证上游权限。编程套餐请在[官方指定工具](https://docs.bigmodel.cn/cn/coding-plan/tool/others)内验证；如其他供应商导致统一目录不完整，在客户端接入中明确选择智谱账户即可。
 
@@ -83,11 +51,11 @@ node "$CLI" serve --port 18189
 
 ## 验收
 
-在第二个终端使用**同一状态目录、安装入口和端口**。若更改端口，服务、CLI 的 `--port`、健康检查及客户端地址都要同步调整。
+在工作台「系统信息」确认服务运行和端口。需要在终端核对时使用**同一状态目录、内置 CLI 和端口**。若更改端口，服务、CLI 的 `--port`、健康检查及客户端地址都要同步调整。
 
 | 层次 | 操作 | 通过条件 |
 |---|---|---|
-| 服务 | 查看启动输出、系统信息和本机监听地址；用本机密钥请求 `GET /health` | 仅监听 `127.0.0.1`，返回 `status: ok` 和支持的供应商。只证明网关可达 |
+| 服务 | 查看系统信息和本机监听地址；用本机密钥请求 `GET /health` | 仅监听 `127.0.0.1`，返回 `status: ok` 和支持的供应商。只证明网关可达 |
 | 目录 | 运行下方 `models`，核对账户、原始 ID、`supported_endpoints`、`partial`、`errors`、`stale`、`has_more` 和 `snapshot_version` | `models` 只展示一页。需要翻页时按 `last_id` 传 `after_id`，各页版本一致并核齐预期账户后再用于配置；目录可读不能替代推理 |
 | 推理 | 经授权后用合成输入运行 `smoke`，会实际访问上游、可能消耗额度 | 返回 `outcome: success`，请求诊断中账户、协议、模型和终态相符。CLI `smoke` 只验证非流式文本 |
 | 客户端 | 选用目标模型，新建本机会话并发送无敏感信息的短消息 | 客户端收到有效结果，按时间、账户、模型和请求 ID 核对终态；流式还需完整结束 |
@@ -95,7 +63,8 @@ node "$CLI" serve --port 18189
 macOS 可用 [README 中的鉴权健康检查](../README.md#daily-operations-and-upgrades)。Windows PowerShell 示例只输出健康结果：
 
 ```powershell
-$KeyPath = Join-Path $env:ROCKFOX_CAMP_HOME 'proxy.key'
+$State = if ($env:ROCKFOX_CAMP_HOME) { $env:ROCKFOX_CAMP_HOME } else { Join-Path $env:LOCALAPPDATA 'Rockfox\Camp\State' }
+$KeyPath = Join-Path $State 'proxy.key'
 Invoke-RestMethod -Uri 'http://127.0.0.1:18189/health' -TimeoutSec 10 -Headers @{
     'x-api-key' = (Get-Content -Raw -LiteralPath $KeyPath).Trim()
 }
@@ -104,8 +73,8 @@ Invoke-RestMethod -Uri 'http://127.0.0.1:18189/health' -TimeoutSec 10 -Headers @
 示例以 GitHub Personal 为目标，替换 `ACCOUNT`、`MODEL_ID` 和协议后再运行。`--wire` 可选 `responses`、`messages`、`chat`。M365 的 `--account` 使用本地不透明 ID，不是 Broker 绑定标识。
 
 ```sh
-node "$CLI" models --provider github-personal --account ACCOUNT --port 18189
-node "$CLI" smoke --provider github-personal --account ACCOUNT --model MODEL_ID --wire responses --port 18189
+rockfox-camp models --provider github-personal --account ACCOUNT --port 18189
+rockfox-camp smoke --provider github-personal --account ACCOUNT --model MODEL_ID --wire responses --port 18189
 ```
 
 ### 我的客户端与安装
@@ -155,45 +124,45 @@ Antigravity 的「详情」显示各自的配置路径和目标。「仅保存�
 
 **首次升级注意：** 旧版本启动的 App 可能仍和 LaunchAgent 同属一个进程组，旧的临时地址也无法复用。升级前请先保存工作、正常退出旧 App，更新服务后从 Rockfox 重新启动一次。此后 App 独立运行，关闭客户端不会停止 HTTPS 入口。保持网关状态目录和 HTTP 端口不变，服务重启后即可复用原来的 HTTPS 地址和授权。中断的请求不会自动重放，待服务恢复后重试即可。
 
-首次使用时网关在 `antigravity-https-<HTTP端口>/` 创建私有身份文件和一年有效的本机证书。此目录含私钥和授权，必须随状态私下备份，不能上传或设置系统信任。若日志提示 `ANTIGRAVITY_PORT_BUSY`，释放原 HTTPS 端口后重启服务，不能静默改端口。证书到期或需要撤销旧授权时，运行 `node "$CLI" rotate-antigravity --port 18189 --confirm`。此操作会在原端口换证并撤销全部 Antigravity 密钥，需从 Rockfox 重新启动相应客户端，不影响其他客户端或网关主密钥。
+首次使用时网关在 `antigravity-https-<HTTP端口>/` 创建私有身份文件和一年有效的本机证书。此目录含私钥和授权，必须随状态私下备份，不能上传或设置系统信任。若日志提示 `ANTIGRAVITY_PORT_BUSY`，释放原 HTTPS 端口后重启服务，不能静默改端口。证书到期或需要撤销旧授权时，运行 `rockfox-camp rotate-antigravity --port 18189 --confirm`。此操作会在原端口换证并撤销全部 Antigravity 密钥，需从 Rockfox 重新启动相应客户端，不影响其他客户端或网关主密钥。
 
 验收时分别在 App 和 CLI 选择目标模型，新建会话并核对实际回复、诊断中的供应商、账户、模型与终态。重启网关后用原客户端再次请求，确认进程和所选账户不变。命令生成或模型可见不代表推理成功。
 
 若选统一入口，OpenAI 基础地址使用 `http://127.0.0.1:18189/v1`，模型改用 `供应商/账户/原始模型ID`。不要把完整 ID 与固定账户地址混用。
 
-**管理 API 兼容变化**：`POST /admin/api/configure` 必须回传 `/admin/api/configure/preview` 的完整 `expectedHashes`（含目标与目录摘要 `selection`）。省略 `restart` 不重启；只有显式 `true` 才请求重启。恢复必须回传预览的 `currentHash` 和 `backupHash`，参数名分别为 `expectedCurrentHash`、`expectedBackupHash`。冲突返回 409，重新预览后再决定；升级后请重新加载控制台。CLI 参数不变。
+**管理 API 兼容变化**：`POST /admin/api/configure` 必须回传 `/admin/api/configure/preview` 的完整 `expectedHashes`（含目标与目录摘要 `selection`）。省略 `restart` 不重启；只有显式 `true` 才请求重启。恢复必须回传预览的 `currentHash` 和 `backupHash`，参数名分别为 `expectedCurrentHash`、`expectedBackupHash`。冲突返回 409，重新预览后再决定。CLI 参数不变。
+
+## 工作台与后台重启
+
+工作台始终使用当前后台提供的版本。后台每次重启后，即使端口和版本号没变，工作台检测到新实例也会自动重新加载。浏览器在管理请求、前台定时刷新（每 30 秒）或页面重新可见时检查；桌面应用通过本机监视器重新核实服务，不会自行启动已停止的服务。短暂断网或会话过期但后台没换时，不必重载。
+
+重新加载会丢弃未提交的输入，取消旧页面的在途请求，不会自动重新提交安装、写入或推理。已完成的操作不会撤销；若提交时连接中断，先查看任务和实际结果，再决定是否重试。
 
 ## 登录启动
 
-### 独立候选包的运行目录
+### 托管服务运行目录
 
-`rockfox-camp-cli` 和桌面应用首次明确启动服务时，先验证已有实例；如需新建，则按用户及实际状态目录取得启动锁，复核端口，再将独立 Node、公共载荷及 Windows 生产依赖保存到版本目录。新副本只复制本机架构的 MSAL 原生库，不改已有副本或 npm 安装目录。Windows 根目录为 `%LOCALAPPDATA%\Rockfox\Camp\Server\<目录标识>`，macOS 为 `~/Library/Application Support/Rockfox/Camp/Server/<目录标识>`。这是可执行文件目录，不存储网关密钥、账户或客户端配置。首次运行需要额外磁盘空间；单独卸载 CLI 或 App 不删除它。
+App 通过内置 CLI 首次明确启动服务时，先验证已有实例；如需新建，则按用户及实际状态目录取得启动锁，复核端口，再将内置 Node、公共载荷及 Windows 生产依赖保存到版本目录。新副本只复制本机架构的 MSAL 原生库，不改已有副本或 App 安装目录。Windows 根目录为 `%LOCALAPPDATA%\Rockfox\Camp\Server\<目录标识>`，macOS 为 `~/Library/Application Support/Rockfox/Camp/Server/<目录标识>`。这是可执行文件目录，不存储网关密钥、账户或客户端配置。首次运行需要额外磁盘空间；卸载 App 不删除它。
 
 `current` 是指向 `versions` 中已选版本的目录联接或符号链接。固定入口使用 `current` 下的 `node.exe`（macOS 为 `node`）和 `packages/bootstrap/launcher.mjs`；加 `--check` 仅复核绑定、端口及内容摘要，不启动服务。`start` 未指定端口时使用已保存的端口；遇到不同端口、目录身份错误、内容损坏或不兼容状态，先核对服务和安装目录，不删除私人数据、不自动降级。前台 `serve` 仍由当前终端管理。此机制不会自行修改原有计划任务或 LaunchAgent。
 
-已托管的服务由[版本切换命令](cli.md#切换已托管的服务版本)升级和回退。先验证新目录，按实例安全停机，然后在原状态目录的 `service-backups/<备份 ID>/` 下私下保存本地密钥、账户绑定、接入选择、用量及对应端口的 HTTPS 身份。该目录含敏感数据，切勿上传。
+托管服务只向前升级。通过桌面设置或[内置 CLI](cli.md#升级托管服务)确认后，Camp 核对服务实例和版本。同目录升级会在原状态目录的 `service-backups/<备份 ID>/` 下私下保存本地密钥、账户绑定、接入选择、用量及对应端口的 HTTPS 身份。该目录含敏感数据，切勿上传。
 
 候选服务通过仅限本次启动的内部请求核验健康、工作台和完整模型目录。激活前，普通 HTTP 请求和已恢复的 Antigravity HTTPS 入口均返回 `503 SERVER_NOT_READY`，不启动刷新循环；预检通过后超过 60 秒未确认则自行关闭。校验只读取客户端列表和任务，不提前创建列表或恢复中断的任务；Codex 和 VS Code 只预演同步，不写客户端文件。激活失败恢复原目录入口并重新启动原服务，不重放用户请求。
 
 预检期间不保存新发现的 GitHub 账户分类、不迁移默认账户，也不覆盖现有目录缓存。Windows 上从未绑定 Microsoft 365 不妨碍只用 GitHub 的用户升级；若当前进程或已有目录缓存中之前可见的账户未经确认消失，统一目录仍标为不完整，不能据此激活候选或覆盖受管配置。
 
-异常断电后若发现 `switch-back` 残留，先核实没有运行中的实例，并检查 `current` 和 `switch-back` 指向的本机版本、端口和状态目录。不要覆盖未知目标；仅在原版本核验无误后恢复原目录链接。用户数据不会随版本切换自动倒回；仅在确认损坏且状态格式兼容时，从私有备份恢复必要文件并保留原权限。
+`switch-back` 是服务替换期间的临时链接，激活完成后即移除。异常断电后若发现残留，先核实运行实例、端口和目录，不要手动改写 `current` 或覆盖未知目标。仅在确认数据损坏且状态格式兼容时，从私有备份恢复必要文件并保留原权限。
 
 ### 设置登录启动
 
-从旧品牌版本切换时，先按[切换方案](camp-naming.md#旧服务交接)备份。桌面更新可交接已核实的旧服务和原先开启的登录启动项，不迁移旧数据。单独安装 CLI 仍须自行停用旧登录项、正常停止旧服务。遇到未知占用者不强停、不换端口。
+从旧品牌版本切换时，先按[切换方案](camp-naming.md#旧服务交接)备份。桌面更新可交接已核实的旧服务和原先开启的登录启动项，不迁移旧数据。遇到未知占用者不强停、不换端口。
 
-1. 如正在运行前台 `serve`，先在原终端按 `Ctrl+C`。从安装版桌面应用启动本机服务，或用下面的 `setup` 创建独立服务副本。只安装软件不会启用登录启动。
+1. 如正在运行前台 `serve`，先在原终端按 `Ctrl+C`。从桌面应用启动本机服务。只安装软件不会启用登录启动。
 2. 在「系统信息 → 后台服务」查看当前是否运行，点击「登录时自动启动」。在**本机系统弹窗**中确认；取消、超时或无法弹窗都不会写入。看到开关变为「已开启」才表示已登记。关闭仅影响下次登录，不停止当前服务，也不改变系统菜单。
 3. 「打开目录」只打开本机服务的数据目录，不读取或复制密钥。展开「高级信息」可核对启动方式、任务名或标签、端口、数据和运行目录。显示「未核验」时先核对用户、目录和权限，再点「重新检测」，不要覆盖同名未知项。
 
-```sh
-node "$CLI" setup
-node "$CLI" service startup --json
-node "$CLI" service startup --set on
-```
-
-全局安装时把 `node "$CLI"` 换成 `rockfox-camp`。关闭使用 `service startup --set off`；非交互写入需要 `--confirm`。CLI 及内置桌面设置在本机确认，不需要网页弹窗。`service startup --json` 只读，不输出任务 XML、私有路径或账户。`kind` 为 `none`（未登记）、`managed`（已核验）或 `unverified`（无法安全确认）。`enabled` 代表启动项开关，不是进程状态。
+自动化检查见[内置 CLI 的登录启动命令](cli.md#登录启动)。启动项开关只表示下次登录行为，不是服务运行状态。
 
 **Windows** 在任务计划程序库根目录登记 `Rockfox Camp Server`。使用当前用户、交互式登录和普通权限，唯一动作是调用 `current\start-camp-server.vbs`，不接收外部 Node 或脚本参数。禁用后保留已核验的任务。参见 [Windows 专项实践](windows-m365-best-practices.md)。
 
@@ -209,11 +178,11 @@ node "$CLI" service startup --set on
 
 **更新桌面应用**：`v0.1.2` 及更早版本需先从 [GitHub Releases](https://github.com/Yanhu007/rockfox-camp/releases/latest) 手动安装一次新版。之后在系统菜单选「检查应用更新…」，或到「版本更新 → 检查更新」。检查、下载和「稍后提醒」不会停服。自 `v0.1.5` 起，点「重启并更新」即可一起更新应用和托管服务，无需再手动切换。运行中的服务会短暂中断；原本停止的保持停止。版本过渡和失败处理见[更新与恢复](release-and-updates.md#用户如何更新)。
 
-**手动切换本机服务版本**：手动安装新版桌面包后，如果兼容的旧版托管服务仍在运行，可以确认升级，也可以选「暂不升级，打开工作台」继续使用当前实例。以后可到「桌面设置 → 本机服务」预览和确认切换。切换会短暂停止模型接入；忙时请稍后再试。需要回到上一兼容服务时选「预览回退」，不要运行旧安装包覆盖新版服务。
+**手动安装新版后**：如果兼容的旧版托管服务仍在运行，可以确认升级，也可以选「暂不升级，打开工作台」继续使用当前实例。之后可到「桌面设置 → 本机服务 → 升级本机服务」核对版本并确认。升级会短暂中断模型接入；忙时请稍后再试。
 
-**启动本机服务**控制下次登录后能否直接调用模型，**显示系统菜单**仅启动带 `--menu-only` 的桌面应用，不弹出工作台，也不代为开启服务。两项都不会在安装时自动打开。调试版不登记临时应用路径。卸载桌面应用前可单独关闭菜单自启，保留 CLI 和服务。
+**启动本机服务**控制下次登录后能否直接调用模型，**显示系统菜单**仅启动带 `--menu-only` 的桌面应用，不弹出工作台，也不代为开启服务。两项都不会在安装时自动打开。调试版不登记临时应用路径。卸载 App 前可单独关闭菜单自启，保留托管服务。
 
-应用自带 Node，不要求安装 npm。设置页可重新检测依赖、切换或回退已托管版本、按实例停止服务，并在停机时[修复服务副本](cli.md#诊断与修复)。Windows 加载 Broker 模块不代表登录成功；macOS 按现有策略不启用 Microsoft 365。工作台不能调用原生设置接口或变更系统菜单；只有上文限定的服务登录开关可在工作台发起，经独立系统弹窗确认后生效。
+应用自带 Node，不要求安装 npm。设置页可重新检测依赖、升级或停止本机服务，并在停机时[修复服务副本](cli.md#诊断与修复)。Windows 加载 Broker 模块不代表登录成功；macOS 按现有策略不启用 Microsoft 365。工作台不能调用原生设置接口或变更系统菜单；只有上文限定的服务登录开关可在工作台发起，经独立系统弹窗确认后生效。
 
 操作预览默认聚焦「取消」。按 Esc 取消并返回原操作，或用 Tab 移到「确认执行」。一旦开始执行，不能用 Esc 撤回；请等待结果后再操作。
 
@@ -229,10 +198,9 @@ node "$CLI" service startup --set on
 | 长期趋势与账单不一致 | 汇总在读取时增量处理近期日志，轮转前未读取的历史可能缺失。旧版累计可能重复；清空会保留设置和清理时间，不重放清理前记录，不删除 `gateway.log` |
 | `AUDIT_WRITE_FAILED` | 查看进程标准错误，检查状态目录权限及磁盘空间；恢复写入后重启并确认新终态已落盘 |
 
-## 升级与回滚
+## 升级与恢复
 
-1. **升级前**记录旧版本、安装路径、端口、运行方式和上一个可用安装包。停止该实例，私下备份账户状态、密钥及受影响的客户端文件，保留原权限。
-2. **升级**核对新包摘要，沿用相同前缀执行对应的 `npm install --prefix`，恢复启动并逐层验收。不要为更新代码重新登录、轮换密钥或覆盖用户偏好。
-3. **回滚**若启动、目标推理或客户端验收失败，停止新实例，将旧包安装回原前缀。先核对状态格式兼容性；仅在必要时按迁移说明恢复对应备份。重新启动并复验。
+1. **升级前**记录旧版本、安装路径、端口和运行方式。私下备份账户状态、密钥及受影响的客户端文件，保留原权限。
+2. **升级**在「桌面设置 → 版本更新」检查更新，确认「重启并更新」，重开后核对应用和服务版本并逐层验收。内置 CLI 随应用更新。不要为更新代码重新登录、轮换密钥或覆盖用户偏好。
+3. **升级失败**：安装未完成或新版服务激活失败时，Camp 尝试在原端口恢复原先运行的服务。看到「已恢复原服务」后先核对服务状态；若提示无法确认恢复，保留备份并检查端口和运行目录，不要反复安装或强停进程。升级成功后不能选择旧版，修复问题请安装后续版本。
 4. **客户端单独恢复**：关闭相关客户端。后台「备份恢复」核对当前文件与备份版本后先备份，再恢复 Codex 的受管选择（需要时补回生成的供应商段），或切换 Claude 已存在的配置项。不恢复配套模型目录或 profile 文件。不能识别的格式请手动核对，不要整文件覆盖其他编辑。VS Code 只手动恢复受影响的模型组。
-5. **长期趋势回滚**：新版 `usage-daily.json` 使用 v2 增量游标。降级前单独保留此文件；不要用旧版读写新版汇总，避免重放日志或丢失清理边界。

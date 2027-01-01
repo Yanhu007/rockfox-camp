@@ -69,7 +69,7 @@ function failure(res, status, code, id, rejection, detail) {
 export async function startGateway({
   key, providers, audit, port = 18189, maximum = 32 * 1024 * 1024,
   timeoutMs = 10 * 60_000, maximumConcurrent = 8, directory,
-  home, platform, env, accountUsage, antigravityLauncher, clientHubOptions, system, validating = false, development = false,
+  home, platform, env, accountUsage, antigravityLauncher, clientHubOptions, system, telemetry, validating = false, development = false,
 }) {
   const knownProviders = typeof providers.providerIds === 'function'
     ? providers.providerIds()
@@ -122,7 +122,7 @@ export async function startGateway({
   const relays = new Map();
   const integration = clientAuthenticator(key);
   const admin = createAdminConsole({
-    key, providers, directory, home, platform, env, development,
+    key, providers, directory, home, platform, env, development, telemetry,
     maximum, timeoutMs, maximumConcurrent, accountUsage, antigravityLauncher, clientHubOptions, system,
   });
   const handle = async (req, res) => {

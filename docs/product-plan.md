@@ -1,25 +1,23 @@
-# Rockfox Camp CLI 与 App 产品方案
+# Rockfox Camp 桌面应用产品方案
 
-> 状态：[App v0.1.5](https://github.com/Yanhu007/rockfox-camp/releases/tag/v0.1.5) 已发布，支持[应用与托管服务联合更新](release-and-updates.md#用户如何更新)；CLI 的 npm 分发仍暂缓。进度与验收证据见[实施 Checklist](product-checklist.md)。本文定义目标体验、架构、发行命名和验收要求，不是当前安装指南。网关部署见[部署手册](deployment.md)，候选包制作见 [CI 与发布规范](ci-and-release.md)。
+> 状态：桌面 App 已发布，自 [v0.1.5](https://github.com/Yanhu007/rockfox-camp/releases/tag/v0.1.5) 起支持[应用与托管服务联合更新](release-and-updates.md#用户如何更新)。进度与验收证据见[实施 Checklist](product-checklist.md)。本文定义目标体验、架构、发行命名和验收要求。安装见[部署手册](deployment.md)，候选包制作见 [CI 与发布规范](ci-and-release.md)。
 
-Rockfox Camp 是个人 AI 工作台。用户可以只安装命令行，也可以只安装桌面应用。两者同时安装时，共用一个本机服务、一套管理后台和一份用户数据，不要求重新登录、重新接入客户端或更换端口。
+Rockfox Camp 是个人 AI 工作台，**只发行 macOS 和 Windows 桌面 App**。App 自带 Node.js、内置 CLI、Camp Server 和工作台。用户不需要另装 Node.js、npm 或 Camp CLI。CLI 负责本机管理和自动化，随 App 安装和更新，不作为独立产品发布到 npm。
 
 ## 发布命名
 
 | 产品 | 分发渠道 | 发布名或文件名模板 |
 |---|---|---|
-| Rockfox Camp CLI | npm Registry | 包名 `rockfox-camp-cli`，归档 `rockfox-camp-cli-<version>.tgz` |
 | Rockfox Camp App | GitHub Releases · Windows | `Rockfox-Camp-<version>-windows-<arch>.exe` |
 | Rockfox Camp App | GitHub Releases · macOS | `Rockfox-Camp-<version>-macos-<arch>.dmg` |
 
-**包名与命令名分开。** 用户通过 `npm install -g rockfox-camp-cli` 安装，只使用 `rockfox-camp` 执行命令。仓库名和私有根包名仍为 `rockfox-camp`。目录和登录启动项统一命名的目标与切换策略见[命名改造](camp-naming.md)。
+**内部归档不对外分发。** `rockfox-camp-cli-<version>.tgz` 是四个 App 目标共同使用的私有构建输入。包名、`cli.mjs` 入口和命令契约保留，安装 App 不会注册全局 `rockfox-camp` 命令。目录和登录启动项见[命名改造](camp-naming.md)。
 
 **App 文件名必须同时标明目标系统和 CPU 架构。** 用小写 `windows`、`macos` 和 `x64`、`arm64`，不直接使用构建机名称、`win32`、`darwin` 或仅靠扩展名区分系统。Camp 只对外发布 Production 正式版，`<version>` 为 `X.Y.Z`，不含标签前缀 `v`、预发布后缀或构建元数据。
 
 以 `1.2.3` 为例（仅示意，不代表发布承诺）：
 
 ```text
-rockfox-camp-cli-1.2.3.tgz
 Rockfox-Camp-1.2.3-windows-x64.exe
 Rockfox-Camp-1.2.3-windows-arm64.exe
 Rockfox-Camp-1.2.3-macos-x64.dmg
@@ -28,22 +26,15 @@ Rockfox-Camp-1.2.3-macos-arm64.dmg
 
 ## 产品体验
 
-| | Rockfox Camp CLI | Rockfox Camp App |
-|---|---|---|
-| 面向用户 | 终端用户、开发者和自动化脚本 | 日常使用 AI 客户端的桌面用户 |
-| 安装前提 | 用户安装受支持的 Node.js 和 npm | 自带独立 Node.js 和所需平台依赖，不要求预装 Camp CLI |
-| 主要入口 | 命令行，支持交互、脚本和 JSON 输出 | Windows 系统托盘、macOS 菜单栏和单实例应用窗口 |
-| 管理后台 | `rockfox-camp portal` 唤起系统默认浏览器 | 应用窗口直接承载同一份 Admin Portal，也能在浏览器打开 |
-| 任务执行 | 可在终端发起、跟踪、取消和恢复查看 | 可从菜单查看进度，在工作台处理需要确认的步骤 |
+Windows 用户从系统托盘、macOS 用户从菜单栏打开工作台。应用窗口和系统浏览器使用同一个本机服务提供的页面。内置 CLI 也能发起、跟踪、取消和恢复查看任务，三种入口共用账户、配置和任务，不要求重新登录或更换端口。
 
 首次设置先识别已有服务和配置。已有用户直接回到工作台；新用户依次完成「连接账户 → 查看可用模型 → 添加客户端」。测试推理单独提示可能消耗额度，经同意后才发送。分别显示安装成功、配置已保存、进程已启动和原生调用成功，不能互相替代。
 
-### CLI：不依赖图形后台完成管理
+### 内置 CLI：本机管理与自动化
 
-以下为目标命令示例。安装 npm 包本身不注册登录启动、不改写客户端配置。首次 `setup` 说明服务运行与同步范围，确认后再初始化或复用已有服务。
+以下示例使用[内置 CLI 手册](cli.md)中的命令简写。首次 `setup` 说明服务运行与同步范围，确认后再初始化或复用已有服务。
 
 ```sh
-npm install -g rockfox-camp-cli
 rockfox-camp setup
 rockfox-camp status
 rockfox-camp accounts login --provider github-personal
@@ -103,15 +94,16 @@ Windows 左键唤起或还原已有窗口，右键显示菜单；macOS 点击菜
 
 ## 共享架构
 
-**Camp 是 Rockfox 旗下的一个产品，App 和 CLI 是两种发行形态。** Camp Core 是业务模块，Camp Server 是运行它的唯一常驻服务。两种发行包都包含 Server 与 Portal，运行时由同一个实例提供与自身匹配的页面。
+**Camp 是 Rockfox 旗下的一个产品，桌面 App 是唯一发行形态。** Camp Core 是业务模块，Camp Server 是运行它的唯一常驻服务。桌面壳调用内置 CLI 管理服务，工作台由当前服务提供。
 
-**产品遥测（规划中）：** 按 [Rockfox 多产品遥测方案](telemetry.md)，同一状态目录中的 App、CLI 和工作台共用 `camp` 的统计与开关。一期只统计首次启用、主动活跃及平台和版本分布，不读取本机用量或审计；业务遥测暂缓。进度见[实施清单](product-checklist.md#产品遥测)。
+**产品遥测（未上线）：** 按 [Rockfox 多产品遥测方案](telemetry.md)，同一状态目录中的 App、CLI 和工作台共用 `camp` 的基础统计。一期没有用户开关，只统计首次启用、主动活跃及平台和版本分布，不读取本机用量或审计。二期业务遥测暂缓，未来的授权开关只管二期，不影响一期。进度见[实施清单](product-checklist.md#产品遥测)。
 
 ```mermaid
 flowchart TB
-    CLI[Camp CLI] -->|管理命令| IPC[当前用户本机管理通道]
+    CLI[App 内置 CLI] -->|管理命令| IPC[当前用户本机管理通道]
     CLI -->|portal| Browser[系统浏览器]
-    Shell[Camp App 原生菜单] -->|快捷操作| IPC
+    Shell[Camp App 原生菜单] -->|快捷操作| CLI
+    Shell -->|菜单监视器| IPC
     Shell --> Window[App 窗口]
     Browser --> Portal[同一份 Admin Portal]
     Window --> Portal
@@ -130,7 +122,7 @@ flowchart TB
 
 | 现状 | 目标职责 |
 |---|---|
-| [cli.mjs](../cli.mjs) 的 `serve` 同时初始化服务、目录监听、定时刷新和同步 | 提取 `packages/server` 统一启动与关闭过程。CLI 和 App 不各自启动同步器。 |
+| [内置 CLI](../cli.mjs) 的 `serve` 调用 [Camp Server](../packages/server/runtime.mjs) | 服务统一管理启动、关闭、目录监听、定时刷新和同步。桌面壳与内置 CLI 不各自启动同步器。 |
 | [admin.mjs](../admin.mjs) 和 CLI 各自处理测试与配置 | 提取 `packages/core` 和 `packages/contracts`。例如当前 CLI `smoke` 仅支持三类，目标与 [Portal 七类能力](../capabilities.mjs)对齐。旧命令和 HTTP 路由逐步变为适配层。 |
 | [server.mjs](../server.mjs)、[providers.mjs](../providers.mjs)、[clientManager.mjs](../clientManager.mjs) | 复用正式推理、身份、审计与安装机制。模型发现和合成测试走正式网关，标记管理来源，不计为客户端原生调用。 |
 | [admin](../admin/) 与平台脚本 | 复用前端为 `apps/portal`，增加 `apps/cli`、`apps/desktop`。由 `packages/bootstrap` 统一发现服务，`packages/control-client` 封装管理调用，`packages/platform` 处理操作系统差异。 |
@@ -139,7 +131,7 @@ flowchart TB
 
 ### 统一协议适配层
 
-**目标：客户端按自己的协议工作，用户始终知道实际使用的账户和模型。** `packages/protocols` 是 Camp Server 内的 Node.js 模块，随 CLI 和 App 共用载荷发布。不安装 CC Switch，不转交凭据，不增加第二个端口、常驻服务或独立账户库。参考 [Agnes 的 Claude Desktop 集成指南](https://wiki.agnes-ai.com/zh-Hans/docs/cid4)、[CC Switch 的模型映射和格式转换](https://github.com/farion1231/cc-switch/blob/v4.0.63/README_ZH.md#本地路由与故障转移)与协议文档，独立实现并维护契约测试。若以后直接引入第三方代码，须核对来源和许可并随包保留声明。
+**目标：客户端按自己的协议工作，用户始终知道实际使用的账户和模型。** `packages/protocols` 是 Camp Server 内的 Node.js 模块，随 App 内置运行时发布。不安装 CC Switch，不转交凭据，不增加第二个端口、常驻服务或独立账户库。参考 [Agnes 的 Claude Desktop 集成指南](https://wiki.agnes-ai.com/zh-Hans/docs/cid4)、[CC Switch 的模型映射和格式转换](https://github.com/farion1231/cc-switch/blob/v4.0.63/README_ZH.md#本地路由与故障转移)与协议文档，独立实现并维护契约测试。若以后直接引入第三方代码，须核对来源和许可并随包保留声明。
 
 ```mermaid
 flowchart LR
@@ -164,7 +156,7 @@ flowchart LR
 | 协议选择 | 默认保持原生。首批例外是 Codex → Agnes 的 Responses 与 Claude Desktop 映射 → Agnes 的 Messages，均用 Chat Completions 请求上游。原生 Messages、普通 API、VS Code 和 Antigravity 不因新增规则而切换协议。没有对应规则或能力时不尝试其他上游。 |
 | 报文与工具 | 每种接入协议分别实现请求和输出，复用 Chat 帧解析、工具身份、参数校验和终态规则，不把 Messages 串行转换为 Responses 再转 Chat。保留多轮工具 ID、图片、并行结果和可用的用量字段；不在网关执行工具。不可表示的行为拒绝；允许省略的提示项在诊断中逐项标记。 |
 | 流式与失败 | 共用取消、超时、背压、输入及输出上限。正文增量及时发出，工具必须等整批参数、结束原因和 `[DONE]` 校验完成才交付。用量尾包不等于成功。中断、截断、上游拒绝分别处理，不重放，不伪造成功或凭据校验结果。 |
-| 发布与回退 | 验收包括原生路径字节保真、两种路由、错误矩阵、脱敏、双引擎和独立包。实际设备与模拟上游分开记录。更新时不自动改写已安装客户端；通过原有接入确认和备份恢复切换，撤回映射后原生端点仍可用。 |
+| 发布与配置恢复 | 验收包括原生路径字节保真、两种路由、错误矩阵、脱敏、双引擎和桌面安装包。实际设备与模拟上游分开记录。更新时不自动改写已安装客户端；通过原有接入确认和备份恢复切换，撤回映射后原生端点仍可用。 |
 
 扩展按已验证的客户端需求增加协议对，而不是强制所有请求经过 Chat。Messages 与 Responses 直转、Gemini Native 等后续工作及跨平台验收只在[实施 Checklist](product-checklist.md#统一协议适配层)跟踪。
 
@@ -175,33 +167,35 @@ flowchart LR
 3. **管理与推理权限分离。** CLI 和原生菜单使用当前用户专属的 Windows 命名管道或 macOS Unix 域套接字，验证访问权限与实例身份。Portal 保留回环监听、Host、Origin、CSRF 和 HttpOnly 会话校验。推理密钥不能用于管理，不进入 URL、命令参数、网页或日志。
 4. **最小化桌面权限。** WebView 只加载已验证的本机 Portal，不暴露通用文件、Shell 或进程接口。外部授权交给系统浏览器或 Broker。GitHub 优先复用 `gh` 和系统凭据库；缺少依赖时在连接页引导安装并复检。M365 保持 Windows 实验性支持，macOS 不承诺该能力。
 
-## 同机共存、升级与恢复
+## 多入口共享、升级与恢复
 
-实例按**系统用户和实际状态目录**区分。CLI 和 App 先发现并握手，校验实例身份、协议主版本和能力；确需启动时先取得启动锁，再查一次。Server 持有运行锁，另一入口等待就绪。不能只凭 PID 或端口认定服务身份。
+实例按**系统用户和实际状态目录**区分。桌面应用通过内置 CLI 发现并握手，校验实例身份、协议主版本和能力；确需启动时先取得启动锁，再查一次。Server 持有运行锁，另一入口等待就绪。不能只凭 PID 或端口认定服务身份。
 
 | 场景 | 处理规则 |
 |---|---|
-| 只装 CLI 或 App | 安装包自带所需业务代码和 Portal。CLI 使用受支持的 Node；App 自带运行时。 |
-| 同机混装或同时启动 | 复用兼容实例。一次只允许一个监听实例、一套调度器和一个状态写入者。 |
+| 安装 App | 安装包自带运行时、CLI、Server 和 Portal，不要求全局命令或外部 Node。 |
+| 多入口同时启动 | 复用兼容实例。一次只允许一个监听实例、一套调度器和一个状态写入者。 |
 | CLI 命令结束、窗口关闭或 App 退出 | 已启动的后台服务和任务继续，外部客户端不退出。显式前台 `serve` 仍由终端管理。 |
 | 明确停止服务 | 停止新请求、等待安全点，不中断不可取消的安装。保持已停状态，不因菜单查询或后台轮询重新拉起。 |
-| 版本不一致 | 普通打开复用兼容实例，不覆盖用户选择的回退版本。确认桌面更新才联动切换；服务忙、前台运行或无法核验时不强停。协议不兼容只允许诊断和受控升级。不自动降级。 |
-| 仅卸载 CLI 或 App | 保留另一入口和共享运行环境。单独提供停用登录启动、卸载服务和删除数据的操作，删除个人数据另行确认。 |
+| 工作台与 Server | 工作台由当前 Server 提供，两者始终同版。后台每次重启（包括同版本重启）后，工作台检测到实例变化即整页重载，丢弃旧请求和旧页面状态，不重放写操作。 |
+| 桌面应用与 Server 版本不一致 | 复用兼容实例。确认桌面更新时联动升级；手动安装新版后也可单独确认升级本机服务。服务忙、前台运行或无法核验时不强停。协议不兼容只允许诊断和受控升级。 |
+| 升级与故障恢复 | 只向前升级，更新和修复均拒绝较旧的服务版本。安装或激活失败时，尝试在原端口恢复原先运行的服务；明确告知恢复结果。升级成功后不保存切回旧版的指针，不提供历史版本选择。 |
+| 卸载 App | 内置 CLI 随应用移除，独立的托管服务副本和用户数据保留。停用登录启动和删除个人数据须另行确认。 |
 
 版本化的 Server 运行目录与用户状态分开。固定启动器指向已验收版本，不依赖临时目录、可被替换的 npm 全局包路径或 App 窗口进程。Windows 使用当前用户计划任务，macOS 使用 LaunchAgent；同一用户下不重复注册服务。
 
-**品牌切换：** 新旧状态独立，不迁移账户、密钥、用量或客户端配置。只在确认桌面更新或选择恢复页的「停止旧版并启动新版」后，核实旧版托管实例及登录启动项，在原端口交接并沿用已开启的登录自启。日常启动、CLI 安装和菜单轮询不做交接。详见[切换与回退](camp-naming.md)。
+**品牌切换：** 新旧状态独立，不迁移账户、密钥、用量或客户端配置。只在确认桌面更新或选择恢复页的「停止旧版并启动新版」后，核实旧版托管实例及登录启动项，在原端口交接并沿用已开启的登录自启。日常启动和菜单轮询不做交接。详见[旧服务交接](camp-naming.md#旧服务交接)。
 
 ## CI 与分发计划
 
-App 和 CLI 使用同一源码版本，但可分别发布、重试和撤回推荐。[App 标签发布](../.github/workflows/release.yml)和 [CLI 手动发布](../.github/workflows/release-npm.yml)各有独立开关，默认关闭。两者均核对受保护 `main` 最新提交，不等待[手动网关验证](../.github/workflows/ci.yml)。标签规则、签名交接和用户确认更新见[发布与自动更新设计](release-and-updates.md)。
+[App 标签发布](../.github/workflows/release.yml)是唯一的产品发布流程，默认关闭。核对受保护 `main` 最新提交，不等待[手动网关验证](../.github/workflows/ci.yml)。标签规则、签名交接和用户确认更新见[发布与自动更新设计](release-and-updates.md)。
 
 1. **PR 和普通推送：** 不自动运行 Actions。网关验证按需手动选择平台，使用只读权限，不接触发布凭据。
 2. **App 标签构建：** 先合入 `main`，再由所有者新建指向其最新提交的受保护 `vX.Y.Z` 标签。公共业务 JS、Portal 和契约只构建一次，分别装配平台原生依赖。记录公共内容摘要、接口版本、状态格式和源码 SHA。
-3. **CLI：** 根包保持 `private: true`。从独立发布目录生成 `rockfox-camp-cli` 清单和归档，核对 `name`、`bin`、版本与文件名，在干净环境全局安装同一 `.tgz`。首次发布确认包名和所有者权限，后续使用 GitHub Actions OIDC。
+3. **内置 CLI：** 根包和内置归档标记 `private: true`。核对 `name`、`bin`、版本与摘要，在隔离前缀实装同一 `.tgz`，验证 App 使用的命令和服务生命周期。
 4. **App：** 按目标系统和架构生成安装包。Windows 使用当前用户级 NSIS、代码签名与时间戳；双击后只显示进度，成功后自动打开 Camp，覆盖安装沿用原位置，不重启系统。macOS 对内嵌二进制和应用签名、公证并装订。先核实 Node、原生依赖的再分发许可和签名资质。仅交付实装验收通过的目标组合。
-5. **发布门禁：** 按[发布命名](#发布命名)逐一核对文件名、实际目标平台和架构。漏写 `cli`、缺少平台、标签与版本不一致、文件重名或缺少已声明的目标均阻止发布。对最终签名制品生成 SHA-256、依赖清单、来源证明和恢复说明。
-6. **授权与撤回：** 正式标签触发构建，[Windows 云签名](release-and-updates.md#windows-云签名一次授权零本机签名环境)仅在双架构输入就绪后通知持证人一次。验收通过后自动公开 GitHub 正式 Release，核对不可变附件后再上传 CDN，最后更新唯一的 `latest.json`。部分失败时暂停，按版本和摘要核对后续发。撤回 App 推荐不覆盖旧制品、不移动标签、不改 npm `latest`。
+5. **发布门禁：** 校验内部归档和[四个桌面安装包](#发布命名)的文件名、目标平台和架构。缺件、标签与版本不一致或文件重名均阻止发布。对最终签名制品生成 SHA-256、依赖清单、来源证明和恢复说明。
+6. **授权与撤回：** 正式标签触发构建，[Windows 云签名](release-and-updates.md#windows-云签名一次授权零本机签名环境)仅在双架构输入就绪后通知持证人一次。验收通过后自动公开 GitHub 正式 Release，核对不可变附件后再上传 CDN，最后更新唯一的 `latest.json`。部分失败时暂停，按版本和摘要核对后续发。撤回 App 推荐不覆盖旧制品、不移动标签。
 7. **换机零签名依赖：** 发起机器不再承担签名、封装和回传。持证人以账号和手机在可信入口授权本次发布，不依赖原电脑、常开的终端或桌面签名客户端。平台签名、Camp 更新签名和 CDN 共用 Rockfox 组织的[一个发布身份](release-and-updates.md#infisical-与-r2)，分项目存放、按作业读取；不复制个人凭据或在 CI 中保存验证码种子。
 8. **CDN 保留期：** 新版及正式指针回读成功后，保留本次和上一成功发布。按成功批次与不可变附件摘要核实[历史清单](release-and-updates.md#r2-版本目录与清理)，只移除更早的已核验对象，不影响其他产品和 GitHub Releases。
 
@@ -211,13 +205,13 @@ App 和 CLI 使用同一源码版本，但可分别发布、重试和撤回推�
 |---|---|---|
 | M0 验证边界 | 清点七页操作与旧命令差异；两平台桌面壳加载 Portal，验证登录、Node 与 Broker 打包 | 3–5 人日 |
 | M1 共享服务 | 提取启动、发现、锁与版本握手，跑通一条跨入口接入任务；并发启动无重复实例 | 8–12 人日 |
-| M2 完整 CLI | 七页业务能力逐项对齐，交互、自动化、错误恢复、兼容命令及 npm 安装演练通过 | 12–18 人日 |
+| M2 内置 CLI | 七页业务能力逐项对齐，交互、自动化、错误恢复、兼容命令及内部归档隔离验收通过 | 12–18 人日 |
 | M3 桌面应用 | 两平台菜单、单窗口、离线恢复、登录启动和新旧状态隔离通过；无预装 Node/npm 也能使用 | 10–15 人日 |
-| M4 发布演练 | 签名、安装、混装、升级、回退、卸载和 GitHub、npm、CDN 部分失败恢复均经过验证 | 7–10 人日 |
+| M4 发布演练 | 签名、安装、跨入口兼容、升级、失败恢复、卸载和 GitHub、CDN 部分失败续跑均经过验证 | 7–10 人日 |
 
-合计约 40–60 人日，不含外部资质申请。M0 后重新估算，M1 完成后 M2 与 M3 可并行。首版不做云端账户、跨设备同步、远程管理、第二套 Portal、应用商店分发或静默自更新。Linux 保留现有 CLI 实验范围。
+合计约 40–60 人日，不含外部资质申请。M0 后重新估算，M1 完成后 M2 与 M3 可并行。首版不做云端账户、跨设备同步、远程管理、第二套 Portal、应用商店分发或静默自更新。Linux 保留源码可移植性验证，不是单独的发行目标。
 
-**首个端到端演示：** CLI 发起 Codex CLI 接入，App 查看下载进度，浏览器查看结果。退出 App 后 CLI 仍可查询同一任务，外部客户端继续使用原服务。全程不重复下载、不二次写入、不重新登录。
+**首个端到端演示：** 内置 CLI 发起 Codex CLI 接入，App 查看下载进度，浏览器查看结果。退出 App 后内置 CLI 仍可查询同一任务，外部客户端继续使用原服务。全程不重复下载、不二次写入、不重新登录。
 
 正式发布前还应满足：
 
@@ -226,4 +220,4 @@ App 和 CLI 使用同一源码版本，但可分别发布、重试和撤回推�
 - 建议性能目标：参考机热态菜单反馈 P95 不超过 100 ms，已加载窗口恢复 P95 不超过 500 ms。冷启动单列，测到窗口可操作为止，不用接口返回耗时代替。
 - 自动化按[工程手册](engineering-handbook.md#测试规范)隔离用户目录、状态、环境和上游。真机授权与真实推理需单独同意。
 
-参考：[Tauri 系统菜单](https://v2.tauri.app/learn/system-tray/) · [独立运行时](https://v2.tauri.app/develop/sidecar/) · [WebView 权限](https://v2.tauri.app/security/capabilities/) · [桌面分发](https://v2.tauri.app/distribute/) · [npm 可信发布](https://docs.npmjs.com/trusted-publishers/)
+参考：[Tauri 系统菜单](https://v2.tauri.app/learn/system-tray/) · [独立运行时](https://v2.tauri.app/develop/sidecar/) · [WebView 权限](https://v2.tauri.app/security/capabilities/) · [桌面分发](https://v2.tauri.app/distribute/)

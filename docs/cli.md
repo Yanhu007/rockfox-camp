@@ -1,6 +1,26 @@
-# Rockfox Camp CLI 命令手册
+# Rockfox Camp 内置 CLI 命令手册
 
-此处只列已接入的命令，参见[实施进度](product-checklist.md)。从源码使用 `node cli.mjs` 代替 `rockfox-camp`。当前 `rockfox-camp-cli` 还没有正式发布到 npm。
+CLI 随桌面 App 安装、更新和卸载，不单独发布到 npm，也不自动添加全局命令。日常管理直接用工作台和桌面设置即可。以下命令用于诊断和自动化，参见[实施进度](product-checklist.md)。
+
+## 调用内置命令
+
+下文用 `rockfox-camp` 作为简写。需要在终端操作时，按系统选择一段命令，只在当前终端定义简写。使用已核验的 App 安装目录，不要指向下载或临时解压目录。从源码开发可直接用 `node cli.mjs` 代替 `rockfox-camp`。
+
+**macOS**（按实际 `.app` 位置调整）：
+
+```sh
+camp_runtime="/Applications/Rockfox Camp.app/Contents/Resources/runtime"
+rockfox-camp() { "$camp_runtime/node" "$camp_runtime/cli.mjs" "$@"; }
+rockfox-camp --version
+```
+
+**Windows**（在已安装的 `rockfox-camp.exe` 所在目录打开 PowerShell）：
+
+```powershell
+$CampRuntime = (Resolve-Path -LiteralPath '.\runtime' -ErrorAction Stop).Path
+function rockfox-camp { & "$CampRuntime\node.exe" "$CampRuntime\cli.mjs" @args }
+rockfox-camp --version
+```
 
 ## 本机服务
 
@@ -14,16 +34,16 @@ rockfox-camp portal --page clients
 - `setup` 优先连接已运行的 Camp。新用户确认后初始化并在后台启动。`start` 显式启动或复用，`serve` 保留为前台运行。启动后会按原规则同步受管模型目录。
 - `status` 和 `doctor` 可在离线时运行，不创建状态或拉起服务。`--version` 查看 CLI 版本。若旧服务占用端口但不支持控制通道，先核实启动方式，按[部署手册](deployment.md)处理；不会自动强停旧进程。
 - `stop`、`restart` 需要确认。授权、请求、同步或安装进行中时拒绝停止，不会关闭外部客户端。重启沿用状态目录和当前端口。
-- 安装版首次后台启动会在[独立运行目录](deployment.md#独立候选包的运行目录)保存已验证版本，之后复用它及原端口。单独安装 CLI 不切换服务；桌面应用的「重启并更新」会[一起更新共享服务](release-and-updates.md#用户如何更新)。`status --json` 中的 `version`、`revision`、`payloadSha256` 对应实际运行的服务。
+- 安装版首次后台启动会在[托管服务运行目录](deployment.md#托管服务运行目录)保存已验证版本，之后复用它及原端口。桌面应用的「重启并更新」会[一起更新托管服务](release-and-updates.md#用户如何更新)。`status --json` 中的 `version`、`revision`、`payloadSha256` 对应实际运行的服务。
 - `portal` 在系统浏览器中打开 Admin Portal；`--print-url` 仅输出地址。`--page` 可选 `overview`、`connections`、`models`、`clients`、`usage`、`diagnostics`、`settings`。服务已停时须显式启动。
 
-### 切换已托管的服务版本
+### 升级托管服务
 
-从新安装的 CLI 运行 `rockfox-camp service update --plan`；核对原版本、目标版本、提交和端口，再运行 `rockfox-camp service update --apply PLAN_ID`。交互终端可以省略两步参数，在提示中确认。回退用 `service rollback` 的同一套参数，只能选择上一兼容版本。该计划绑定本次实例及前后版本，不能替换路径、端口或账户。
+手动安装新版 App 后，可以在「桌面设置 → 本机服务 → 升级本机服务」确认升级。使用内置 CLI 时，先运行 `rockfox-camp service update --plan`，核对原版本、目标版本、提交和端口，再运行 `rockfox-camp service update --apply PLAN_ID`。交互终端也可以直接运行 `rockfox-camp service update`，在提示中确认。计划绑定当前实例和目标版本，不能替换路径、端口或账户。
 
-`service update` 只切换已安装的服务副本，不下载新版 CLI 或 App。若安装包比当前托管服务旧，`update` 和 `repair` 的预览与执行都会返回 `RUNTIME_DOWNGRADE`。请先更新操作入口，或使用明确的 `service rollback` 回退。
+`service update` 只使用当前 App 附带的服务，不下载软件，也不能指定历史版本。若应用比已托管的服务旧，`update` 和 `repair` 的预览与执行都会返回 `RUNTIME_DOWNGRADE`，请先更新桌面应用。
 
-服务需正在运行且没有未结束的工作。切换时会短暂停止服务，备份私有状态，核验健康、工作台和目录同步范围；可能访问已授权账户的模型目录，不做推理。`validating` 表示正在校验，不是已经恢复使用。失败时区分 `RUNTIME_ROLLED_BACK`（已启动原版本）和 `RUNTIME_RECOVERY_REQUIRED`（未能确认恢复，请检查状态）。品牌切换前的服务不在升级和回退范围内。
+服务需正在运行且没有未结束的工作。升级时会短暂停服，备份私有状态，核验健康、工作台和目录同步范围；可能访问已授权账户的模型目录，不做推理。`validating` 表示正在校验，尚未恢复使用。新版激活失败时，Camp 会尝试在原端口恢复原服务。`RUNTIME_RESTORED` 表示升级未完成但原服务已恢复；`RUNTIME_RECOVERY_REQUIRED` 表示未能确认恢复，请先检查服务、端口和私有备份。旧品牌服务使用[专门的交接流程](camp-naming.md#旧服务交接)。
 
 ### 登录启动
 
@@ -48,6 +68,19 @@ rockfox-camp service status
 `overview` 列出当前工作台、供应商、客户端数量、健康建议和近期请求；`health` 仅返回健康分析。`system info` 显示当前运行时、平台能力、限制和路径，`service status` 查看服务与登录启动状态。离线时无法从服务核实的登录启动状态标记为未知。`status` 仅查询轻量摘要，不刷新账户或客户端。
 
 `system open-directory` 经确认打开正在运行的服务的数据目录，不接受路径参数。
+
+### 基础使用统计
+
+```sh
+rockfox-camp telemetry
+rockfox-camp telemetry --example
+```
+
+对应「系统信息 → 隐私与数据」。这些命令需要正在运行且支持该功能的本机服务，不会为统计启动服务，本身不计活跃。`--example` 显示合成示例，不显示你的历史；支持 `--json`。未放行的版本只提供状态和示例，不发送数据。
+
+一期基础统计只读，没有用户开关。正式放行后，App、CLI 和浏览器工作台在同一状态目录每个 UTC 活跃日最多生成一份报告，用于统计启用、活跃、系统和版本。不发送账户、对话、客户端配置、模型调用或设备标识。本机「用量与配额」的历史记录设置不影响基础统计。
+
+CLI 仅在用户回答已有交互提示且管理操作成功后才可能计入活跃。不记录答案，不增加额外问题。仅继承终端、无需问答或以 `--json`、`--no-input` 运行不计活跃。
 
 ## 供应商与账户
 

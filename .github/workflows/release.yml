@@ -49,6 +49,8 @@ jobs:
           TAURI_SIGNING_PUBLIC_KEY: ${{ vars.TAURI_SIGNING_PUBLIC_KEY }}
         run: node scripts/production/github.mjs guard
       - run: npm run pack:cli
+        env:
+          CAMP_TELEMETRY_ENABLED: ${{ vars.CAMP_TELEMETRY_ENABLED }}
       - run: node --test test/release.test.mjs test/production.test.mjs
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:

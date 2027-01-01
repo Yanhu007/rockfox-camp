@@ -102,7 +102,7 @@ try {
   const attempt = await plan();
   await suspend(attempt);
   assert.equal(await portInUse(port), false);
-  await assert.rejects(resume(attempt), { code: 'RUNTIME_ROLLED_BACK' });
+  await assert.rejects(resume(attempt), { code: 'RUNTIME_RESTORED' });
   assert.equal((await serviceStatus({ directory: legacy })).version, receipt.version);
   assert.deepEqual(actions, []);
   failActivation = false;
@@ -121,7 +121,7 @@ try {
   const { stdout } = await promisify(execFile)(node, ['packages/bootstrap/desktop-update.mjs', 'plan'],
     { cwd: current, env, windowsHide: true, timeout: 30_000 });
   assert.equal(JSON.parse(stdout).data.unchanged, true);
-  console.log(`Verified ${old.version} -> ${live.version}: process exit, rollback, login handoff and independent state.`);
+  console.log(`Verified ${old.version} -> ${live.version}: process exit, failed activation recovery, login handoff and independent state.`);
 } finally {
   for (const path of [legacy, directory]) {
     const info = await serviceStatus({ directory: path });

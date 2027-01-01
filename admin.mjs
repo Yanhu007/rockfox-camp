@@ -37,6 +37,8 @@ import { clientKey } from './clientIdentity.mjs';
 import { createAccountUsage } from './accountUsage.mjs';
 import { ProxyError } from './state.mjs';
 import { controlOperation, portalOperation } from './packages/contracts/operations.mjs';
+import { exampleReport } from './packages/contracts/telemetry.mjs';
+import manifest from './package.json' with { type: 'json' };
 import { claudeCatalogMapping, claudeCatalogSlots, claudeMapping, claudeSlots, parseClaudeMapping } from './packages/core/claude-mapping.mjs';
 import { createConnectionPlans } from './packages/core/connection-plans.mjs';
 import { SERVICE_LABEL, SERVICE_NAME } from './packages/bootstrap/startup.mjs';
@@ -80,7 +82,7 @@ const STATIC_ASSETS = new Map([
     [`/admin/${name}.svg`, [`./admin/${name}.svg`, 'image/svg+xml; charset=utf-8']]),
   ['/admin/app.js', ['./admin/app.js', 'text/javascript; charset=utf-8']],
   ['/admin/shared/capabilities.mjs', ['./capabilities.mjs', 'text/javascript; charset=utf-8']],
-  ...['format', 'models', 'accounts', 'usage', 'diagnostics', 'clients', 'clientHub', 'lifecycle'].map(name =>
+  ...['format', 'models', 'accounts', 'usage', 'diagnostics', 'clients', 'clientHub', 'lifecycle', 'telemetry'].map(name =>
     [`/admin/modules/${name}.js`, [`./admin/modules/${name}.js`, 'text/javascript; charset=utf-8']]),
   ['/admin/styles.css', ['./admin/styles.css', 'text/css; charset=utf-8']],
   ...['console', 'accounts', 'models', 'clients', 'usage'].map(name =>
@@ -699,9 +701,16 @@ export function createAdminConsole({
   antigravityLauncher,
   clientHubOptions,
   system,
+  telemetry,
   development = false,
 }) {
+  const telemetryStatus = () => ({
+    ...(telemetry?.status() ?? { available: false, issue: 'TELEMETRY_UNAVAILABLE' }),
+    example: exampleReport,
+  });
   const sessionCookie = development ? `${SESSION_COOKIE}_dev` : SESSION_COOKIE;
+  // Bind the document to this server run, independently of cookies shared by tabs.
+  const portalInstance = randomBytes(16).toString('hex');
   const hub = createClientManager({ ...clientHubOptions, directory, home, platform, env });
   const startedAt = new Date().toISOString();
   const sessions = new Map();
@@ -1941,6 +1950,7 @@ export function createAdminConsole({
     const accounts = await accountStates(AbortSignal.timeout(20_000));
     const accountsByProvider = new Map(accounts.map(item => [item.providerId, item]));
     const summaries = {
+      telemetry: telemetryStatus(),
       gateway: {
         ...(development && { development: true }),
         status: runtime.closing ? 'degraded' : 'running',
@@ -2000,6 +2010,19 @@ export function createAdminConsole({
     }
     const force = body.refresh === true || body.refresh === 'true';
     if (id === 'overview') return state(runtime);
+    if (id === 'telemetry.status' || id === 'telemetry.activity') {
+      controlOperation(id, body);
+      if (id === 'telemetry.status') return telemetryStatus();
+      if (!telemetry?.status().available) throwAdmin(telemetry?.status().issue || 'TELEMETRY_UNAVAILABLE', 409);
+      if (localControl ? body.entry !== 'cli' : !['portal', 'desktop'].includes(body.entry)) {
+        throwAdmin('INVALID_OPERATION_INPUT');
+      }
+      if (body.entry === 'portal') {
+        if ('version' in body || 'arch' in body) throwAdmin('INVALID_OPERATION_INPUT');
+        return telemetry.activity('portal', manifest.version, process.arch);
+      }
+      return telemetry.activity(body.entry, body.version, body.arch);
+    }
     if (id === 'service.startup') return loginStartup();
     if (id === 'service.startup.set' || id === 'system.openDirectory') {
       controlOperation(id, body);
@@ -2484,14 +2507,16 @@ export function createAdminConsole({
       let requestUrl;
       try { requestUrl = new URL(req.url, origin); }
       catch { failure(res, 400, 'INVALID_ADMIN_URL'); return; }
+      res.setHeader('X-Rockfox-Portal', portalInstance);
       try {
         const asset = STATIC_ASSETS.get(requestUrl.pathname);
         if (asset) {
           if (req.method !== 'GET') throwAdmin('ADMIN_METHOD_NOT_ALLOWED', 405);
+          let data = await readFile(new URL(asset[0], import.meta.url));
           if (requestUrl.pathname === '/admin' || requestUrl.pathname === '/admin/') {
             if (!validSession(req)) issueSession(res);
+            data = data.toString().replace('__CAMP_SERVER__', portalInstance);
           }
-          const data = await readFile(new URL(asset[0], import.meta.url));
           send(res, 200, asset[1], data);
           return;
         }
@@ -2506,6 +2531,8 @@ export function createAdminConsole({
           throwAdmin('ADMIN_JSON_CONTENT_TYPE_REQUIRED', 415);
         }
         if (req.headers['sec-fetch-site'] === 'cross-site') throwAdmin('INVALID_ADMIN_ORIGIN', 403);
+        const expected = req.headers['x-rockfox-portal'];
+        if (expected !== undefined && expected !== portalInstance) throwAdmin('SERVER_INSTANCE_CHANGED', 409);
         const { operation, params } = portalOperation(req.method, requestUrl.pathname);
         const input = req.method === 'POST' && operation.id !== 'jobs.cancel'
           ? await requestJson(req) : Object.fromEntries(requestUrl.searchParams);

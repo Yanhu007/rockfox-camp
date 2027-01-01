@@ -26,7 +26,7 @@ fn wait_until(window: &WebviewWindow, condition: &str, interval: Duration) -> Re
         if Instant::now() >= deadline {
             let (tx, rx) = mpsc::channel();
             window.eval_with_callback(
-                "[document.readyState, location.protocol, typeof window.__TAURI__, document.querySelector('h1')?.textContent, document.querySelector('#drawerTitle')?.textContent, document.querySelector('#drawerBody [role=progressbar]')?.getAttribute('aria-valuenow')]",
+                "[document.readyState, document.visibilityState, document.hasFocus(), location.protocol, typeof window.__TAURI__, document.querySelector('h1')?.textContent, document.querySelector('#drawerTitle')?.textContent, document.querySelector('#drawerBody [role=progressbar]')?.getAttribute('aria-valuenow')]",
                 move |value| { let _ = tx.send(value); },
             )?;
             eprintln!(
@@ -485,7 +485,6 @@ fn check(window: &WebviewWindow) -> Result<()> {
     checkpoint("disconnect")?;
     wait_for(window, offline)?;
     checkpoint("stopped")?;
-    window.eval("document.querySelector('#retry').click()")?;
     wait_for(window, "location.pathname === '/admin' && document.querySelector('h1')?.textContent.trim() === '总览'")?;
     check_caption(window)?;
     wait_menu(window, "camp.add", "添加客户端")?;
@@ -497,6 +496,18 @@ fn check(window: &WebviewWindow) -> Result<()> {
         "document.querySelector('#drawerBody [role=progressbar]')?.getAttribute('aria-valuenow') === '50'",
     )?;
     checkpoint(&job)?;
+    // Hidden workbenches deliberately suspend polling. Reopen the same job through
+    // the native menu in that case; a visible workbench must still update on its own.
+    let (tx, rx) = mpsc::channel();
+    window.eval_with_callback("document.hidden", move |value| {
+        let _ = tx.send(value);
+    })?;
+    if rx.recv_timeout(Duration::from_secs(3))? == "true" {
+        let completed = wait_menu(window, &job, "已完成")?;
+        window.eval("document.querySelector('#drawerClose').click()")?;
+        wait_for(window, "document.querySelector('#drawerLayer').hidden")?;
+        rockfox_camp::handle_menu(app, &completed);
+    }
     wait_for(
         window,
         "document.querySelector('#drawerTitle')?.textContent === '客户端配置完成'",

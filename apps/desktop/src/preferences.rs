@@ -21,7 +21,6 @@ pub enum Action {
     Stop,
     Repair,
     Update,
-    Rollback,
 }
 
 #[tauri::command]
@@ -79,13 +78,8 @@ pub async fn settings_action(
                 window.state::<crate::Portal>().clear();
                 Ok(result)
             }
-            action => {
-                let verb = match action {
-                    Action::Repair => "repair",
-                    Action::Update => "update",
-                    Action::Rollback => "rollback",
-                    _ => unreachable!(),
-                };
+            Action::Repair | Action::Update => {
+                let verb = if matches!(action, Action::Repair) { "repair" } else { "update" };
                 if let Some(id) = proof {
                     if id.len() != 64 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
                         return Err("RUNTIME_PLAN_CHANGED".into());

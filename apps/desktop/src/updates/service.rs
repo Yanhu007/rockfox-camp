@@ -53,7 +53,7 @@ fn problem(code: String) -> Problem {
     match code.as_str() {
         "SERVER_BUSY" | "SERVER_START_TIMEOUT" => Problem::ServiceBusy,
         "SERVER_PORT_IN_USE" | "SERVER_PORT_MISMATCH" => Problem::ServicePort,
-        "RUNTIME_ROLLED_BACK" => Problem::ServiceRolledBack,
+        "RUNTIME_RESTORED" => Problem::ServiceRestored,
         "STARTUP_CHANGE_FAILED" | "STARTUP_CHANGED" => Problem::ServiceStartup,
         "SERVER_STOP_TIMEOUT"
         | "SERVER_STOP_UNVERIFIED"

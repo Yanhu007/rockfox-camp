@@ -61,6 +61,7 @@ import {
   renderRestorePreviewParts,
 } from './modules/clients.js';
 import { createHubUI, installationLabel, pendingConnection } from './modules/clientHub.js';
+import { createTelemetryUI } from './modules/telemetry.js';
 
 const store = {
   view: readView(),
@@ -122,6 +123,9 @@ const store = {
 };
 
 const elements = {};
+const portalInstance = document.documentElement.dataset.campServer;
+const pageRequests = new AbortController();
+const telemetry = createTelemetryUI({ store, post, offline: () => !elements.offline.hidden });
 let drawerReturnFocus = null;
 let refreshTimer;
 let reconnectTimer;
@@ -140,11 +144,22 @@ function readView() {
 }
 
 async function gatewayFetch(path, options) {
+  const signal = options.signal ? AbortSignal.any([pageRequests.signal, options.signal]) : pageRequests.signal;
   try {
-    return await fetch(path, { credentials: 'same-origin', cache: 'no-store', ...options });
+    const response = await fetch(path, { credentials: 'same-origin', cache: 'no-store', ...options, signal,
+      headers: { ...options.headers, 'X-Rockfox-Portal': portalInstance } });
+    const instance = response.headers.get('X-Rockfox-Portal');
+    // A candidate still validating returns 503 before it can serve a new document.
+    if (!pageRequests.signal.aborted && instance !== portalInstance && (instance || response.status !== 503)) {
+      pageRequests.abort(new Error('本机服务已重启，正在重新加载工作台。'));
+      window.location.reload();
+    }
+    pageRequests.signal.throwIfAborted();
+    return response;
   } catch (error) {
-    if (options?.signal?.aborted) throw error;
+    if (signal.aborted) throw error;
     if (error.name !== 'TypeError' && error.name !== 'TimeoutError') throw error;
+    if (path === '/admin/api/telemetry/activity') throw new Error('未能记录本次活跃，不影响使用。', { cause: error });
     elements.offline.hidden = false;
     elements.lastUpdated.textContent = '连接中断';
     reconnectTimer ??= setInterval(() => {
@@ -160,11 +175,12 @@ async function api(path, options = {}, renewed = false) {
   try {
     payload = await response.json();
   } catch {
+    pageRequests.signal.throwIfAborted();
     throw new Error(`服务返回了无法解析的响应（HTTP ${response.status}）。`);
   }
+  pageRequests.signal.throwIfAborted();
   if (!response.ok) {
     if (payload?.error?.code === 'ADMIN_SESSION_REQUIRED' && !renewed) {
-      // A restarted gateway has no previous sessions. Never replay a write.
       renewingSession ??= gatewayFetch('/admin', { signal: AbortSignal.timeout(10000) })
         .then(page => page.ok).finally(() => { renewingSession = null; });
       if (await renewingSession && (!options.method || options.method === 'GET')) {
@@ -675,7 +691,7 @@ function renderCurrent() {
   page.dataset.view = store.view;
   elements.page.innerHTML = renderers[store.view]();
   if (store.view === 'settings') {
-    for (const id of expanded) document.getElementById(id).open = true;
+    for (const id of expanded) document.getElementById(id)?.setAttribute('open', '');
   }
   elements.page.scrollTop = scroll;
   if (preserve && active !== page) {
@@ -1497,6 +1513,7 @@ function renderSettings() {
       </div>
     </div>
     <div class="stack">
+      ${telemetry.panel()}
       ${gateway.development ? '' : `<details class="panel system-commands" id="systemCommands">
         <summary id="systemCommandsLabel">启动与诊断命令</summary>
         <div class="panel-body">
@@ -3125,6 +3142,7 @@ function init() {
   elements.drawerBody = document.querySelector('#drawerBody');
   elements.drawerFooter = document.querySelector('#drawerFooter');
   elements.toasts = document.querySelector('#toastRegion');
+  telemetry.bind();
   bindEvents();
   loadState().then(() => {
     if (store.view === 'models') {
@@ -3139,6 +3157,9 @@ function init() {
     }
   });
   clearInterval(refreshTimer);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) loadState({ silent: true, automatic: true });
+  });
   refreshTimer = setInterval(() => {
     if (!document.hidden && elements.offline.hidden) loadState({ silent: true, automatic: true });
   }, 30_000);

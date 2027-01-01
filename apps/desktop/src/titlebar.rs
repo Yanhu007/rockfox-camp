@@ -15,13 +15,39 @@ pub fn supported() -> bool {
 }
 
 pub fn script(custom_caption: bool) -> serde_json::Result<String> {
+    // The active Server can belong to another release. Trust only this shell's staged payload.
+    let released = !cfg!(debug_assertions)
+        && ["CI", "GITHUB_ACTIONS", "CAMP_TEST_NO_UPDATES"]
+            .iter()
+            .all(|key| std::env::var_os(key).is_none())
+        && include_str!("../gen/runtime/packages/server/telemetry.mjs")
+            .lines()
+            .any(|line| line == "const releaseEnabled = true;");
+    let build = released.then(|| {
+        serde_json::json!({
+            "version": crate::CURRENT,
+            "arch": match std::env::consts::ARCH {
+                "aarch64" => "arm64",
+                "x86_64" => "x64",
+                _ => "unknown",
+            }
+        })
+    });
     Ok(format!(
-        "({})({}, {}, {});",
+        "({})({}, {}, {}, {});",
         include_str!("../ui/titlebar.js"),
         serde_json::to_string(include_str!("../ui/titlebar.css"))?,
         cfg!(target_os = "macos"),
-        custom_caption
+        custom_caption,
+        serde_json::to_string(&build)?
     ))
+}
+
+#[test]
+fn validation_shell_omits_activity_metadata() {
+    for caption in [true, false] {
+        assert!(script(caption).unwrap().ends_with(", null);"));
+    }
 }
 
 #[derive(Default)]

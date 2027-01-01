@@ -66,6 +66,9 @@ web_modules/
 .yarn-integrity
 
 # dotenv environment variable files
+.wrangler/
+.dev.vars
+.dev.vars.*
 .env
 .env.*
 !.env.example
@@ -152,6 +155,7 @@ vite.config.ts.timestamp-*
 proxy.key
 zhipu-accounts.json
 camp-control.json
+telemetry.json
 m365-account.json
 claude-*-gateway.json
 *.backup-*

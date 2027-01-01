@@ -202,6 +202,29 @@ test('admin console is same-origin, cookie-gated and never exposes the gateway k
   assert.equal(hostileHost, 403);
 });
 
+test('an old Portal document cannot submit a write with a current session on a new server', async t => {
+  const old = await fixture(t);
+  let opened = 0;
+  const { admin, gateway, landing } = await fixture(t, undefined, 'darwin', {
+    async openDirectory() { opened++; },
+  });
+  const marker = async response => (await response.text()).match(/data-camp-server="([^"]+)"/)?.[1];
+  const previous = await marker(old.landing);
+  const current = await marker(landing);
+  assert(previous && current && previous !== current);
+  assert.equal(await marker(await admin('/admin/')), current);
+  const open = instance => admin('/admin/api/system/open-directory', {
+    method: 'POST', headers: { Origin: gateway.url, 'Content-Type': 'application/json', 'X-Rockfox-Portal': instance },
+    body: JSON.stringify({ confirm: true }),
+  });
+  const rejected = await open(previous);
+  assert.equal(rejected.status, 409);
+  assert.equal((await rejected.json()).error.code, 'SERVER_INSTANCE_CHANGED');
+  assert.equal(opened, 0);
+  assert.equal((await open(current)).status, 200);
+  assert.equal(opened, 1);
+});
+
 test('named management operations share Portal rules, request provenance and target checks', async t => {
   const { gateway, admin, records, calls } = await fixture(t);
   const { operations, portalOperation } = await import('../packages/contracts/operations.mjs');
@@ -302,6 +325,7 @@ test('each current control operation has a real Portal equivalent and a CLI bind
   const cases = {
     overview: [{}, v => v.gateway.url], health: [{}, v => v.status],
     'service.startup': [{}, v => v.status], 'service.startup.set': [{ enabled: true }], 'system.openDirectory': [{}],
+    'telemetry.status': [{}, v => v.available], 'telemetry.activity': [{}],
     'accounts.list': [providerOnly, v => v.accounts], 'accounts.status': [providerOnly, v => v.status],
     'accounts.cancel': [providerOnly, v => v.status],
     'accounts.default': [account], 'accounts.assign': [account], 'accounts.login': [account], 'accounts.remove': [account],

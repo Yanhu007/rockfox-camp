@@ -1,13 +1,11 @@
 import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { createReadStream } from 'node:fs';
 import { lstat, open, readFile, readdir, writeFile } from 'node:fs/promises';
 import { basename, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { githubEnvironment } from '../auth.mjs';
 import { nativeModuleFile, windowsNativeModules } from '../packages/bootstrap/dependencies.mjs';
-import { checkRevision, CLI_PACKAGE, isProductionVersion, sha256, verifyPayload } from '../packages/bootstrap/payload.mjs';
+import { checkRevision, CLI_PACKAGE, isCampRuntime, isProductionVersion, sha256, verifyPayload } from '../packages/bootstrap/payload.mjs';
 import { CONTROL_VERSION, STATE_FORMAT } from '../packages/contracts/operations.mjs';
 import source from '../package.json' with { type: 'json' };
 
@@ -79,13 +77,8 @@ export async function extractCliArchive(file, directory) {
   } finally { await archive.close(); }
 }
 
-export async function cliIntegrity(file) {
-  const hash = createHash('sha512');
-  for await (const chunk of createReadStream(file)) hash.update(chunk);
-  return `sha512-${hash.digest('base64')}`;
-}
-
-export async function verifyCliArchive(file, revision = process.env.GITHUB_SHA, version = source.version) {
+export async function verifyCliArchive(file, revision = process.env.GITHUB_SHA, { baselineVersion } = {}) {
+  const version = baselineVersion === undefined ? source.version : baselineVersion;
   const record = JSON.parse(await readFile(file + suffix, 'utf8'));
   if (record.target !== 'cli' || record.name !== artifactName(version, 'cli') || record.name !== basename(file)
     || record.version !== version || record.protocol !== CONTROL_VERSION || record.stateFormat !== STATE_FORMAT
@@ -94,9 +87,9 @@ export async function verifyCliArchive(file, revision = process.env.GITHUB_SHA, 
     throw new Error('CLI archive does not match its build record');
   }
   const pkg = JSON.parse(await extractCliArchive(file));
-  if (pkg.name !== CLI_PACKAGE || pkg.version !== record.version || pkg.private || pkg.scripts
-    || pkg.bin?.['rockfox-camp'] !== 'cli.mjs' || Object.keys(pkg.bin).length !== 1
-    || !pkg.camp || ['revision', 'protocol', 'stateFormat', 'payloadSha256'].some(key => pkg.camp[key] !== record[key])) {
+  if (!isCampRuntime(pkg) || pkg.version !== record.version || Object.keys(pkg.bin).length !== 1
+    || (baselineVersion === undefined && pkg.private !== true)
+    || ['revision', 'protocol', 'stateFormat', 'payloadSha256'].some(key => pkg.camp[key] !== record[key])) {
     throw new Error('CLI package identity mismatch');
   }
   return record;

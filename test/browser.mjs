@@ -27,6 +27,7 @@ const { startGateway } = await import(entry);
 const { createProviders } = await import(new URL('./providers.mjs', entry));
 const { clientKey } = await import(new URL('./clientIdentity.mjs', entry));
 const { ProxyError } = await import(new URL('./state.mjs', entry));
+const { openTelemetry } = await import(new URL('./packages/server/telemetry.mjs', entry));
 const root = await mkdtemp(join(tmpdir(), 'rockfox-browser-'));
 const directory = join(root, 'state');
 await mkdir(directory);
@@ -67,6 +68,12 @@ function systemFixture() {
   };
 }
 const macSystem = systemFixture();
+async function isolatedTelemetry(directory, platform) {
+  const telemetry = await openTelemetry({ directory, platform, fetchImpl: async () => new Response(null, { status: 204 }) });
+  telemetry.start();
+  return telemetry;
+}
+const macTelemetry = await isolatedTelemetry(directory, 'darwin');
 const providers = {
   providerIds: () => ['github-personal'],
   providerDefinitions: () => [{ id: 'github-personal', name: 'GitHub Personal', kind: 'github', host: 'github.com' }],
@@ -88,7 +95,7 @@ const providers = {
   },
 };
 const gateway = await startGateway({ port: 0, key: 'fixture', home: join(root, 'home'),
-  directory, env: {}, platform: 'darwin', providers, audit: async () => {}, system: macSystem,
+  directory, env: {}, platform: 'darwin', providers, audit: async () => {}, system: macSystem, telemetry: macTelemetry,
   clientHubOptions: {
     arch: 'arm64',
     detect: async entry => ({ status: (entry.id === 'antigravity-cli' && !cliInstalled)
@@ -175,6 +182,206 @@ async function checkCatalogComposition(page) {
   } finally { page.off('request', observe); }
 }
 
+async function checkActivitySignals(browser) {
+  const page = await browser.newPage();
+  const initial = Promise.withResolvers();
+  const signals = [];
+  try {
+    await page.addInitScript(() => { window.__campDesktop = { version: '1.2.3', arch: 'x64' }; });
+    await page.route('**/admin/api/state', async route => {
+      await initial.promise;
+      await route.continue();
+    });
+    await page.route('**/admin/api/telemetry/activity', route => {
+      signals.push(route.request().postDataJSON());
+      if (signals.length === 2) return route.fulfill({ status: 503, json: { error: { code: 'SERVER_NOT_READY' } } });
+      if (signals.length === 3) return route.abort('failed');
+      return route.continue();
+    });
+    await page.goto(`${gateway.url}/admin`);
+    assert.equal(signals.length, 0, 'loading the default window alone must not count');
+    await page.evaluate(() => window.__campOpened());
+    initial.resolve();
+    await page.goto(`${gateway.url}/admin#settings`);
+    await page.locator('#telemetrySample').waitFor();
+    assert.deepEqual(signals, [{ entry: 'desktop', version: '1.2.3', arch: 'x64' }]);
+    await page.reload();
+    await page.locator('#telemetrySample').waitFor();
+    await page.evaluate(() => {
+      const button = document.createElement('button');
+      button.dataset.caption = 'menu';
+      button.innerHTML = '<span>Menu</span>';
+      document.querySelector('.topbar').append(button);
+    });
+    await page.locator('[data-caption="menu"] span').click();
+    await page.locator('[data-caption="menu"]').press('Enter');
+    assert.equal(signals.length, 1);
+    // A rejected local activity must not suppress the next real interaction.
+    await page.evaluate(() => window.__campOpened());
+    assert.equal(signals.length, 2);
+    await page.evaluate(() => window.__campOpened());
+    assert.equal(signals.length, 3);
+    assert(await page.locator('#gatewayOffline').isHidden(), 'an activity failure cannot take the workbench offline');
+    await page.evaluate(() => window.__campOpened());
+    await page.evaluate(() => window.__campOpened());
+    assert.equal(signals.length, 4);
+
+    // The native menu and the recovery page's explicit Open both select a workbench target.
+    for (const view of ['usage', 'overview']) {
+      const before = signals.length;
+      await page.goto('about:blank');
+      const opened = page.waitForResponse(r => r.url().endsWith('/telemetry/activity'), { timeout: 3000 });
+      await page.goto(`${gateway.url}/admin#${view}`);
+      assert.equal((await opened).status(), 200);
+      await page.reload();
+      await page.getByRole('heading', { level: 1, name: views[view] }).waitFor();
+      assert.equal(signals.length, before + 1, 'targeted desktop navigation counts, reload does not');
+    }
+  } finally {
+    initial.resolve();
+    await page.close();
+  }
+}
+
+async function checkWorkbenchRestart(browser) {
+  const home = await mkdtemp(join(root, 'restart-'));
+  const directory = join(home, 'state');
+  await mkdir(directory);
+  const signals = [];
+  const system = systemFixture();
+  const options = {
+    home, directory, env: {}, platform: 'darwin', port: 0, key: 'fixture', system, providers, audit: async () => {},
+    clientHubOptions: { detect: async () => ({ status: 'missing' }) },
+    telemetry: {
+      status: () => ({ available: true, issue: null }),
+      activity(entry) { signals.push(entry); return this.status(); },
+    },
+  };
+  let server = await startGateway(options);
+  const url = `${server.url}/admin#settings`;
+  const restart = async () => {
+    const port = Number(new URL(server.url).port);
+    await server.close();
+    server = await startGateway({ ...options, port });
+  };
+  const page = await browser.newPage();
+  page.setDefaultTimeout(5000);
+  const initial = Promise.withResolvers();
+  const late = Promise.withResolvers();
+  const reloadOn = async trigger => {
+    await Promise.all([page.waitForEvent('framenavigated', frame => frame === page.mainFrame()), trigger()]);
+    await page.locator('#telemetrySample').waitFor();
+    assert.equal(page.url(), url);
+    assert(await page.locator('#gatewayOffline').isHidden());
+  };
+  try {
+    await page.clock.install({ time: new Date('2026-12-01T12:00:00Z') });
+    await page.addInitScript(() => { window.__campDesktop = { version: '1.2.3', arch: 'x64' }; });
+    await page.route('**/admin/api/state', async route => {
+      await initial.promise;
+      await route.abort('failed');
+    }, { times: 1 });
+    const first = page.waitForResponse(r => r.url().endsWith('/telemetry/activity'));
+    await page.goto(url);
+    await page.evaluate(() => window.__campOpened());
+    await (await first).finished();
+    initial.resolve();
+    await page.locator('#gatewayOffline').waitFor();
+    await restart();
+    await reloadOn(() => page.locator('#gatewayOffline button').click());
+    assert.deepEqual(signals, ['desktop'], 'even a page with no first snapshot must reload without counting the reload');
+
+    // A paused repaint must not keep the document or its pending requests alive across a restart.
+    await page.locator('#telemetrySample summary').click();
+    await page.locator('#telemetrySample[open]').waitFor();
+    await page.route('**/admin/api/telemetry/activity', async route => {
+      await late.promise;
+      await route.abort('failed');
+    }, { times: 1 });
+    const sent = page.waitForRequest(r => r.url().endsWith('/telemetry/activity'));
+    await page.locator('#refreshButton').press('Shift');
+    const pending = await sent;
+    const discarded = page.waitForEvent('requestfailed', request => request === pending);
+    await restart();
+    await Promise.all([discarded, reloadOn(() => page.clock.fastForward(30_001))]);
+    late.resolve();
+    await page.evaluate(() => window.__campOpened());
+    assert.deepEqual(signals, ['desktop', 'desktop']);
+    assert(await page.locator('#gatewayOffline').isHidden());
+
+    // A second tab can have obtained a valid session for the replacement server already.
+    await restart();
+    await page.request.get(`${server.url}/admin`);
+    const button = page.locator('[data-action="open-state-directory"]');
+    await reloadOn(() => button.click());
+    assert.equal(system.folders, 0, 'a stale write must neither execute nor replay');
+    // A server without the per-run marker cannot serve the existing document.
+    await page.route('**/admin/api/telemetry/activity', route =>
+      route.fulfill({ status: 404, json: { error: { code: 'ADMIN_ROUTE_NOT_FOUND' } } }), { times: 1 });
+    await reloadOn(() => page.locator('#refreshButton').press('Shift'));
+    assert.deepEqual(signals, ['desktop', 'desktop']);
+    const opened = page.waitForResponse(r => r.url().endsWith('/system/open-directory'));
+    await button.click();
+    assert.equal((await opened).status(), 200);
+    assert.equal(system.folders, 1);
+  } finally {
+    initial.resolve();
+    late.resolve();
+    await page.close();
+    await server.close();
+  }
+}
+
+async function checkUnapprovedShell(browser) {
+  const page = await browser.newPage();
+  const signals = [];
+  try {
+    await page.addInitScript(() => { window.__campDesktop = null; });
+    page.on('request', request => {
+      if (request.url().endsWith('/telemetry/activity')) signals.push(request.postDataJSON());
+    });
+    await page.goto(`${gateway.url}/admin#settings`);
+    await page.locator('#telemetrySample').waitFor();
+    await page.keyboard.press('Tab');
+    const response = page.waitForResponse(r => r.url().endsWith('/admin/api/state'));
+    await page.locator('#refreshButton').click();
+    await (await response).finished();
+    assert.deepEqual(signals, [], 'an unapproved desktop cannot become a browser entry on a shared server');
+  } finally { await page.close(); }
+}
+
+async function checkTelemetryStatus(browser) {
+  const page = await browser.newPage();
+  try {
+    let issue = 'TELEMETRY_RETRY';
+    await page.route('**/admin/api/state', async route => {
+      const response = await route.fetch();
+      const json = await response.json();
+      json.telemetry.issue = issue;
+      await route.fulfill({ response, json });
+    });
+    await page.goto(`${gateway.url}/admin#settings`);
+    const panel = page.locator('.telemetry-panel');
+    await panel.getByText(/稍后自动重试/).waitFor();
+    issue = null;
+    await page.locator('#refreshButton').click();
+    await panel.getByText(/稍后自动重试/).waitFor({ state: 'hidden', timeout: 3000 });
+  } finally { await page.close(); }
+}
+
+async function checkTelemetrySettings(page) {
+  const panel = page.locator('.telemetry-panel');
+  await panel.getByText(/Camp 基础使用统计/).waitFor();
+  assert.equal(await panel.locator('[role="switch"], input, select').count(), 0);
+  await panel.locator('summary').click();
+  const sample = JSON.parse(await panel.locator('pre').innerText());
+  assert.equal(sample.product_id, 'camp');
+  assert.equal(sample.installation_id, undefined);
+  assert.doesNotMatch(await panel.innerText(), /关闭后|开关|补报关闭/);
+  assert(await panel.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+  await panel.locator('summary').click();
+}
+
 async function checkServiceSettings(page, system, windows = false) {
   const panel = page.locator('.service-panel');
   await panel.getByText('运行中', { exact: true }).waitFor();
@@ -217,6 +424,7 @@ async function checkServiceSettings(page, system, windows = false) {
   assert.equal((await opened).status(), 200);
   assert.equal(system.folders, folders + 1);
   assert(await panel.locator('dd, button').evaluateAll(nodes => nodes.every(el => el.scrollWidth <= el.clientWidth + 1)));
+  await checkTelemetrySettings(page);
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
 }
 
@@ -1107,7 +1315,8 @@ async function checkWindows(browser) {
   let startRestricted = false;
   const system = systemFixture();
   system.verified = false;
-  const windows = await startGateway({ port: 0, key: 'fixture', directory: state, home,
+  const telemetry = await isolatedTelemetry(state, 'win32');
+  const windows = await startGateway({ port: 0, key: 'fixture', directory: state, home, telemetry,
     platform: 'win32', env: {}, providers, audit: async () => {}, system,
     clientHubOptions: { arch: 'x64', detect: async ({ id }) => {
       probes.push(id);
@@ -1227,6 +1436,7 @@ base_url = "${windows.url}/github/v1"
   } finally {
     await page.close();
     await windows.close();
+    await telemetry.close();
   }
   console.log(browser.browserType().name(), 'Windows console checks passed');
 }
@@ -1242,6 +1452,12 @@ try {
           if (includes('connections')) await checkAgnes(browser, viewport);
         }
       }
+      if (includes('settings')) {
+        await checkActivitySignals(browser);
+        await checkWorkbenchRestart(browser);
+        await checkUnapprovedShell(browser);
+        await checkTelemetryStatus(browser);
+      }
       if (includes('windows')) await checkWindows(browser);
       if (includes('connections')) {
         await checkGitHubRepair(browser);
@@ -1252,5 +1468,6 @@ try {
   }
 } finally {
   await gateway.close();
+  await macTelemetry.close();
   await rm(root, { recursive: true, force: true });
 }

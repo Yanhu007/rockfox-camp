@@ -34,8 +34,13 @@ const gate = Promise.withResolvers();
 let installed = false;
 let downloads = 0;
 let sessions = 0;
+const reports = [];
 const fixture = {
   directory, home, env: {}, port: 0, notify: async () => {},
+  telemetryFetch: async (_, options) => {
+    reports.push(JSON.parse(options.body));
+    return new Response(null, { status: 204 });
+  },
   providers: {
     setCatalogChangeListener() {}, startCatalogRefresh() {}, close() {},
     isSupported: id => id === 'github', githubAccount: async account => account,
@@ -71,7 +76,7 @@ async function checkPreferences(browser) {
       window.writes = [];
       window.updates = [];
       const update = { phase: 'current', current: '0.1.2', automatic: true, percent: 0,
-        lastInstall: true, serviceProblem: 'service-rolled-back' };
+        lastInstall: true, serviceProblem: 'service-restored' };
       window.__TAURI__ = { core: { invoke: async (name, { action, proof }) => {
         if (name === 'desktop_update') {
           if (action !== 'status') window.updates.push([action, proof]);
@@ -94,7 +99,10 @@ async function checkPreferences(browser) {
         if (action === 'doctor') return { status: 'running', serverVersion: '0.1.0', active: 0,
           instance: 'original', dependencies: { githubCli: false } };
         if (action === 'service' || action === 'menu') return { enabled: state[action], managed: true };
+        if (action === 'update' && !proof) return { planId: 'upgrade',
+          from: { version: '0.1.0', revision: 'original' }, to: { version: '0.1.2', revision: 'candidate' } };
         window.writes.push([action, proof]);
+        if (action === 'update') throw 'RUNTIME_RESTORED';
         if (action === 'stop') throw 'SERVER_INSTANCE_CHANGED';
         const [item, value] = action.split('-');
         state[item] = value === 'on';
@@ -109,6 +117,8 @@ async function checkPreferences(browser) {
     await page.getByText('暂无可用更新。').waitFor();
     assert.match(await page.locator('#installResult').textContent(), /桌面应用已更新.*已恢复原服务/);
     assert.match(await page.locator('#state').textContent(), /0\.1\.0/);
+    assert(await page.getByRole('button', { name: '升级本机服务' }).isVisible());
+    assert.equal(await page.locator('#rollback').count(), 0);
     await page.getByRole('checkbox', { name: '自动下载更新' }).uncheck();
     await page.getByRole('button', { name: '检查更新' }).focus();
     await page.keyboard.press('Enter');
@@ -185,6 +195,12 @@ async function checkPreferences(browser) {
     await page.getByText('服务实例已变化，请重新检测。').waitFor();
     await page.locator('#stop:focus').waitFor();
     assert.deepEqual(await page.evaluate(() => window.writes.at(-1)), ['stop', 'original']);
+    await page.locator('#update').click();
+    await page.getByText(/从 0\.1\.0 .*升级至 0\.1\.2/).waitFor();
+    await page.locator('#apply').click();
+    await page.getByText('升级未完成，已恢复原服务。').waitFor();
+    assert.deepEqual(await page.evaluate(() => window.writes.at(-1)), ['update', 'upgrade']);
+    assert.match(await page.locator('#state').textContent(), /0\.1\.0/);
     console.log(`${browser.browserType().name()}: desktop updates, keyboard focus, deferred installation and service confirmation passed.`);
   } finally { await page.close(); }
 }
@@ -303,11 +319,23 @@ try {
       server = await startCampServer(fixture);
       info = await serviceStatus({ directory });
       originalUrl = server.url;
+      if (values.first === 'cli') {
+        await call('telemetry.activity', { entry: 'cli', version: info.version, arch: process.arch });
+      }
     } else if (step === 'hidden') {
       assert.equal((await serviceStatus({ directory })).instanceId, info.instanceId);
       const second = spawn(exe, [], { cwd: home, env, stdio: 'ignore', timeout: 15_000 });
       assert.deepEqual(await once(second, 'exit'), [0, null]);
     } else if (step === 'disconnect') {
+      if (values.first === 'cli') {
+        for (const end = Date.now() + 5000; !reports.length && Date.now() < end;) await delay(50);
+        assert.equal(reports.length, 1);
+        assert.equal(reports[0].entry, 'cli');
+        assert.equal(reports[0].version, info.version);
+        assert.equal(reports[0].arch, process.arch);
+      } else {
+        assert.deepEqual(reports, [], 'the unstamped test shell must not emit via an enabled server');
+      }
       await server.close();
     } else if (step === 'stopped') {
       assert.equal((await serviceStatus({ directory })).status, 'stopped');
@@ -331,6 +359,9 @@ try {
         const { url } = await cli.command('portal', '--page', 'clients', '--print-url');
         await page.goto(`${url}?job=${jobId}`);
         await page.locator('#drawerBody [role="progressbar"][aria-valuenow="50"]').waitFor();
+        const activity = page.waitForResponse(response => response.url().endsWith('/telemetry/activity'));
+        await page.keyboard.press('Tab');
+        assert.equal((await activity).status(), 200);
       }
       gate.resolve();
     } else if (step === 'session') {
@@ -370,7 +401,10 @@ try {
   }
   assert.equal((await serviceStatus({ directory })).instanceId, info.instanceId);
   assert.equal((await call('jobs.show', { jobId })).outcome, 'saved');
+  assert.equal(reports.length, mixed ? 1 : 0, 'the test shell must not consume the shared daily report');
   if (mixed) {
+    assert.equal(reports[0].entry, values.first === 'cli' ? 'cli' : 'portal');
+    assert.deepEqual(await cli.command('telemetry'), await call('telemetry.status'));
     const final = await cli.command('jobs', 'watch', jobId);
     assert.equal(final.id, jobId);
     assert.equal(final.outcome, 'saved');

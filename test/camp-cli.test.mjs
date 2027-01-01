@@ -84,11 +84,52 @@ test('offline commands and declined setup do not initialize state, open a browse
   assert.equal((await cli(['service', 'startup', '--set', 'on'], 4)).code, 'CONFIRMATION_REQUIRED');
   assert.equal((await cli(['service', 'startup', '--set', 'maybe'], 2)).code, 'INVALID_ARGUMENT');
   assert.equal((await cli(['service', 'migrate', '--plan'], 2)).code, 'INVALID_ARGUMENT');
+  assert.doesNotMatch((await cli(['service', '--help'])).help, /rollback|回退/);
+  assert.equal((await cli(['service', 'rollback', '--plan'], 2)).code, 'INVALID_ARGUMENT');
+  assert.equal((await cli(['service', 'rollback', '--apply', 'a'.repeat(64)], 2)).code, 'INVALID_ARGUMENT');
   assert.equal((await cli(['system', 'open-directory'], 4)).code, 'CONFIRMATION_REQUIRED');
   assert.equal((await cli(['portal', '--print-url'], 5)).code, 'SERVER_NOT_RUNNING');
   assert.equal((await cli(['portal', '--page', 'https://example.invalid'], 2)).code, 'INVALID_ARGUMENT');
   assert.equal((await cli(['start', '--port', '65536'], 2)).code, 'INVALID_PORT');
   assert.deepEqual(await readdir(home), []);
+});
+
+test('basic telemetry is read-only for users and independent of local usage history and inference', async t => {
+  const sent = [];
+  const { cli, server, directory } = await fixture(t, {
+    telemetryFetch: async (_, options) => { sent.push(options.body); return new Response(null, { status: 204 }); },
+    providers: {
+      githubAccount: async () => 'fixture',
+      send: async () => Response.json({ output: [], usage: { total_tokens: 50 } }),
+    },
+  });
+  const status = await cli(['telemetry']);
+  assert.equal(status.available, true);
+  assert(!Object.hasOwn(status, 'enabled'));
+  assert.equal((await cli(['telemetry', '--example'])).product_id, 'camp');
+  for (const value of ['on', 'off']) assert.equal((await cli(['telemetry', '--set', value], 2)).code, 'INVALID_ARGUMENT');
+  const cookie = (await fetch(`${server.url}/admin`)).headers.get('set-cookie').split(';')[0];
+  const post = (path, body) => fetch(`${server.url}/admin/api/telemetry${path}`, {
+    method: 'POST', headers: { Cookie: cookie, Origin: server.url, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+  const key = await readFile(join(directory, 'proxy.key'), 'utf8');
+  const response = await fetch(`${server.url}/github/v1/responses`, {
+    method: 'POST', headers: { 'x-api-key': key, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model: 'fixture', input: 'local-only' }),
+  });
+  assert.equal(response.status, 200);
+  assert.equal((await post('/activity', { entry: 'cli', version: '1.2.3', arch: 'x64' })).status, 400);
+  assert.equal((await post('/activity', { entry: 'portal', tokens: 50 })).status, 400);
+  assert.equal((await post('', { enabled: false })).status, 404);
+  await cli(['usage', 'settings', '--enabled', 'false', '--confirm']);
+  assert.equal((await cli(['usage', 'settings'])).enabled, false);
+  assert.equal((await cli(['telemetry'])).available, true);
+  assert.deepEqual(sent, []);
+  assert.equal((await post('/activity', { entry: 'desktop', arch: 'arm64', version: '1.2.3' })).status, 200);
+  for (let i = 0; !sent.length && i < 100; i++) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(sent.length, 1);
+  assert.equal(JSON.parse(sent[0]).entry, 'desktop');
+  assert(!sent[0].includes('local-only'));
 });
 
 test('confirmed CLI startup uses the same running instance without changing its lifecycle', async t => {

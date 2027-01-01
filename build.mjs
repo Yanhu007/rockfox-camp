@@ -25,7 +25,7 @@ for (const name of ['styles', 'console', 'accounts', 'models', 'clients', 'usage
 }
 await access(new URL('./admin/app.js', root));
 execFileSync(process.execPath, ['--check', fileURLToPath(new URL('./admin/app.js', root))]);
-for (const name of ['format', 'models', 'accounts', 'usage', 'diagnostics', 'clients', 'clientHub', 'lifecycle']) {
+for (const name of ['format', 'models', 'accounts', 'usage', 'diagnostics', 'clients', 'clientHub', 'lifecycle', 'telemetry']) {
   const mod = new URL(`./admin/modules/${name}.js`, root);
   await access(mod);
   execFileSync(process.execPath, ['--check', fileURLToPath(mod)]);

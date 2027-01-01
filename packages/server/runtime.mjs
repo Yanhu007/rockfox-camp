@@ -8,7 +8,9 @@ import { notifyClientRestartRequired } from '../../clientApps.mjs';
 import { createCatalogSyncCoordinator } from '../../clientSync.mjs';
 import { acquireControl } from './control.mjs';
 import { systemActions } from './system.mjs';
+import { openTelemetry, telemetryRelease } from './telemetry.mjs';
 import { SERVICE_NAME } from '../bootstrap/startup.mjs';
+import manifest from '../../package.json' with { type: 'json' };
 
 function catalogSync({ gateway, key, home, platform, env, audit, notify, providers }) {
   const getCatalog = (provider, account) => fetchCompleteCatalog({
@@ -48,7 +50,10 @@ function catalogSync({ gateway, key, home, platform, env, audit, notify, provide
 }
 
 export async function serveCamp({ directory = stateDirectory(), port, runtimeSlot, validate }) {
-  const server = await startCampServer({ directory, port, validate, system: systemActions({ directory, port, runtimeSlot }) });
+  const server = await startCampServer({
+    directory, port, validate, system: systemActions({ directory, port, runtimeSlot }),
+    telemetryFetch: telemetryRelease(manifest, process.env) ? fetch : undefined,
+  });
   console.log(`${SERVICE_NAME} listening on ${server.url}`);
   console.log(`Admin console: ${server.url}/admin`);
   const stop = () => server.close().catch(() => {
@@ -116,11 +121,12 @@ export async function startCampServer({
   home = homedir(), platform = process.platform, env = process.env,
   directory = stateDirectory(platform, env, home), port = 18189,
   providers: suppliedProviders, audit: suppliedAudit, notify = notifyClientRestartRequired,
-  accountUsage, antigravityLauncher, clientHubOptions, system, validate = false, development = false,
+  accountUsage, antigravityLauncher, clientHubOptions, system, telemetryFetch, validate = false, development = false,
 } = {}) {
   const control = await acquireControl(directory);
   let providers;
   let gateway;
+  let telemetry;
   let coordinator;
   let shutdown;
   let activationDeadline;
@@ -128,6 +134,7 @@ export async function startCampServer({
   async function stop() {
     clearTimeout(activationDeadline);
     try {
+      await telemetry?.close();
       providers?.setCatalogChangeListener(null);
       // A sync already in progress still needs the local catalog endpoint.
       await coordinator?.whenIdle();
@@ -139,19 +146,23 @@ export async function startCampServer({
   }
   const close = () => shutdown ??= stop();
   try {
+    if (telemetryFetch && !development) {
+      telemetry = await openTelemetry({ directory, platform, fetchImpl: telemetryFetch });
+    }
     const state = await initialize(directory);
     const audit = suppliedAudit ?? await createAudit(directory);
     await provisionVSCodeKey(state);
     providers = suppliedProviders ?? createProviders(directory);
     gateway = await startGateway({
       ...state, port, providers, audit, home, platform, env, accountUsage, antigravityLauncher, clientHubOptions, system,
-      validating: validate, development,
+      validating: validate, development, telemetry,
     });
     if (validate) await validateCandidate({ gateway, key: state.key, home, platform, env, providers });
     coordinator = catalogSync({ gateway, key: state.key, home, platform, env, audit, notify, providers });
     const startRefresh = () => {
       if (!development) providers.setCatalogChangeListener(({ changedKeys }) => coordinator.enqueue(changedKeys));
       providers.startCatalogRefresh();
+      telemetry?.start();
     };
     if (!validate) startRefresh();
     await control.publish({
