@@ -17,6 +17,7 @@ import { modelCommands } from './models.mjs';
 import { clientCommands } from './clients.mjs';
 import { usageCommands } from './usage.mjs';
 import { diagnosticCommands } from './diagnostics.mjs';
+import { remoteCommands } from './remote.mjs';
 
 const labels = {
   SERVER_NOT_RUNNING: '本机服务未运行。请先运行 rockfox-camp start。',
@@ -154,10 +155,11 @@ export const commands = {
   ...clientCommands,
   ...usageCommands,
   ...diagnosticCommands,
+  ...remoteCommands,
 };
 
 const booleanFlags = new Set(['json', 'no-input', 'help', 'print-url', 'confirm', 'refresh',
-  'plan', 'allow-replace', 'allow-restart', 'no-launch', 'wait', 'all', 'key-stdin', 'force']);
+  'plan', 'allow-replace', 'allow-restart', 'no-launch', 'wait', 'all', 'key-stdin', 'force', 'enable', 'disable']);
 const globalFlags = ['port', 'json', 'no-input', 'help'];
 
 export function managementHelp(group = '') {

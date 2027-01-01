@@ -11,6 +11,9 @@ import { claudeAliasName, claudeSlots, decodeClaudeAlias, mappedClaudeModel, par
 import { dispatchProtocol } from './packages/protocols/dispatcher.mjs';
 import { createAdminConsole, isAdminRequest } from './admin.mjs';
 import { createStreamUsageCapture, normalizeInferenceUsage } from './usage.mjs';
+import { createRemoteAccessStore } from './packages/server/remote-access.mjs';
+import { createRemoteLimiter } from './packages/server/remote-limits.mjs';
+import { createRemoteListener } from './packages/server/remote-listener.mjs';
 import { validateGithubAccount } from './githubAccounts.mjs';
 import {
   isProviderId,
@@ -119,12 +122,216 @@ export async function startGateway({
   let closePromise;
   let authority;
   let antigravity;
+  let remoteListener;
   const relays = new Map();
   const integration = clientAuthenticator(key);
+  const remoteAccess = createRemoteAccessStore({ directory });
+  const remoteLimits = createRemoteLimiter();
+  const remoteManager = {
+    status() {
+      return {
+        ...remoteListener.status(),
+        publishedModels: remoteAccess.config().publishedModels,
+        keys: remoteAccess.listKeys(),
+      };
+    },
+    async updateConfig(patch) {
+      const config = await remoteAccess.updateConfig(patch);
+      await remoteListener.sync();
+      return {
+        ...remoteListener.status(),
+        publishedModels: config.publishedModels,
+        keys: remoteAccess.listKeys(),
+      };
+    },
+    listKeys() {
+      return remoteAccess.listKeys();
+    },
+    async createKey(input) {
+      return remoteAccess.createKey(input);
+    },
+    async rotateKey(keyId) {
+      const result = await remoteAccess.rotateKey(keyId);
+      remoteLimits.abortKey(keyId, 'REMOTE_KEY_ROTATED', 401);
+      return result;
+    },
+    async revokeKey(keyId) {
+      const key = await remoteAccess.revokeKey(keyId);
+      remoteLimits.abortKey(keyId, 'REMOTE_KEY_REVOKED', 401);
+      return key;
+    },
+  };
   const admin = createAdminConsole({
     key, providers, directory, home, platform, env, development,
     maximum, timeoutMs, maximumConcurrent, accountUsage, antigravityLauncher, clientHubOptions, system,
+    remoteManager,
   });
+  const recordAudit = async terminal => {
+    try {
+      admin.record({ source: AUDIT_SOURCE, ...terminal });
+      await audit(terminal);
+    } catch {
+      closing = true;
+      remoteLimits.abortAll('AUDIT_WRITE_FAILED', 503);
+      process.stderr.write('AUDIT_WRITE_FAILED: gateway admission stopped.\n');
+    }
+  };
+  const forwardInference = async ({
+    res, id, path, action, beta, body, provider, requestedAccount, forwardedHeaders, stream,
+    credential, claudeRoute, mappedDispatch, vision, clientModel, controller,
+    onPhase = () => {}, onMeta = () => {},
+  }) => {
+    onPhase('body');
+    const protocol = dispatchProtocol(body, {
+      credential, provider, path, claudeRoute, mapped: mappedDispatch, vision, id, clientModel, maximum,
+    });
+    const { output, diagnostics: adaptation } = protocol;
+    body = protocol.body;
+    onMeta({ output, adaptation });
+    const upstreamWire = adaptation?.upstreamWire ?? action;
+    if (adaptation?.upstreamWire) res.setHeader('X-Rockfox-Upstream-Wire', upstreamWire);
+    if (adaptation?.webSearchDisabled) res.setHeader('X-Rockfox-Disabled-Tools', 'web_search');
+    onPhase('upstream');
+    const metadata = {};
+    const headers = requestedAccount
+      ? {
+        ...forwardedHeaders,
+        'x-rockfox-provider-account': requestedAccount,
+        ...(providerKind(provider) === 'github'
+          ? { 'x-rockfox-github-account': requestedAccount }
+          : {}),
+      }
+      : forwardedHeaders;
+    const endpoint = protocol.endpoint ?? `${ROUTES[path]}${beta ? '?beta=true' : ''}`;
+    const upstream = await providers.send(provider, endpoint, body, controller.signal, headers, metadata);
+    if (metadata.providerAccount || metadata.githubAccount) {
+      onMeta({ providerAccount: metadata.providerAccount, githubAccount: metadata.githubAccount });
+    }
+    const status = upstream.status;
+    onMeta({ status });
+    if (!upstream.ok) {
+      const rejection = await upstreamRejection(upstream, output ? body.tools : undefined);
+      onMeta({ rejection });
+      throw new ProxyError('UPSTREAM_REJECTED', status);
+    }
+    const contentType = upstream.headers.get('content-type') || '';
+    if (stream && (!upstream.body || !contentType.includes('text/event-stream'))) {
+      if (provider === 'zhipu' && contentType.includes('application/json')) {
+        assertZhipuResult(await limitedJson(upstream, maximum));
+      } else await upstream.body?.cancel();
+      throw new ProxyError('EXPECTED_EVENT_STREAM');
+    }
+    let incomplete = false;
+    let bytes = 0;
+    let usage;
+    let firstTokenAt;
+    if (!stream) {
+      let value = await limitedJson(upstream, maximum);
+      if (provider === 'zhipu') assertZhipuResult(value);
+      if (value?.error || value?.type === 'error' || ['failed', 'incomplete', 'cancelled'].includes(value?.status)) {
+        throw new ProxyError('UPSTREAM_DOMAIN_FAILURE');
+      }
+      usage = normalizeInferenceUsage(value, upstreamWire);
+      if (output) {
+        output.push(value);
+        ({ response: value, incomplete } = output.finish(usage));
+        if (Buffer.byteLength(JSON.stringify(value)) > maximum) throw new ProxyError('UPSTREAM_RESPONSE_TOO_LARGE');
+      }
+      reply(res, status, value);
+    } else {
+      onPhase('stream');
+      if (output) adaptation.streamDone = false;
+      res.writeHead(status, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache',
+        'X-Accel-Buffering': 'no' });
+      let buffer = '';
+      let complete = false;
+      let domainError = false;
+      const usageCapture = createStreamUsageCapture(upstreamWire);
+      const writeEvents = async events => {
+        for (const event of events) {
+          controller.signal.throwIfAborted();
+          if (!res.write(event)) await once(res, 'drain', { signal: controller.signal });
+        }
+      };
+      const reader = upstream.body.getReader();
+      const decoder = new TextDecoder('utf-8', { fatal: Boolean(output) });
+      const onAbort = () => { reader.cancel().catch(() => {}); };
+      controller.signal.addEventListener('abort', onAbort, { once: true });
+      try {
+        read: while (true) {
+          const chunk = await reader.read();
+          if (chunk.done) break;
+          controller.signal.throwIfAborted();
+          bytes += chunk.value.byteLength;
+          onMeta({ bytes });
+          buffer += decoder.decode(chunk.value, { stream: true });
+          const frames = buffer.split(/\r?\n\r?\n/);
+          buffer = frames.pop();
+          if (Buffer.byteLength(buffer) > maximum) throw new ProxyError('STREAM_EVENT_TOO_LARGE');
+          for (const frame of frames) {
+            if (Buffer.byteLength(frame) > maximum) throw new ProxyError('STREAM_EVENT_TOO_LARGE');
+            if (output) {
+              const data = output.readFrame(frame);
+              if (data === '[DONE]') {
+                complete = true;
+                adaptation.streamDone = true;
+                break read;
+              }
+              if (data) {
+                usageCapture.observe(data);
+                await writeEvents(output.push(data));
+              }
+              continue;
+            }
+            for (const line of frame.split(/\r?\n/)) {
+              if (line.startsWith('event:')) {
+                const event = line.slice(6).trim();
+                if (['message_stop', 'response.completed'].includes(event)) complete = true;
+                if (['error', 'response.failed', 'response.incomplete'].includes(event)) domainError = true;
+              }
+              if (line.startsWith('data:')) {
+                const payload = line.slice(5).trim();
+                if (payload === '[DONE]') complete = true;
+                if (payload && payload !== '[DONE]') {
+                  try {
+                    const data = JSON.parse(payload);
+                    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+                      domainError = true;
+                    } else {
+                      if (data.error || data.response?.error || (provider === 'zhipu' && data.success === false)
+                        || ['failed', 'incomplete', 'cancelled'].includes(data.response?.status)
+                        || ['error', 'response.failed', 'response.incomplete'].includes(data.type)) {
+                        domainError = true;
+                      }
+                      usageCapture.observe(data, Date.now());
+                      if (['message_stop', 'response.completed'].includes(data.type)) complete = true;
+                    }
+                  } catch { /* Forward unknown SSE data verbatim; it is not completion evidence. */ }
+                }
+              }
+            }
+          }
+          if (!output && !res.write(chunk.value)) await once(res, 'drain', { signal: controller.signal });
+        }
+      } finally {
+        controller.signal.removeEventListener('abort', onAbort);
+        await reader.cancel().catch(() => {});
+        reader.releaseLock();
+      }
+      if (domainError) throw new ProxyError('UPSTREAM_DOMAIN_FAILURE');
+      if (!complete) throw new ProxyError('INCOMPLETE_UPSTREAM_STREAM');
+      const captured = usageCapture.snapshot();
+      usage = captured.usage;
+      firstTokenAt = captured.firstTokenAt;
+      if (output) {
+        const final = output.finish(usage);
+        incomplete = final.incomplete;
+        await writeEvents(final.events);
+      }
+      res.end();
+    }
+    return { status, bytes, usage, firstTokenAt, incomplete, output, adaptation };
+  };
   const handle = async (req, res) => {
     const id = randomUUID();
     const started = Date.now();
@@ -724,145 +931,25 @@ export async function startGateway({
           requestedAccount ??= meta.providerAccount;
           providerAccount ??= requestedAccount;
         }
-        phase = 'body';
-        const protocol = dispatchProtocol(body, {
-          credential, provider, path, claudeRoute, mapped: mappedDispatch, vision, id, clientModel, maximum,
+        const forwarded = await forwardInference({
+          res, id, path, action, beta, body, provider, requestedAccount, forwardedHeaders, stream,
+          credential, claudeRoute, mappedDispatch, vision, clientModel, controller,
+          onPhase: next => { phase = next; },
+          onMeta: meta => {
+            if (meta.output !== undefined) output = meta.output;
+            if (meta.adaptation !== undefined) adaptation = meta.adaptation;
+            if (meta.providerAccount) providerAccount = meta.providerAccount;
+            if (meta.githubAccount) githubAccount = meta.githubAccount;
+            if (meta.status !== undefined) status = meta.status;
+            if (meta.bytes !== undefined) bytes = meta.bytes;
+            if (meta.rejection !== undefined) rejection = meta.rejection;
+          },
         });
-        ({ body, output, diagnostics: adaptation } = protocol);
-        const upstreamWire = adaptation?.upstreamWire ?? action;
-        if (adaptation?.upstreamWire) res.setHeader('X-Rockfox-Upstream-Wire', upstreamWire);
-        if (adaptation?.webSearchDisabled) res.setHeader('X-Rockfox-Disabled-Tools', 'web_search');
-        phase = 'upstream';
-        const metadata = {};
-        const headers = requestedAccount
-          ? {
-            ...forwardedHeaders,
-            'x-rockfox-provider-account': requestedAccount,
-            ...(providerKind(provider) === 'github'
-              ? { 'x-rockfox-github-account': requestedAccount }
-              : {}),
-          }
-          : forwardedHeaders;
-        const endpoint = protocol.endpoint ?? `${ROUTES[path]}${beta ? '?beta=true' : ''}`;
-        const upstream = await providers.send(provider, endpoint, body, controller.signal, headers, metadata);
-        if (metadata.providerAccount) providerAccount = metadata.providerAccount;
-        if (metadata.githubAccount) githubAccount = metadata.githubAccount;
-        status = upstream.status;
-        if (!upstream.ok) {
-          rejection = await upstreamRejection(upstream, output ? body.tools : undefined);
-          throw new ProxyError('UPSTREAM_REJECTED', status);
-        }
-        const isStream = stream;
-        const contentType = upstream.headers.get('content-type') || '';
-        if (isStream && (!upstream.body || !contentType.includes('text/event-stream'))) {
-          if (provider === 'zhipu' && contentType.includes('application/json')) {
-            assertZhipuResult(await limitedJson(upstream, maximum));
-          } else await upstream.body?.cancel();
-          throw new ProxyError('EXPECTED_EVENT_STREAM');
-        }
-        let incomplete = false;
-        if (!isStream) {
-          let value = await limitedJson(upstream, maximum);
-          if (provider === 'zhipu') assertZhipuResult(value);
-          if (value?.error || value?.type === 'error' || ['failed', 'incomplete', 'cancelled'].includes(value?.status)) {
-            throw new ProxyError('UPSTREAM_DOMAIN_FAILURE');
-          }
-          usage = normalizeInferenceUsage(value, upstreamWire);
-          if (output) {
-            output.push(value);
-            ({ response: value, incomplete } = output.finish(usage));
-            if (Buffer.byteLength(JSON.stringify(value)) > maximum) throw new ProxyError('UPSTREAM_RESPONSE_TOO_LARGE');
-          }
-          reply(res, status, value);
-        } else {
-          phase = 'stream';
-          if (output) adaptation.streamDone = false;
-          res.writeHead(status, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache',
-            'X-Accel-Buffering': 'no' });
-          let buffer = '';
-          let complete = false;
-          let domainError = false;
-          const usageCapture = createStreamUsageCapture(upstreamWire);
-          const writeEvents = async events => {
-            for (const event of events) {
-              controller.signal.throwIfAborted();
-              if (!res.write(event)) await once(res, 'drain', { signal: controller.signal });
-            }
-          };
-          const reader = upstream.body.getReader();
-          const decoder = new TextDecoder('utf-8', { fatal: Boolean(output) });
-          try {
-            read: while (true) {
-              const chunk = await reader.read();
-              if (chunk.done) break;
-              controller.signal.throwIfAborted();
-              bytes += chunk.value.byteLength;
-              buffer += decoder.decode(chunk.value, { stream: true });
-              const frames = buffer.split(/\r?\n\r?\n/);
-              buffer = frames.pop();
-              if (Buffer.byteLength(buffer) > maximum) throw new ProxyError('STREAM_EVENT_TOO_LARGE');
-              for (const frame of frames) {
-                if (Buffer.byteLength(frame) > maximum) throw new ProxyError('STREAM_EVENT_TOO_LARGE');
-                if (output) {
-                  const data = output.readFrame(frame);
-                  if (data === '[DONE]') {
-                    complete = true;
-                    adaptation.streamDone = true;
-                    break read;
-                  }
-                  if (data) {
-                    usageCapture.observe(data);
-                    await writeEvents(output.push(data));
-                  }
-                  continue;
-                }
-                for (const line of frame.split(/\r?\n/)) {
-                  if (line.startsWith('event:')) {
-                    const event = line.slice(6).trim();
-                    if (['message_stop', 'response.completed'].includes(event)) complete = true;
-                    if (['error', 'response.failed', 'response.incomplete'].includes(event)) domainError = true;
-                  }
-                  if (line.startsWith('data:')) {
-                    const payload = line.slice(5).trim();
-                    if (payload === '[DONE]') complete = true;
-                    if (payload && payload !== '[DONE]') {
-                      try {
-                        const data = JSON.parse(payload);
-                        if (!data || typeof data !== 'object' || Array.isArray(data)) {
-                          domainError = true;
-                        } else {
-                          if (data.error || data.response?.error || (provider === 'zhipu' && data.success === false)
-                            || ['failed', 'incomplete', 'cancelled'].includes(data.response?.status)
-                            || ['error', 'response.failed', 'response.incomplete'].includes(data.type)) {
-                            domainError = true;
-                          }
-                          usageCapture.observe(data, Date.now());
-                          if (['message_stop', 'response.completed'].includes(data.type)) complete = true;
-                        }
-                      } catch { /* Forward unknown SSE data verbatim; it is not completion evidence. */ }
-                    }
-                  }
-                }
-              }
-              if (!output && !res.write(chunk.value)) await once(res, 'drain', { signal: controller.signal });
-            }
-          } finally {
-            await reader.cancel().catch(() => {});
-            reader.releaseLock();
-          }
-          if (domainError) throw new ProxyError('UPSTREAM_DOMAIN_FAILURE');
-          if (!complete) throw new ProxyError('INCOMPLETE_UPSTREAM_STREAM');
-          const captured = usageCapture.snapshot();
-          usage = captured.usage;
-          firstTokenAt = captured.firstTokenAt;
-          if (output) {
-            const final = output.finish(usage);
-            incomplete = final.incomplete;
-            await writeEvents(final.events);
-          }
-          res.end();
-        }
-        if (incomplete) {
+        status = forwarded.status;
+        bytes = forwarded.bytes;
+        usage = forwarded.usage;
+        firstTokenAt = forwarded.firstTokenAt;
+        if (forwarded.incomplete) {
           code = 'UPSTREAM_INCOMPLETE';
           outcome = 'partial';
           return;
@@ -890,27 +977,20 @@ export async function startGateway({
       res.removeListener('close', disconnect);
       controllers.delete(controller);
       if (admitted) active--;
-      try {
-        const terminal = { id, timestamp: new Date().toISOString(), requestSource, action, provider, outcome, phase, code,
-          status: status ?? res.statusCode,
-          ...(clientId && ['responses', 'messages', 'chat'].includes(action) ? { clientId } : {}),
-          durationMs: Date.now() - started, bytes, ...rejection, ...adaptation,
-          ...(output?.diagnostics),
-          ...(clientSlot && { clientSlot }),
-          ...(model ? { model, wire: action, stream } : {}),
-          ...(providerAccount ? { providerAccount } : {}),
-          ...(githubAccount ? { githubAccount } : {}),
-          ...(usage ? { usage } : {}),
-          ...(Number.isFinite(firstTokenAt)
-            ? { firstTokenMs: Math.max(0, firstTokenAt - started) }
-            : {}),
-          ...(Number.isFinite(modelCount) ? { modelCount } : {}) };
-        admin.record({ source: AUDIT_SOURCE, ...terminal });
-        await audit(terminal);
-      } catch {
-        closing = true;
-        process.stderr.write('AUDIT_WRITE_FAILED: gateway admission stopped.\n');
-      }
+      await recordAudit({ id, timestamp: new Date().toISOString(), requestSource, action, provider, outcome, phase, code,
+        status: status ?? res.statusCode,
+        ...(clientId && ['responses', 'messages', 'chat'].includes(action) ? { clientId } : {}),
+        durationMs: Date.now() - started, bytes, ...rejection, ...adaptation,
+        ...(output?.diagnostics),
+        ...(clientSlot && { clientSlot }),
+        ...(model ? { model, wire: action, stream } : {}),
+        ...(providerAccount ? { providerAccount } : {}),
+        ...(githubAccount ? { githubAccount } : {}),
+        ...(usage ? { usage } : {}),
+        ...(Number.isFinite(firstTokenAt)
+          ? { firstTokenMs: Math.max(0, firstTokenAt - started) }
+          : {}),
+        ...(Number.isFinite(modelCount) ? { modelCount } : {}) });
     }
   };
   const probeId = validating ? randomUUID() : null;
@@ -956,8 +1036,26 @@ export async function startGateway({
     restoreFailure = error instanceof ProxyError ? error.code : 'ANTIGRAVITY_RESTORE_FAILED';
     process.stderr.write(`${restoreFailure}\n`);
   }
+  await remoteAccess.init();
+  remoteListener = createRemoteListener({
+    remoteAccess,
+    remoteLimits,
+    providers,
+    assertProviderSupported,
+    forwardInference,
+    recordAudit,
+    isClosing: () => closing,
+    isReady: () => !validating,
+    maximum,
+    timeoutMs,
+    maximumConcurrent,
+  });
+  if (!validating) {
+    await remoteListener.sync();
+  }
   return {
     url,
+    remoteStatus: () => remoteListener.status(),
     validateClients: () => admin.validateClients(url),
     fetchProbe(input, options = {}) {
       if (!validating || new URL(input).origin !== url) throw new ProxyError('RUNTIME_NOT_PENDING', 409);
@@ -967,13 +1065,16 @@ export async function startGateway({
       if (restoreFailure || closing) throw new ProxyError(restoreFailure || 'GATEWAY_ADMISSION_STOPPED', 503);
       startRefresh();
       validating = false;
+      void remoteListener.sync();
     },
     activity() {
-      return { active, pending: pending.size, closing, ...admin.activity() };
+      return { active, remoteActive: remoteListener.status().active, pending: pending.size, closing, ...admin.activity() };
     },
     beginStop() {
       const { installing, authorizing, changingClients } = admin.activity();
-      if (active || pending.size || installing || authorizing || changingClients) throw new ProxyError('SERVER_BUSY', 409);
+      if (active || remoteListener.status().active || pending.size || installing || authorizing || changingClients) {
+        throw new ProxyError('SERVER_BUSY', 409);
+      }
       closing = true;
     },
     async invoke(id, input = {}) {
@@ -993,7 +1094,7 @@ export async function startGateway({
         server.closeAllConnections();
         await closed;
         await Promise.allSettled([...pending]);
-        await Promise.all([admin.close(), antigravity.close()]);
+        await Promise.all([admin.close(), antigravity.close(), remoteListener.close()]);
       })();
       return closePromise;
     },

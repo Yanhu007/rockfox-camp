@@ -1471,6 +1471,33 @@ function renderServicePanel({ gateway, storage }) {
   </section>`;
 }
 
+function renderRemotePanel(snapshot) {
+  const remote = snapshot.remote;
+  if (!remote) return '';
+  const modeLabel = remote.mode === 'public' ? '公网' : remote.mode === 'lan' ? '局域网' : '仅本机';
+  const statusLabel = remote.listening
+    ? `运行中（${remote.protocol === 'https' ? 'HTTPS' : 'HTTP 反代入口'} · ${remote.listenUrl}）`
+    : remote.error ? `未启动 · ${errorMessage({ code: remote.error })}` : '未开启';
+  const keys = remote.keys || [];
+  const keyRows = keys.length
+    ? `<div class="remote-keys-list" style="margin-top:12px">${keys.map(k => `<div class="setting-row" style="padding:8px 0">
+        <dt><strong>${esc(k.name)}</strong><small class="mono">${esc(k.id)} · ${esc(k.keyPreview)} · ${esc(k.status)} · 今日 ${k.quotaUsage?.dayCount ?? 0}${k.dailyLimit ? `/${k.dailyLimit}` : ''}</small></dt>
+        <dd>${k.status === 'active' ? `<button class="button secondary small" data-action="revoke-remote-key" data-key-id="${esc(k.id)}">撤销</button>` : '<span class="muted">已停用</span>'}</dd>
+      </div>`).join('')}</div>`
+    : '<p class="field-note" style="margin-top:8px">尚未生成远程 API Key。一期仅支持在服务器本机 CLI 生成（<code>rockfox-camp remote key-create --name ...</code>），网页不回传明文密钥。</p>';
+  return `<div class="panel">
+    <header class="panel-header"><div class="panel-title"><h2>远程访问</h2><p>允许其他设备通过 HTTPS 调用已发布模型；管理后台始终仅限本机</p></div>${
+      remote.enabled ? '<button class="button secondary small" data-action="disable-remote-access">关闭共享</button>' : ''}</header>
+    <dl class="setting-list">
+      ${settingRow('访问范围', '默认仅本机，不自动开启', `<strong>${esc(modeLabel)}</strong>`)}
+      ${settingRow('监听状态', '独立推理入口，不含管理接口', `<strong class="mono">${esc(statusLabel)}</strong>`)}
+      ${settingRow('公开地址', '客户端配置的 HTTPS 地址', `<strong class="mono">${esc(remote.publicUrl || '未配置')}</strong>`)}
+      ${settingRow('已发布模型 / 远程并发', '按公开模型 ID 隔离内部账户', `<strong>${remote.publishedModels?.length || 0} 个 · ${remote.active} / ${remote.maxConcurrent}</strong>`)}
+    </dl>
+    <div class="panel-body" style="padding-top:0">${keyRows}</div>
+  </div>`;
+}
+
 function renderSettings() {
   const { gateway, limits, storage, providers } = store.snapshot;
   const connected = providers.filter(provider => provider.supported).length;
@@ -1484,6 +1511,7 @@ function renderSettings() {
   <section class="settings-grid">
     <div class="stack">
       ${renderServicePanel(store.snapshot)}
+      ${renderRemotePanel(store.snapshot)}
       <div class="panel">
         <header class="panel-header"><div class="panel-title"><h2>运行时</h2><p>值来自当前 Node 进程</p></div></header>
         <dl class="setting-list">
@@ -2675,6 +2703,32 @@ function handlePageClick(event) {
     return refreshStartup();
   }
   if (action === 'open-state-directory') return openStateDirectory(button);
+  if (action === 'disable-remote-access') {
+    void (async () => {
+      try {
+        await post('/admin/api/remote/config', { enabled: false, mode: 'local', confirm: true });
+        showToast('已关闭远程共享', '远程推理入口已停止，已有密钥状态保持不变。');
+        await loadState({ silent: true });
+      } catch (error) {
+        showToast('关闭远程共享失败', errorMessage(error), true);
+      }
+    })();
+    return;
+  }
+  if (action === 'revoke-remote-key') {
+    const keyId = button.dataset.keyId;
+    if (!keyId) return;
+    void (async () => {
+      try {
+        await post(`/admin/api/remote/keys/${encodeURIComponent(keyId)}/revoke`, { confirm: true });
+        showToast('远程密钥已撤销', `${keyId} 已永久失效并中止相关在途请求。`);
+        await loadState({ silent: true });
+      } catch (error) {
+        showToast('撤销远程密钥失败', errorMessage(error), true);
+      }
+    })();
+    return;
+  }
   if (action === 'check-github-cli') return loadGithubAccounts(true);
   if (action === 'usage-tab' && store.usageTab !== button.dataset.tab) {
     store.usageTab = button.dataset.tab;

@@ -326,6 +326,12 @@ test('each current control operation has a real Portal equivalent and a CLI bind
     'clients.backups': [{ client: 'codex' }, v => v.backups],
     'clients.restore.preview': [{ client: 'codex', backupId: 'invalid' }], 'clients.restore': [{ client: 'codex' }],
     'jobs.list': [{}, v => v.data], 'jobs.show': [{ jobId }], 'jobs.cancel': [{ jobId }],
+    'remote.status': [{}, v => v.mode],
+    'remote.config.set': [{ enabled: false }],
+    'remote.keys.list': [{}, v => v.keys],
+    'remote.keys.create': [{ name: 'office' }],
+    'remote.keys.rotate': [{ keyId: 'rkey-1' }],
+    'remote.keys.revoke': [{ keyId: 'rkey-1' }],
   };
   assert.deepEqual(Object.keys(cases).sort(), [...mapped].sort());
   for (const { id, method, path, risk, availability } of current) {
@@ -333,7 +339,7 @@ test('each current control operation has a real Portal equivalent and a CLI bind
     assert(['client', 'provider', 'all'].includes(availability), id);
     if (method === 'GET') assert.equal(risk, 'read', id);
     const [input, project] = cases[id];
-    const target = path.replace(':client', input.client).replace(':jobId', input.jobId);
+    const target = path.replace(':client', input.client).replace(':jobId', input.jobId).replace(':keyId', input.keyId);
     const query = method === 'GET' || method === 'DELETE' ? `?${new URLSearchParams(input)}` : '';
     const response = await f.admin(target + query, { method, headers: { Origin: f.gateway.url, 'Content-Type': 'application/json' },
       body: method === 'POST' ? JSON.stringify(input) : undefined });

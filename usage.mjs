@@ -234,6 +234,7 @@ export function summarizeInferenceUsage(records, range = '24h', now = Date.now()
   const outputRates = measured.map(outputTokenRate).filter(Number.isFinite);
   const models = new Map();
   const protocols = new Map();
+  const remoteKeys = new Map();
   let unattributedRequests = 0;
 
   for (const record of all) {
@@ -256,6 +257,25 @@ export function summarizeInferenceUsage(records, range = '24h', now = Date.now()
       protocol.tokens = addReported(protocol.tokens, recordTotalTokens(record));
     }
     protocols.set(record.action, protocol);
+
+    if (record.requestSource === 'remote' && record.remoteKeyId) {
+      const rk = remoteKeys.get(record.remoteKeyId) || {
+        keyId: record.remoteKeyId,
+        requests: 0,
+        successfulRequests: 0,
+        failedRequests: 0,
+        measuredRequests: 0,
+        tokens: null,
+      };
+      rk.requests++;
+      if (isSuccess) rk.successfulRequests++;
+      else rk.failedRequests++;
+      if (hasUsage) {
+        rk.measuredRequests++;
+        rk.tokens = addReported(rk.tokens, recordTotalTokens(record));
+      }
+      remoteKeys.set(record.remoteKeyId, rk);
+    }
 
     if (!record.model) {
       unattributedRequests++;
@@ -329,6 +349,7 @@ export function summarizeInferenceUsage(records, range = '24h', now = Date.now()
     coveragePercent: roundedRate(measured.length, successful.length),
     clientRequests: all.filter(record => record.requestSource === 'client').length,
     adminRequests: all.filter(record => record.requestSource === 'admin').length,
+    remoteRequests: all.filter(record => record.requestSource === 'remote').length,
     inputTokens,
     outputTokens,
     cachedTokens,
@@ -346,6 +367,7 @@ export function summarizeInferenceUsage(records, range = '24h', now = Date.now()
       : null,
     byModel,
     byProtocol: [...protocols.values()].sort((left, right) => right.tokens - left.tokens || right.requests - left.requests),
+    byRemoteKey: [...remoteKeys.values()].sort((left, right) => (right.tokens ?? -1) - (left.tokens ?? -1) || right.requests - left.requests),
     timeline: timeline(all, range, now),
     ...(trendModel ? { modelTrend: {
       model: trendModel,

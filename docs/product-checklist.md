@@ -100,6 +100,34 @@
 - [ ] **M4.6c · 签名器可信复用** 在独立演练中核对构建证明、固定摘要、工具链和锁更新时的失效；生产仍保持一次人工授权和六个签名位置，签名凭据不进制品或缓存。
 - [ ] **M4.6d · CLI 与 CDN 提速** 对 CLI 分阶段计时，只合并已证实可移植的检查。CDN 保留不可变文件、逐件回读、条件指针切换和逐键清理；用隔离对照记录两项净节省。
 
+### 远程网关与密钥门户
+
+[分期方案与接入流程](remote-gateway.md)。仅规划，尚未启用。此计划不授权开放端口、配置真实身份服务或共享上游账户。
+
+**一期 · 服务器本机生成并获取密钥，客户端手动配置。** 不依赖用户登录、审批、远程门户或设备配对。密钥从服务器到客户端的安全传递方式不在一期设计、实现和验收范围内。
+
+- [x] **RG0 · 分离入口与推理核心** 2026-12-31，macOS ARM64 隔离环境：抽离 [server.mjs](../server.mjs) 共享推理执行核心与审计写入，新增独立 [remote-listener.mjs](../packages/server/remote-listener.mjs)。[远程网关回归](../test/remote-gateway.test.mjs)与全量 `npm test` 验证默认仅本机、候选激活前不启动远程监听、本机默认地址与原生 JSON / SSE 行为不变。
+- [x] **RG1.1 · 远程推理入口** 2026-12-31，macOS ARM64 隔离环境：[remote-listener.mjs](../packages/server/remote-listener.mjs) 实现严格 `/v1/*` 白名单、同机反代 Host 校验、原生 HTTPS 监听、TLS 异常与端口冲突故障隔离。[远程网关回归](../test/remote-gateway.test.mjs)验证 `/keys/`、`/admin`、`/internal`、`/health`、直达供应商路径与跨站 Origin 均被拒绝，本机 `proxy.key` 与客户端派生密钥不可用于远程入口。
+- [x] **RG1.2 · 服务器本机密钥管理** 2026-12-31，macOS ARM64 隔离环境：新增 [remote-access.mjs](../packages/server/remote-access.mjs) 与 [CLI remote 命令族](../apps/cli/remote.mjs)，接入 [操作契约](../packages/contracts/operations.mjs) 和 [admin.mjs](../admin.mjs)。[回归测试](../test/remote-gateway.test.mjs)与 [管理契约](../test/admin.test.mjs)验证仅本机私有控制通道可生成/轮换并一次性返回明文密钥，HTTP Portal 拒绝签发（`403 REMOTE_KEY_LOCAL_CONTROL_ONLY`），状态文件、接口与日志均无明文，支持轮换、撤销与重启不复活。
+- [x] **RG1.3 · 客户端手动接入** 2026-12-31，macOS ARM64 隔离环境：[远程网关回归](../test/remote-gateway.test.mjs)验证外部兼容客户端仅凭 HTTPS 地址、远程专用密钥和公开模型 ID 完成目录查询与三类推理（Chat / Responses / Messages），无需安装 Camp 或配置登录；轮换后旧密钥失效、新密钥可用。[系统信息页](../admin/app.js)在 Chromium / WebKit 1280 & 390 视口通过快速回归。
+- [x] **RG1.4 · 模型与用量隔离** 2026-12-31，macOS ARM64 隔离环境：新增 [remote-limits.mjs](../packages/server/remote-limits.mjs) 并更新 [usage.mjs](../usage.mjs) 与 [admin.mjs](../admin.mjs)。[远程网关回归](../test/remote-gateway.test.mjs)验证分页目录与单模型查询隐藏内部账户、目标失效不回退、按 `remoteKeyId` 独立统计不污染本机客户端指标、单密钥频控与持久化周期额度在轮换和重启后不重置、远程满载保留本机容量、撤销即时中止在途 SSE 流。
+- [ ] **RG1.5 · 一期交付** 隔离自动化已覆盖原生 HTTPS、TLS 故障与端口冲突隔离及重启状态保留；仍待两台真实设备（跨局域网/公网）串联本机生成密钥、客户端手动配置、外部可达性分层与真实上游许可确认。
+
+| 真机证据（记录两端系统、架构、版本和网络环境） | Windows x64 | macOS ARM64 | Windows ARM64 | macOS x64 |
+|---|---|---|---|---|
+| RG1.5 服务器本机生成、轮换与撤销 | 待验 | 待验 | Hold · 缺设备 | Hold · 缺设备 |
+| RG1.5 客户端手动接入与恢复 | 待验 | 待验 | Hold · 缺设备 | Hold · 缺设备 |
+
+**RG2 · 二期愿景：Hold，暂不排期。** 以下能力不作为一期交付条件，恢复前另行评审。
+
+| 编号 | 暂缓范围 |
+|---|---|
+| RG2.1 多账户与多用户 | Rockfox 统一第三方登录或自托管 OIDC、身份隔离、预授权与审批、用户级权限和额度 |
+| RG2.2 远程密钥门户 | 登录后自助创建、轮换、撤销本人密钥，查看本人用量；与服务器本机管理后台隔离 |
+| RG2.3 Camp 互联 | 浏览器确认设备、专用凭据一次兑换与凭据库存取、失败恢复和跨设备撤销；按[六客户端矩阵](#六客户端实机验收)分别验收 |
+
+**部署扩展（非一期前提）：** 原生 HTTPS、证书更新、指定接口、无图形界面的本机 CLI 管理与网络诊断独立评估，不依赖远程门户。
+
 ### 产品遥测
 
 [Rockfox 多产品遥测方案](telemetry.md)。仅规划一期，尚未启用。T1.1 确定契约后，T1.2 和 T1.3 可独立实施，两者完成后再联调报表和发行包。此计划不授权部署或采集真实用户数据。
