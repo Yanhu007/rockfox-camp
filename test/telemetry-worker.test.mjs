@@ -90,8 +90,10 @@ async function validation(t) {
     { installation_id: randomUUID() }, { provider: 'demo' }, { client: 'demo' }, { requests: 0 }, { tokens: 0 },
     { report_id: 'not-a-uuid' }, { day: '2026-02-30' }, { day: '2026-12-30' }, { day: '2026-12-22' },
     { entry: 'server' }, { platform: 'linux' }, { arch: 'x86' }, { version: '1.2.4' }, { version: ['1.2.3'] },
+    { entry: 'cli', platform: 'linux' }, { entry: 'portal', platform: 'linux' },
     { retention_day: 1 }, { version_change: 'up' }, { first_in_week: 1 }, { first_in_month: false },
     { activation: 'none', retention_day: 3 }, { activation: 'none', day: '2026-12-28', first_in_week: false },
+    { activation: 'none', version_change: 'down' },
   ]) assert.equal((await send(changes)).status, 400, JSON.stringify(changes));
   assert.equal((await send({ extra: 'x'.repeat(1024) })).status, 413);
   clock.throttled = 'camp';
@@ -192,7 +194,7 @@ async function reports(t) {
   clock.day = '2026-12-27';
   assert.equal((await send()).status, 204);
   assert.equal((await send({ product_id: 'fixture' })).status, 204);
-  for (const [offset, week, month, change] of [[1, true, false, 'up'], [7, false, true, 'same'], [30, true, false, 'down']]) {
+  for (const [offset, week, month, change] of [[1, true, false, 'up'], [7, false, true, 'same'], [30, true, false, 'same']]) {
     clock.day = shiftDay('2026-12-27', offset);
     assert.equal((await send({ activation: 'none', first_in_week: week, first_in_month: month,
       retention_day: offset, version_change: change })).status, 204);
@@ -205,20 +207,24 @@ async function reports(t) {
   }
   assert.equal((await send({ platform: 'windows', arch: 'x64', entry: 'cli' })).status, 204);
   assert.equal((await send({ activation: 'existing', entry: 'portal' })).status, 204);
+  assert.equal((await send({ activation: 'none', version_change: 'up' })).status, 204);
   const response = await get('/camp.json');
   assert.match(response.headers.get('Cache-Control'), /no-store/);
   assert.match(response.headers.get('Content-Disposition'), /attachment/);
   const data = await response.json();
-  assert.doesNotMatch(JSON.stringify(data), /192\.0\.2\.17|report_id|fixture/i);
-  assert.equal(data.weekly, 3);
-  assert.equal(data.monthly, 3);
+  assert.doesNotMatch(JSON.stringify(data), /192\.0\.2\.17|report_id|fixture|downgrade/i);
+  assert.equal(data.weekly, 4);
+  assert.equal(data.monthly, 4);
   assert.equal(data.cumulative, 2);
-  assert.equal(data.daily.active, 3);
-  assert.equal(data.daily.downgrades, 1);
+  assert.equal(data.daily.active, 4);
+  assert.equal(data.upgradePercent, 50);
   assert.equal(data.daily.existing, 1);
   assert.equal(data.versions.length, 3);
-  assert.equal(data.platforms.find(row => row.platform === 'windows').percent, 33.3);
+  assert.equal(data.versions.find(row => row.entry === 'desktop').upgrades, 1);
+  assert.equal(data.platforms.find(row => row.platform === 'windows').percent, 25);
   assert.equal(data.retention[0].percent, null);
   assert.equal(data.provisional, true);
-  assert.match(await (await get('/camp')).text(), /Rockfox Camp[\s\S]*导出汇总 JSON/);
+  const html = await (await get('/camp')).text();
+  assert.match(html, /Rockfox Camp[\s\S]*导出汇总 JSON[\s\S]*观察到的升级率[\s\S]*50%/);
+  assert.doesNotMatch(html, /回退|降级/);
 }

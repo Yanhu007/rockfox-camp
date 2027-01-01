@@ -12,6 +12,13 @@ export const CLI_PACKAGE = 'rockfox-camp-cli';
 export const WINDOWS_LAUNCHER = 'start-camp-server.vbs';
 export const LEGACY_LAUNCHER = 'start-gateway-hidden.vbs';
 
+export function isCampRuntime(pkg) {
+  // The embedded archive is private. Existing managed service manifests predate that npm flag.
+  return pkg?.name === CLI_PACKAGE && (pkg.private === true || pkg.private === undefined) && !pkg.scripts
+    && pkg.bin?.['rockfox-camp'] === 'cli.mjs'
+    && pkg.camp?.protocol === CONTROL_VERSION && pkg.camp.stateFormat === STATE_FORMAT;
+}
+
 export async function moveRuntime(from, to) {
   // Windows can briefly retain open handles to freshly copied native dependencies.
   for (let attempt = 0; ; attempt++) {
@@ -68,10 +75,8 @@ export async function describePayload(directory, files, revision, { legacy = fal
 
 export async function verifyPayload(directory, version, revision, { legacy = false } = {}) {
   const pkg = JSON.parse(await readFile(join(directory, 'package.json'), 'utf8'));
-  if (pkg.name !== CLI_PACKAGE || pkg.version !== version || pkg.private || pkg.scripts
-    || pkg.bin?.['rockfox-camp'] !== 'cli.mjs' || Object.keys(pkg.bin).length !== (legacy ? 2 : 1)
+  if (!isCampRuntime(pkg) || pkg.version !== version || Object.keys(pkg.bin).length !== (legacy ? 2 : 1)
     || (legacy && (!revision || compareVersion(version, '0.1.4') >= 0 || pkg.bin['copilot-llm-proxy'] !== 'cli.mjs'))
-    || pkg.camp?.protocol !== CONTROL_VERSION || pkg.camp.stateFormat !== STATE_FORMAT
     || (revision !== undefined && pkg.camp.revision !== revision)) {
     throw new Error('Incompatible Camp package');
   }

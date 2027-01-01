@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { lstat, readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { ProxyError, writePrivate } from '../../state.mjs';
-import { CLI_PACKAGE } from '../bootstrap/payload.mjs';
+import { isCampRuntime } from '../bootstrap/payload.mjs';
 import { compareVersion, isProductionVersion } from '../contracts/version.mjs';
 import {
   CAMP_PRODUCT, DAY_MS, REPORT_DAYS, RETENTION_DAYS, campTargets, inReportWindow, isDailyReport, isDay,
@@ -13,10 +13,10 @@ const endpoint = 'https://telemetry.rockfoxai.com/v1/daily';
 // Set only in the staged release, before the shared payload digest is computed.
 const releaseEnabled = false;
 const maxAttempts = 36;
-const platforms = { darwin: 'macos', win32: 'windows', linux: 'linux' };
+const platforms = { darwin: 'macos', win32: 'windows' };
 
 export function telemetryRelease(pkg, env) {
-  return releaseEnabled && pkg.name === CLI_PACKAGE && !pkg.private
+  return releaseEnabled && isCampRuntime(pkg)
     && typeof pkg.camp?.revision === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(pkg.camp.revision)
     && isProductionVersion(pkg.version)
     && !env.CI && !env.GITHUB_ACTIONS && !env.NODE_TEST_CONTEXT && !env.CAMP_TEST_NO_UPDATES;
@@ -61,8 +61,9 @@ function addActivity(state, { entry, version, platform, arch }, now, random) {
   const day = utcDay(now);
   if (state.lastDay && state.lastDay > day) return;
   const prior = state.versions[entry];
-  if (state.lastDay === day && prior === version) return;
-  const versions = { ...state.versions, [entry]: version };
+  const advances = !prior || compareVersion(version, prior) > 0;
+  if (state.lastDay === day && !advances) return;
+  const versions = advances ? { ...state.versions, [entry]: version } : state.versions;
   if (state.lastDay === day) return { ...state, versions };
   const firstDay = state.activation === 'new' ? day : state.firstDay;
   const age = firstDay ? (Date.parse(day) - Date.parse(firstDay)) / DAY_MS : null;
@@ -72,7 +73,7 @@ function addActivity(state, { entry, version, platform, arch }, now, random) {
     first_in_week: !state.lastDay || state.lastDay < weekStart(day),
     first_in_month: !state.lastDay || state.lastDay < monthStart(day),
     retention_day: RETENTION_DAYS.includes(age) ? age : null,
-    version_change: !prior ? null : prior === version ? 'same' : compareVersion(version, prior) > 0 ? 'up' : 'down',
+    version_change: prior === version ? 'same' : prior && advances ? 'up' : null,
   };
   const queue = state.queue.filter(item => inReportWindow(item.report.day, day));
   const due = state.lastDay ? now + Math.floor(random() * 300_000) : 0;

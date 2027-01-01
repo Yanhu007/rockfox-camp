@@ -1,7 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -17,7 +16,7 @@ import { latestKey, versionKey } from '../scripts/production/identity.mjs';
 import { appManifest, describe, releaseFiles } from '../scripts/production/package.mjs';
 import { recordSignedInstaller } from '../scripts/production/sign-windows.mjs';
 import { prepareBundle, signingRequest } from '../scripts/production/windows.mjs';
-import { artifactName, assembleRelease, extractCliArchive, recordApp, recordArtifact, releaseManifest } from '../scripts/release.mjs';
+import { artifactName, assembleRelease, extractCliArchive, recordApp, recordArtifact, releaseManifest, verifyCliArchive } from '../scripts/release.mjs';
 import { windowsNativeModules } from '../packages/bootstrap/dependencies.mjs';
 import { sha256 } from '../packages/bootstrap/payload.mjs';
 
@@ -177,10 +176,20 @@ test('five records bind the actual files, shared payload, native architectures a
     await writeFile(join(pkg, file), `fixture ${file}`);
   }
   const camp = await describePayload(pkg, files, revision);
-  await writeFile(join(pkg, 'package.json'), JSON.stringify({ name: 'rockfox-camp-cli', version, bin: source.bin, camp }));
   const cli = join(dir, artifactName(version, 'cli'));
-  await writeFile(cli, execFileSync('tar', ['-czf', '-', 'package'], { cwd: root }));
-  const records = [await recordArtifact(cli, 'cli', camp)];
+  async function pack(extra) {
+    await writeFile(join(pkg, 'package.json'), JSON.stringify({ name: 'rockfox-camp-cli', version, bin: source.bin, camp, ...extra }));
+    await writeFile(cli, execFileSync('tar', ['-czf', '-', 'package'], { cwd: root }));
+    return recordArtifact(cli, 'cli', camp);
+  }
+  await t.test('only an explicit upgrade baseline may predate the private archive flag', async () => {
+    const previous = await pack({});
+    await assert.rejects(verifyCliArchive(cli, revision), /identity mismatch/);
+    assert.deepEqual(await verifyCliArchive(cli, revision, { baselineVersion: version }), previous);
+    await pack({ private: false });
+    await assert.rejects(verifyCliArchive(cli, revision), /identity mismatch/);
+  });
+  const records = [await pack({ private: true })];
   await assert.rejects(releaseManifest(dir, tag, revision), /Missing release targets/);
   for (const target of ['windows-x64', 'windows-arm64', 'macos-x64', 'macos-arm64']) {
     const installed = join(root, target);
@@ -266,6 +275,8 @@ test('five records bind the actual files, shared payload, native architectures a
     assert.equal(app.payloadArchiveSha256, records[0].sha256);
     assert.deepEqual(app.artifacts.map(a => a.name), records.slice(1).map(a => a.name));
     assert(!JSON.stringify(app).includes('.tgz'));
+    const { githubFiles, cdnFiles } = releaseFiles(version);
+    assert(![...githubFiles, ...cdnFiles].some(file => file.includes('.tgz')));
     const assets = app.artifacts.map(({ name, size, sha256 }) => ({ name, size, state: 'uploaded', digest: `sha256:${sha256}` }));
     const github = { tag_name: tag, tagCommit: revision, draft: false, prerelease: false, immutable: true, assets };
     const snapshot = { format: 2, channel: 'app', tag, revision, github };
@@ -278,43 +289,24 @@ test('five records bind the actual files, shared payload, native architectures a
     for (const change of [{ draft: true }, { prerelease: true }, { immutable: false }]) {
       assert.equal((await check(change)).status, 'hold');
     }
-    assert.deepEqual((await check({ assets: assets.slice(1) })).missing, ['windows-x64']);
-    await assert.rejects(check({ assets: [{ ...assets[0], digest: 'sha256:wrong' }] }), /asset conflict/);
-    await assert.rejects(reconcileRelease(dir, tag, revision, { ...snapshot, npm: null }), /observations/);
-  });
-  await t.test('offline channel reconciliation pauses partial promotion and rejects immutable conflicts', async () => {
-    const integrity = `sha512-${createHash('sha512').update(await readFile(cli)).digest('base64')}`;
-    const npm = { name: 'rockfox-camp-cli', version, dist: { integrity }, 'dist-tags': { candidate: version } };
-    const assets = records.slice(1).map(({ name, size, sha256 }) => ({ name, size, digest: `sha256:${sha256}`, state: 'uploaded' }));
-    const github = { tag_name: tag, tagCommit: revision, draft: true, prerelease: false, assets };
-    const snapshot = { format: 1, tag, revision, candidateTag: 'candidate', npm, github };
-    const check = changes => reconcileRelease(dir, tag, revision, { ...snapshot, ...changes });
-    assert.equal((await check({ npm: null, github: null })).status, 'not-staged');
-    assert.deepEqual((await check({ npm: null })).missing, ['cli']);
-    const partial = await check({ github: { ...github, assets: assets.slice(1) } });
+    const partial = await check({ assets: assets.slice(1) });
     assert.equal(partial.status, 'incomplete');
     assert.deepEqual(partial.missing, ['windows-x64']);
-    assert.equal((await check({})).status, 'awaiting-approval');
-    const visible = { ...github, draft: false };
-    assert.equal((await check({ github: visible })).status, 'hold');
-    const promoted = { ...npm, 'dist-tags': { latest: version } };
-    assert.equal((await check({ npm: promoted })).status, 'hold');
-    assert.equal((await check({ npm: promoted, github: visible })).status, 'visible-on-both');
-    const production = { format: 1, tag, revision, npm: promoted, github: visible };
-    assert.equal((await reconcileRelease(dir, tag, revision, production)).status, 'visible-on-both');
-    assert.equal((await reconcileRelease(dir, tag, revision, { ...production, npm })).status, 'hold');
-    await assert.rejects(check({ npm: undefined }), /observation/);
-    await assert.rejects(check({ github: { ...github, tagCommit: 'unexpected' } }), /observation/);
-    await assert.rejects(check({ npm: { ...npm, dist: { integrity: 'different' } } }), /integrity conflict/);
+    for (const change of [{ format: 1, npm: null }, { channel: 'cli' }, { npm: null }, { candidateTag: 'candidate' }]) {
+      await assert.rejects(reconcileRelease(dir, tag, revision, { ...snapshot, ...change }), /observations/);
+    }
+    await assert.rejects(check({ tagCommit: 'unexpected' }), /observation/);
     for (const altered of [[...assets, assets[0]], [{ ...assets[0], digest: 'wrong' }], [{ ...assets[0], state: 'starter' }]]) {
-      await assert.rejects(check({ github: { ...github, assets: altered } }), /asset conflict/);
+      await assert.rejects(check({ assets: altered }), /asset conflict/);
     }
     const file = join(root, 'observed.json');
     await writeFile(file, JSON.stringify({ ...snapshot, github: null }));
     const result = spawnSync(process.execPath, [fileURLToPath(new URL('../scripts/reconcile-release.mjs', import.meta.url)),
       '--dir', dir, '--tag', tag, '--revision', revision, '--snapshot', file], { encoding: 'utf8', timeout: 15_000 });
     assert.equal(result.status, 2, result.stderr);
-    assert.deepEqual(JSON.parse(result.stdout).missing, records.slice(1).map(row => row.target));
+    assert.deepEqual(JSON.parse(result.stdout), {
+      tag, revision, github: 'absent', missing: app.artifacts.map(row => row.target), status: 'not-staged',
+    });
   });
   const assemble = rows => assembleRelease(rows, { tag, version, revision });
   assert.throws(() => assemble([...records, records[1]]), /Duplicate/);

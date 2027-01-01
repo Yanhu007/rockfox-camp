@@ -19,7 +19,6 @@ CREATE TABLE product_daily (
   retained_30 INTEGER NOT NULL,
   comparable INTEGER NOT NULL,
   upgrades INTEGER NOT NULL,
-  downgrades INTEGER NOT NULL,
   PRIMARY KEY (product_id, day)
 ) WITHOUT ROWID;
 
@@ -43,6 +42,5 @@ CREATE TABLE entry_daily (
   active INTEGER NOT NULL,
   comparable INTEGER NOT NULL,
   upgrades INTEGER NOT NULL,
-  downgrades INTEGER NOT NULL,
   PRIMARY KEY (product_id, day, entry, version)
 ) WITHOUT ROWID;

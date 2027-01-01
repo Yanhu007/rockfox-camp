@@ -315,7 +315,7 @@ async function checkWorkbenchRestart(browser) {
     const button = page.locator('[data-action="open-state-directory"]');
     await reloadOn(() => button.click());
     assert.equal(system.folders, 0, 'a stale write must neither execute nor replay');
-    // A rollback can reach a release predating the per-run marker.
+    // A server without the per-run marker cannot serve the existing document.
     await page.route('**/admin/api/telemetry/activity', route =>
       route.fulfill({ status: 404, json: { error: { code: 'ADMIN_ROUTE_NOT_FOUND' } } }), { times: 1 });
     await reloadOn(() => page.locator('#refreshButton').press('Shift'));

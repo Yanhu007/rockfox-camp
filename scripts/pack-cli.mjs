@@ -14,8 +14,8 @@ if (process.env.GITHUB_SHA && revision !== process.env.GITHUB_SHA) throw new Err
 const output = resolve(values.out);
 const { version, type, license, engines, repository, bin, dependencies } = source;
 const manifest = {
-  name: CLI_PACKAGE, version, type, license, engines, repository, bin, dependencies,
-  description: 'Rockfox Camp CLI, local server and management portal',
+  name: CLI_PACKAGE, private: true, version, type, license, engines, repository, bin, dependencies,
+  description: 'Embedded CLI, local server and management portal for the Rockfox Camp desktop app',
 };
 const npm = process.env.npm_execpath;
 if (!npm) throw new Error('Run npm run pack:cli');

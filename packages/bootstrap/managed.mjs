@@ -14,7 +14,7 @@ import manifest from '../../package.json' with { type: 'json' };
 const windows = process.platform === 'win32';
 const executable = windows ? 'node.exe' : 'node';
 const source = resolve(import.meta.dirname, '..', '..');
-export const packaged = manifest.name === CLI_PACKAGE && !manifest.private;
+export const packaged = manifest.name === CLI_PACKAGE;
 
 export async function runtimeRoot(directory, { home = homedir(), env = process.env } = {}) {
   const base = productDirectory(process.platform, env, home);
@@ -172,25 +172,12 @@ export async function linkRuntime(root, slot) {
   await symlink(slot, join(root, 'current'), windows ? 'junction' : 'dir');
 }
 
-export async function previousRuntime(root, active) {
-  const file = join(root, `previous-${basename(active.slot)}`);
-  if (!(await optionalInfo(file))?.isFile()) throw new ProxyError('RUNTIME_NO_ROLLBACK', 409);
-  const name = await readFile(file, 'utf8');
-  if (!/^[a-f0-9]{32}$/.test(name)) throw new ProxyError('RUNTIME_DAMAGED', 409);
-  const slot = join(root, 'versions', name);
-  if (!(await optionalInfo(slot))?.isDirectory()) throw new ProxyError('RUNTIME_DAMAGED', 409);
-  const previous = await inspectRuntime(slot, active.directory);
-  if (previous.port !== active.port) throw new ProxyError('SERVER_PORT_MISMATCH', 409);
-  return previous;
-}
-
-export async function switchRuntime(root, active, candidate, accept, { repair = false } = {}) {
+export async function switchRuntime(root, active, candidate, accept) {
   const current = join(root, 'current');
   const undo = join(root, 'switch-back');
   if (await optionalInfo(undo)) throw new ProxyError('RUNTIME_SWITCH_INTERRUPTED', 409);
   if (active) {
     if (await realpath(current) !== await realpath(active.slot)) throw new ProxyError('SERVER_INSTANCE_CHANGED', 409);
-    if (!repair) await writePrivate(join(root, `previous-${basename(candidate.slot)}`), basename(active.slot));
     // Windows cannot rename a junction over an existing junction. Retain the verified old link until activation.
     await rename(current, undo);
   }

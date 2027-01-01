@@ -12,7 +12,7 @@ const notices = {
   SERVER_STOP_UNVERIFIED: ['无法确认旧版服务已退出', '请核对旧版服务的状态和端口，再重新检测。'],
   RUNTIME_IDENTITY_INVALID: ['无法核实原服务', '请检查旧服务的启动方式和运行目录。不会停止未核实的程序。'],
   RUNTIME_PLAN_CHANGED: ['服务或启动项已变化', '请重新检测，再确认要切换的服务。'],
-  RUNTIME_ROLLED_BACK: ['新版服务未通过检查', '已恢复原服务。请核对服务配置后重试。'],
+  RUNTIME_RESTORED: ['新版服务未通过检查', '已恢复原服务。请核对服务配置后重试。'],
   RUNTIME_RECOVERY_REQUIRED: ['无法确认服务已恢复', '请核对本机服务和原端口，保留原数据和备份。'],
   STARTUP_CHANGED: ['登录启动项已变化', '请核对旧登录启动项与桌面设置，再重新检测。'],
   STARTUP_CHANGE_FAILED: ['未能切换登录启动项', '请核对旧登录启动项，并在「桌面设置 → 登录时」检查新版服务。'],

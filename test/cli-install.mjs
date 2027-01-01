@@ -21,7 +21,7 @@ export async function upgradeBaseline(archive, target) {
   const prior = JSON.parse(await readFile(`${archive}.camp.json`, 'utf8'));
   checkRevision(prior.revision);
   checkRevision(target.revision);
-  const receipt = await verifyCliArchive(archive, process.env.CAMP_UPGRADE_BASE ?? prior.revision, prior.version);
+  const receipt = await verifyCliArchive(archive, process.env.CAMP_UPGRADE_BASE ?? prior.revision, { baselineVersion: prior.version });
   assert.notEqual(receipt.revision, target.revision, 'Upgrade requires different source revisions');
   assert.notEqual(receipt.payloadSha256, target.payloadSha256, 'Upgrade requires different payloads');
   return receipt;

@@ -5,7 +5,7 @@ argument-hint: "restore | check | current | patch | minor | major | vX.Y.Z"
 
 # 发布 Rockfox Camp App
 
-以维护者身份执行一次 App Production 发布。只发正式版，不创建 Dev、RC 或预览渠道。CLI 的 npm 发布是独立手动操作，默认关闭。不要查询 npm 包状态、索取 npm 发布凭据或触发 CLI 发布。
+以维护者身份执行一次 App Production 发布。只发正式版，不创建 Dev、RC 或预览渠道。CLI 是 App 内置组件，随 App 更新。`pack:cli` 的私有归档仅供构建和验证，不上传到 npm、GitHub Release 或 CDN，不需要 npm 发布凭据。
 先读 [发布手册](../../docs/release-and-updates.md)、[CI 规范](../../docs/ci-and-release.md)
 和 [M4 清单](../../docs/product-checklist.md)。以实际执行结果为准，遇到阻塞明确停在哪一步、缺什么、怎样继续。
 
@@ -34,9 +34,9 @@ node -p "require('./package.json').version"
 
 ## 2. 准备可发布提交
 
-1. 从上一个可达正式标签至目标提交读取变更；首发从初始提交开始。用英文按功能、修复、破坏性变更、改进、文档分类整理发布说明，注明迁移、重启影响和回退方式，不臆测未验证的能力。GitHub 由工作流自动生成发布说明，不新建第二份 Release。
+1. 从上一个可达正式标签至目标提交读取变更；首发从初始提交开始。用英文按功能、修复、破坏性变更、改进、文档分类整理发布说明，注明迁移、重启影响和升级失败时的恢复方式，不臆测未验证的能力。GitHub 由工作流自动生成发布说明，不新建第二份 Release。
 2. 如需升版，使用 `npm version <X.Y.Z> --no-git-tag-version --ignore-scripts`，同步 `apps/desktop/Cargo.toml` 和 `apps/desktop/Cargo.lock` 中的本产品版本。核对根包仍为私有、Tauri 仍引用根版本、命令和包名未变。不顺带升级依赖。
-3. 执行 `npm run build`、`npm test`、`npm run pack:cli`、`npm run verify:cli`，按 CI 规范从独立安装包运行双浏览器回归。只使用临时主目录、模拟供应商与隔离端口，不启动真实用户的服务，不触发上游推理。
+3. 执行 `npm run build`、`npm test`、`npm run pack:cli`、`npm run verify:cli`，按 CI 规范从隔离安装的内置归档运行双浏览器回归。只使用临时主目录、模拟供应商与隔离端口，不启动真实用户的服务，不触发上游推理。
 4. 逐项核对差异，仅暂存获准文件，禁止 `git add .`。有变更才提交，使用英文 Conventional Commit 和仓库要求的 trailer。按维护者已授权的合入方式送达 `main`，不强推、不绕过保护；没有合入授权时停止。
 5. 重新核对工作区干净、`HEAD` 等于受保护的远端 `main` 最新提交。普通推送和 PR 不启动 Actions，不要等待主线 CI，也不要自动触发手动的 `Gateway Checks`。App 检查随正式标签运行。
 

@@ -76,7 +76,7 @@ async function checkPreferences(browser) {
       window.writes = [];
       window.updates = [];
       const update = { phase: 'current', current: '0.1.2', automatic: true, percent: 0,
-        lastInstall: true, serviceProblem: 'service-rolled-back' };
+        lastInstall: true, serviceProblem: 'service-restored' };
       window.__TAURI__ = { core: { invoke: async (name, { action, proof }) => {
         if (name === 'desktop_update') {
           if (action !== 'status') window.updates.push([action, proof]);
@@ -99,7 +99,10 @@ async function checkPreferences(browser) {
         if (action === 'doctor') return { status: 'running', serverVersion: '0.1.0', active: 0,
           instance: 'original', dependencies: { githubCli: false } };
         if (action === 'service' || action === 'menu') return { enabled: state[action], managed: true };
+        if (action === 'update' && !proof) return { planId: 'upgrade',
+          from: { version: '0.1.0', revision: 'original' }, to: { version: '0.1.2', revision: 'candidate' } };
         window.writes.push([action, proof]);
+        if (action === 'update') throw 'RUNTIME_RESTORED';
         if (action === 'stop') throw 'SERVER_INSTANCE_CHANGED';
         const [item, value] = action.split('-');
         state[item] = value === 'on';
@@ -114,6 +117,8 @@ async function checkPreferences(browser) {
     await page.getByText('暂无可用更新。').waitFor();
     assert.match(await page.locator('#installResult').textContent(), /桌面应用已更新.*已恢复原服务/);
     assert.match(await page.locator('#state').textContent(), /0\.1\.0/);
+    assert(await page.getByRole('button', { name: '升级本机服务' }).isVisible());
+    assert.equal(await page.locator('#rollback').count(), 0);
     await page.getByRole('checkbox', { name: '自动下载更新' }).uncheck();
     await page.getByRole('button', { name: '检查更新' }).focus();
     await page.keyboard.press('Enter');
@@ -190,6 +195,12 @@ async function checkPreferences(browser) {
     await page.getByText('服务实例已变化，请重新检测。').waitFor();
     await page.locator('#stop:focus').waitFor();
     assert.deepEqual(await page.evaluate(() => window.writes.at(-1)), ['stop', 'original']);
+    await page.locator('#update').click();
+    await page.getByText(/从 0\.1\.0 .*升级至 0\.1\.2/).waitFor();
+    await page.locator('#apply').click();
+    await page.getByText('升级未完成，已恢复原服务。').waitFor();
+    assert.deepEqual(await page.evaluate(() => window.writes.at(-1)), ['update', 'upgrade']);
+    assert.match(await page.locator('#state').textContent(), /0\.1\.0/);
     console.log(`${browser.browserType().name()}: desktop updates, keyboard focus, deferred installation and service confirmation passed.`);
   } finally { await page.close(); }
 }

@@ -2,19 +2,19 @@
 
 **普通分支推送、合入 `main` 和 PR 均不自动运行工作流。** 只有新建正式标签才会自动触发 App 工作流。以实际运行结果为准，未运行不算通过。
 
-**网关按需验证：** 进入 [Actions → Gateway Checks](https://github.com/Yanhu007/rockfox-camp/actions/workflows/ci.yml)，选择 **Run workflow** 和分支，再选 `macos`、`windows`、`ubuntu` 或 `all`。这个[只读工作流](../.github/workflows/ci.yml)使用 Node 24，不构建桌面安装包，不签名或发布。macOS 和 Windows 执行全量回归，macOS 还从独立安装包运行 Chromium、WebKit；Ubuntu 做构建、客户端可移植契约和模拟 Broker 测试。App 和 npm 发版都不等待这项手动检查。
+**网关按需验证：** 进入 [Actions → Gateway Checks](https://github.com/Yanhu007/rockfox-camp/actions/workflows/ci.yml)，选择 **Run workflow** 和分支，再选 `macos`、`windows`、`ubuntu` 或 `all`。这个[只读工作流](../.github/workflows/ci.yml)使用 Node 24，不构建桌面安装包，不签名或发布。macOS 和 Windows 执行全量回归，macOS 还从隔离安装的内置归档运行 Chromium、WebKit；Ubuntu 做构建、客户端可移植契约和模拟 Broker 测试。App 发版不等待这项手动检查。
 
 **App 正式发布（默认关闭）：** 先将版本提交合入受保护的 `main`，完成[一次性配置](release-and-updates.md#一次性配置)后，推送指向最新提交的带注释 `vX.Y.Z` 标签。[Camp App Production](../.github/workflows/release.yml) 核对版本与主线，独立 Windows 作业验证双架构的来源，通知持证人在 [Infisical 授权一次](release-and-updates.md#发布操作)。四目标验签、实装和汇总完成后，Actions 自动公开 GitHub Release，再上传并核对 R2/CDN。App 使用本次构建的内部 CLI 归档，不依赖 npm 上的同名包。
-
-**CLI 发布（暂缓）：** [Camp CLI · npm](../.github/workflows/release-npm.yml) 只接受受保护 `main` 上的手动请求，使用[独立开关、授权和归档](release-and-updates.md#cli-独立发布)。`npm pack` 仍只在本地打包，不能替代发布。
 
 **换机：** 授权只需要浏览器、Infisical 账号和手机。需要在新 Windows 电脑发起标签时再用[工具恢复入口](release-and-updates.md#新电脑恢复发布环境)。退出码 `2` 表示工具已恢复但发布条件未满足，不能据此打标签。
 
 **CDN 预览：** `node scripts/production/cdn.mjs --dry-run` 离线列出 `rockfoxai-cdn` 桶内 Camp 正式版的公开 URL，不读取历史、不删除。真正上传只在 `production-cdn` 作业用 [Infisical OIDC](release-and-updates.md#infisical-与-r2) 授权，逐件核对后写入并回读 `apps/camp/production/latest.json`，然后[只保留当前和上一成功版本](release-and-updates.md#r2-版本目录与清理)。清理以源站逐键回读和 `CDN retention` 日志为准，不以公网缓存命中判断。
 
-**发布性能：** [实测基线及分阶段方案](release-performance.md)按实际 Runner 占用计时，不计机器排队。Windows 双架构在签名前构建阶段打包未签名 NSIS 安装器，当场完成完整实装、升级、回滚验收并生成原生依赖清单，连同主程序和运行时一起纳入来源证明；`sign-windows` 完成批签并逐件 SignTool 验签（应用、卸载器、安装器）后，直接生成最终收据与清单并进入汇总、GitHub Release 和 CDN，不再在签后另起 `verify-windows` 作业。
+**发布性能：** [实测基线及分阶段方案](release-performance.md)按实际 Runner 占用计时，不计机器排队。Windows 双架构在签名前构建阶段打包未签名 NSIS 安装器，当场完成实装、升级和失败恢复验收并生成原生依赖清单，连同主程序和运行时一起纳入来源证明；`sign-windows` 完成批签并逐件 SignTool 验签（应用、卸载器、安装器）后，直接生成最终收据与清单并进入汇总、GitHub Release 和 CDN，不再在签后另起 `verify-windows` 作业。
 
-## CLI 独立候选包
+## 内置 CLI 归档
+
+CLI 只随 App 安装和更新。`rockfox-camp-cli` 是内部构建包名，根包与新归档都声明 `private: true`。保留 `npm pack` 和临时安装验证，不提供 npm 发布流程、公开归档下载或全局命令安装。下文的独立前缀和混装是隔离测试环境，不是面向用户的安装方案。
 
 在根目录依次执行 `npm run pack:cli` 和 `npm run verify:cli`。第一步校验源文件，将运行模块、Portal、说明和许可打入 `dist/rockfox-camp-cli-<version>.tgz`。第二步在临时全局前缀中实际安装同一个包，核对 `rockfox-camp` 单一命令、离线状态、模拟服务、管理页面及七个客户端目录项（包含 Claude Code），并验证卸载保留私有数据。自定义输出目录用 `npm run pack:cli -- --out DIR`，验证时用 `npm run verify:cli -- ARCHIVE`。这些命令不发布 npm 包或修改正式服务。
 
@@ -22,13 +22,15 @@
 
 分别从两份干净提交用 `npm run pack:cli -- --revision FULL_SHA` 制作归档，保留各自的 `.tgz.camp.json`。在目标版本的源码目录执行 `npm run verify:cli -- OLD_ARCHIVE NEW_ARCHIVE`。仅使用可信归档；演练会安装并执行两个包。要求提交和公共载荷摘要均不同、协议和状态代次兼容，允许尚未发版的两个提交使用同一版本号。Windows PowerShell 可用 `npm.cmd run pack:cli '--' '--revision' $SHA` 保留参数分隔符。
 
-两个安装前缀共享一个临时用户目录。分别核对新旧 CLI 读到的实例、切换与回退计划，用装入版本目录的 Server 运行模拟供应商，注入激活失败，再演练正常升级、回退和卸载。损坏副本由剩下的新版安装负责修复及校验；最后移除新版，再由独立启动器执行 `--check`。逐字节比对密钥、账户、用量、客户端成员、Antigravity 选择和 HTTPS 身份及私有备份；Codex 配置与模型文件、VS Code 模型文件在原位置比对，不纳入服务备份。演练不调用真实认证、不改系统启动项，也不是签名 App 的版本覆盖安装。
+两个安装前缀共享一个临时用户目录。核对旧实例与新版的升级计划，用托管 Server 运行模拟供应商。注入激活失败后，原服务应在原端口恢复，旧计划失效。重新确认并成功升级后，核对新版实例、载荷及临时链接清理。移除旧归档的安装目录，损坏新版服务副本并用新版修复，最后移除新版安装，再由独立启动器执行 `--check`。逐字节比对密钥、账户、用量、客户端成员、Antigravity 选择和 HTTPS 身份及私有备份；Codex 配置与模型文件、VS Code 模型文件在原位置比对，不纳入服务备份。演练不调用真实认证、不改系统启动项，也不是签名 App 的覆盖安装。
 
-升级基线必须能在目标架构自行建立同一布局的私有运行目录。原基线 `bfd8e2c` 属于旧品牌目录、双命令和旧启动器，不能作为新版的回退目标。网关与 App 工作流统一固定到首个采用新目录和单一命令的 `7dc41f1`，使用其独立构建的原始归档，不修改历史包、不跳过 ACL 或载荷核验。切换前的用户按[独立切换方案](camp-naming.md)处理，不要将原状态交给新版演练。
+升级基线必须能在目标架构自行建立同一布局的私有运行目录。网关与 App 工作流统一固定到首个采用新目录和单一命令的 `7dc41f1`，使用其独立构建的原始归档，不修改历史包、不跳过 ACL 或载荷核验。旧品牌目录、双命令和旧启动器按[旧服务交接](camp-naming.md#旧服务交接)单独演练，不能混用私有状态。
 
 ## 公共载荷和发布清单
 
-CLI 归档是 Camp CLI 与桌面 App 共用的业务载荷。打包前统一文本换行为 LF，避免 npm 安装时改写 Windows 上的命令首行。包内 `package.json` 的 `camp` 字段记录源码提交、控制协议、整个状态目录的兼容代次、文件清单及其 SHA-256。兼容代次不是单个文件的版本号，无法安全回退的状态变更须提升 `STATE_FORMAT`。运行时的 `status --json` 可核对相同标识。原生启动器、Node 和平台依赖不计入共享摘要，由最终制品摘要覆盖。
+内置 CLI 归档是四个桌面目标共用的业务载荷。打包前统一文本换行为 LF，避免 npm 安装时改写 Windows 上的命令首行。包内 `package.json` 的 `camp` 字段记录源码提交、控制协议、整个状态目录的兼容代次、文件清单及其 SHA-256。兼容代次不是单个文件的版本号，破坏状态兼容性、导致升级失败时不能安全恢复原服务的变更须提升 `STATE_FORMAT`。运行时的 `status --json` 可核对相同标识。原生启动器、Node 和平台依赖不计入共享摘要，由最终制品摘要覆盖。
+
+新归档必须通过 `private: true` 校验，App 内置包和新托管服务副本原样保留该标记。仅显式指定的历史升级基线和已有托管服务可以缺少该标记。文件摘要、控制协议和状态格式仍按原规则校验。
 
 `pack:cli` 同时写出同名 `.tgz.camp.json` 构建记录。Actions 使用 `GITHUB_SHA`；本地仅从干净提交制作候选时传 `--revision` 和完整提交 SHA。不传时记录为 `null`，可用于开发但不能汇总为发布清单。平台装配前核对归档、包名、命令和源码，解包后复算逐文件摘要。
 
@@ -74,11 +76,11 @@ npm run --silent release:reconcile -- --dir "$ARTIFACTS" --tag "$TAG" --revision
 
 [核对命令](../scripts/reconcile-release.mjs)首先重验内部归档和四个安装包。退出码 `1` 表示输入、标签、资产状态或摘要冲突，停止处理，不覆盖制品、不移动标签。退出码 `2` 表示保持暂停：`not-staged` 表示尚无 Release，`incomplete` 列出缺失的安装包，`hold` 表示还不是不可变正式版。
 
-只有不可变正式版的四个安装包均匹配时才返回 `app-published`（退出码 `0`），不代表 CDN 已切换或已取得发布许可。旧版 `format: 1` 双渠道历史快照仍按原有 `visible-on-both` 规则核对，不能用于判断当前 App 是否放行。
+只有不可变正式版的四个安装包均匹配时才返回 `app-published`（退出码 `0`），不代表 CDN 已切换或已取得发布许可。仅接受 `format: 2`、`channel: "app"` 的快照，拒绝旧双渠道格式及 npm 发布字段。
 
 ## 桌面开发版
 
-在目标系统与架构上使用独立 Node.js、npm、系统 `tar` 和 rustup。仓库[锁定 Rust 工具链](../rust-toolchain.toml)，避免 Cargo 中间目录布局变化导致 Tauri 将运行资源复制到程序目录之外。升级工具链时须从空构建目录重验 `runtime/` 及实际启动。Windows 需要 MSVC、Windows SDK 和 WebView2；macOS 需要 Xcode 命令行工具及 WKWebView。开发构建不要求安装全局 Camp CLI 或 Tauri CLI。
+在目标系统与架构上使用独立 Node.js、npm、系统 `tar` 和 rustup。仓库[锁定 Rust 工具链](../rust-toolchain.toml)，避免 Cargo 中间目录布局变化导致 Tauri 将运行资源复制到程序目录之外。升级工具链时须从空构建目录重验 `runtime/` 及实际启动。Windows 需要 MSVC、Windows SDK 和 WebView2；macOS 需要 Xcode 命令行工具及 WKWebView。macOS 制品验收使用目标架构的单架构 Node；通用二进制即使能启动也无法通过[架构核对](../scripts/release.mjs)。开发构建不要求安装全局 Camp CLI 或 Tauri CLI。
 
 ### 与正式版并行运行
 
@@ -140,7 +142,7 @@ CAMP_TEST_MAC_UPDATE='/absolute/path/to/snapshot' cargo test --locked --manifest
 
 macOS 的 WebKit 可能按系统键盘偏好跳过按钮。驱动先在独立页面探测 Tab，跳过按钮时改用 Option+Tab；两种方式都要求实际按键能从「检查更新」到「下载更新」、从「取消」到「确认执行」。不修改系统偏好。原生 WKWebView 另核对桌面设置中的 Microsoft 365 平台提示和工作台中禁用的添加入口。
 
-`npm run verify:cli` 的单包演练还覆盖同目录联合更新、前台和忙时拒绝、安装失败恢复、停服升级与回退。跨目录另用 `node test/verify-legacy-update.mjs OLD_ARCHIVE`，只接受可信的 `0.1.4` 之前的内部 CLI 归档及其 `.camp.json`，搭配已装配的新版桌面资源。在临时用户目录用独立进程和动态端口验证旧版载荷、实际进程退出、失败恢复、原端口启动及新旧状态隔离。供应商和登录项使用替身，不运行系统安装器。
+`npm run verify:cli` 的单包演练用连续递增的合成版本覆盖同目录联合更新、前台和忙时拒绝、安装失败恢复、停服升级，以及旧入口不能用更新或修复覆盖新版服务。跨目录另用 `node test/verify-legacy-update.mjs OLD_ARCHIVE`，只接受可信的 `0.1.4` 之前的内部 CLI 归档及其 `.camp.json`，搭配已装配的新版桌面资源。在临时用户目录用独立进程和动态端口验证旧版载荷、实际进程退出、失败恢复、原端口启动及新旧状态隔离。供应商和登录项使用替身，不运行系统安装器。
 
 **Windows 安装器**：本机候选和云签名工程使用[同一份 NSIS 钩子](../apps/desktop/installer.nsh)。无参数启动自动安装并打开 Camp；应用内更新由 Tauri 的 `/P /UPDATE /R /ARGS` 负责重开和传参，不重复启动。显式 `/P` 或 `/S` 不带 `/R` 时不打开应用，保留实装驱动的 `/S /NS /D=…` 行为。
 
@@ -164,11 +166,11 @@ macOS 的 WebKit 可能按系统键盘偏好跳过按钮。驱动先在独立页
 
 首个入口提供 Server 代码，测试注入临时数据目录、模拟供应商、安装器和终端。已安装的 CLI 预览并执行 Codex CLI 接入，原生菜单和工作台按任务 ID 查看 50% 进度，独立 Chromium 从 CLI 给出的地址进入同一任务。浏览器显示完成，退出桌面应用后再从 CLI 执行 `jobs watch`；核对服务实例、任务 ID、下载和会话次数。真实上游、客户端安装和签名验证不在此演练内。
 
-跨版本混装用 `npm run verify:coexistence -- --upgrade-from OLD_ARCHIVE`。目标 App 和 CLI 必须从同一份带完整提交标识的归档构建，旧归档须带[独立构建记录](#跨版本升级演练)。原生驱动先选择「暂不升级，打开工作台」，核对没有切换实例，再演练升级和回退。Windows PowerShell 使用 `npm.cmd run verify:coexistence '--' '--upgrade-from' $OLD_ARCHIVE`。四个桌面 CI 作业改用 `verify:bundle`，从实际安装资源执行同一演练。
+跨版本混装用 `npm run verify:coexistence -- --upgrade-from OLD_ARCHIVE`。目标 App 和隔离验证的内置 CLI 必须来自同一份带完整提交标识的归档，旧归档须带[独立构建记录](#跨版本升级演练)。原生驱动先选择「暂不升级，打开工作台」，核对没有切换实例，再确认升级。Windows PowerShell 使用 `npm.cmd run verify:coexistence '--' '--upgrade-from' $OLD_ARCHIVE`。四个桌面 CI 作业改用 `verify:bundle`，从实际安装资源执行同一演练。
 
-旧 CLI 启动托管服务，App 内置 Node 核对实例并生成升级计划，原生窗口在升级前后分别打开工作台；旧 CLI 和 App 必须给出相同的回退计划。切换与回退使用各自安装包的正式模块，测试仅替换服务拉起方式以注入模拟供应商。移除旧 CLI 和 App 后，新 CLI 仍须查到原端口上的回退实例并能读取目录。这验证共享 Server 的升级与回退，不代表完成 App 安装器覆盖升级、签名或用户授权。
+历史归档启动托管服务，App 内置 Node 核对实例并生成升级计划，原生窗口在升级前后分别打开工作台。升级使用 App 的正式模块，仅替换服务拉起方式以注入模拟供应商。再次预览须返回 `unchanged`。移除历史归档的安装目录和 App 后，隔离的新版 CLI 仍须查到原端口上的新版实例，核对载荷摘要并读取完整客户端目录。这不代表完成 App 安装器覆盖升级、签名或用户授权。
 
-查看原生作业时分别核对窗口取样与安装结果。只有 `App upgrade, CLI rollback and service survival` 以及两种安装顺序的 `installed candidate verified` 均出现，且整个作业成功，才记录该目标的实装升级通过；不以构建成功或仅有预热数据替代。[Windows ARM64 示例](https://github.com/Yanhu007/rockfox-camp/actions/runs/50881970612/job/157055887725)。
+查看原生作业时分别核对窗口取样与安装结果。只有 `App upgrade and service survival` 以及两种安装顺序的 `installed candidate verified` 均出现，且整个作业成功，才记录该目标的实装升级通过；不以构建成功、解包验证或仅有预热数据替代。
 
 ## 持续集成
 
@@ -188,7 +190,7 @@ node_modules/.cache/camp-dmg/bin/python3 -m pip install --only-binary=:all: --re
 | 时机 | 检查内容 | 通过条件 |
 |---|---|---|
 | PR 或合入 `main` | 按[测试规范](engineering-handbook.md#测试规范)本地验证，需要跨平台网关验证时手动运行 `Gateway Checks` | 不因推送或合并自动占用运行器 |
-| 正式标签 | 核对受保护 `main` 最新提交和版本，执行打包、原生测试、窗口验收、签名与实装回退检查 | 授权维护者发起发布，四目标有效才自动交付；不再等待草稿审批 |
+| 正式标签 | 核对受保护 `main` 最新提交和版本，执行打包、原生测试、窗口验收、签名、实装、升级和失败恢复检查 | 授权维护者发起发布，四目标有效才自动交付；不再等待草稿审批 |
 
 为减少 macOS ARM64 运行器占用，手动网关验证不再单独验证 Node 22.12.0。[最低运行版本](../package.json)仍为 22.12.0，不能把 Node 24 的结果当作最低版本的兼容性证据。测试只使用模拟账户、模拟上游和临时目录，不读取真实凭据、不调用 `login-*`、不连接真实计费服务、不写桌面配置。
 
@@ -228,14 +230,14 @@ Windows x64 / ARM64 只验证桌面安装器，不执行它；手动渠道明确
 ## 制作与检查候选包
 
 1. 按 SemVer 区分修复、兼容新增和破坏性变更；版本变更应同时更新 `package.json` 的 `version` 和 `package-lock.json` 的 `version`、`packages[""].version`。即使在 `0.x` 阶段也要单列不兼容变更和迁移、恢复方式。从包含这些变更且评审通过的干净提交打包。
-2. 核对 `npm pack --dry-run` 清单。当前 `files` 选择根目录 `*.mjs`、`admin/`、`docs/*.md` 和 `README.md`，另有 npm 自带的 `package.json`。确认包含 CLI、Broker worker、全部后台资源和 README 引用的本地文档，不包含私有状态、日志、配置、备份、测试样本或临时脚本。
+2. 核对 `pack:cli` 生成的私有归档，确认包含内置 CLI、Broker worker、全部后台资源和命令手册，不包含私有状态、日志、配置、备份、测试样本或临时脚本。
 3. 使用空的仓库外目录打包。以下是 macOS 终端示例，从仓库根目录执行；逐步确认成功后继续。不要在真实用户环境启动候选服务来替代隔离检查。
 
 ```sh
 OUT="$(mktemp -d)"
 VERSION=$(node -p "require('./package.json').version")
-ARCHIVE="$OUT/rockfox-camp-$VERSION.tgz"
-npm pack --pack-destination "$OUT"
+ARCHIVE="$OUT/rockfox-camp-cli-$VERSION.tgz"
+npm run pack:cli -- --out "$OUT"
 tar -tzf "$ARCHIVE"
 shasum -a 256 "$ARCHIVE"
 ```
@@ -244,10 +246,9 @@ shasum -a 256 "$ARCHIVE"
 
 ```sh
 npm install --prefix "$OUT/verify" "$ARCHIVE"
-PKG="$OUT/verify/node_modules/rockfox-camp"
+PKG="$OUT/verify/node_modules/rockfox-camp-cli"
 (
   cd "$PKG" &&
-  npm run build &&
   node cli.mjs help
 )
 npm run test:browser -- "$PKG"
@@ -264,8 +265,8 @@ npm run test:browser -- "$PKG"
 | 身份 | 正式版本、源提交、标签 `vX.Y.Z`、文件名和 SHA-256；标签、源码版本与候选包一致 |
 | 用户影响 | 改动、受影响的供应商/协议/客户端、默认行为变化、迁移步骤、是否需要重启 |
 | 验收 | 各平台和 Node 版本的通过、失败、跳过或未验证范围；区分模拟测试、实机 Broker、合成推理和原生客户端 |
-| 恢复 | 上一个已验证包及摘要、状态兼容性、[升级与回滚步骤](deployment.md#升级与回滚) |
+| 恢复 | 状态兼容性、[升级与故障恢复步骤](deployment.md#升级与恢复)、暂停发布及后续修复方式 |
 
 涉及真实授权或推理的验收由获授权人员按[部署手册](deployment.md#验收)执行。不以健康检查、目录返回或单个平台通过来证明跨平台可用。若目标平台的必需检查未通过，暂停该范围的发布。
 
-App 工作流向 [GitHub Releases](https://github.com/Yanhu007/rockfox-camp/releases) 交付四个签名安装包及校验和、清单与来源证明，不发布 CLI 归档。只有独立的 npm 工作流才发布经过验证的 `rockfox-camp-cli` 归档，不发布私有根包。按[中断和撤回流程](release-and-updates.md#发布续跑与撤回)处理部分成功，修复使用新版本号，不覆盖原包或移动既有标签。
+App 工作流向 [GitHub Releases](https://github.com/Yanhu007/rockfox-camp/releases) 交付四个签名安装包及校验和、清单与来源证明。私有根包和内置 CLI 归档均不发布。按[中断和撤回流程](release-and-updates.md#发布续跑与撤回)处理部分成功，修复使用更高版本号，不覆盖原包或移动既有标签。

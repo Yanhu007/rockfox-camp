@@ -52,8 +52,8 @@ Windows PowerShell 中所有 `gh` / `git` 调用都使用清除注入 token 的�
 
 ## 3. 网关安装、认证与持久启动
 
-1. 使用已安装的 Rockfox Camp 桌面应用，或用 `npm run pack:cli` 生成独立候选包，按[部署手册](deployment.md)安装。不要让持久任务依赖 worktree 或会话目录。
-2. 在应用中启动后台服务，或运行 `rockfox-camp setup`。在「供应商连接」添加 Microsoft 365 账户，或使用安装版 CLI 的 `login-m365`。按组织策略完成 Windows Native Broker 交互授权及设备合规检查。
+1. 按[部署手册](deployment.md)安装 Rockfox Camp 桌面应用。不要让持久任务依赖 worktree 或会话目录。
+2. 在应用中启动后台服务，或使用[内置 CLI](cli.md#调用内置命令)的 `rockfox-camp setup`。在「供应商连接」添加 Microsoft 365 账户，或运行 `rockfox-camp login-m365`。按组织策略完成 Windows Native Broker 交互授权及设备合规检查。
 3. 在「系统信息 → 后台服务」开启「登录时自动启动」，在本机弹窗确认；也可通过桌面设置或 `rockfox-camp service startup --set on` 设置。任务使用当前用户交互式登录上下文和普通权限，不保存密码，不以 SYSTEM 运行。
 
 | 项目 | 值 |

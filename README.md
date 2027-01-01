@@ -8,30 +8,32 @@ launching AI agents, and tracking usage.
 Its local Node.js gateway connects to GitHub Copilot, Microsoft 365 Copilot, Zhipu GLM and Agnes AI
 and exposes native OpenAI and Anthropic inference APIs for Codex, Claude Desktop,
 VS Code Copilot and [Google Antigravity](#google-antigravity-app-and-cli).
-The gateway and CLI do not depend on a desktop application, its profile, or its runtime.
-The optional Rockfox Camp desktop shell uses the same local server and Portal.
+Install the [Rockfox Camp desktop app](https://github.com/Yanhu007/rockfox-camp/releases/latest)
+for macOS or Windows. It includes Node.js, the local server, the Portal and the
+[embedded CLI](docs/cli.md). The CLI ships and updates with the app, not as a
+standalone npm product. Installing Camp does not register a global command.
 
 The repository owns every gateway module and its Microsoft authentication worker.
 The worker calls the public API of the official pinned MSAL dependency; build
-never copies files from another checkout. Install dependencies with `npm ci`,
-run `npm test` and `npm run build`, then follow the configuration below.
+never copies files from another checkout. For development from source, install
+dependencies with `npm ci`, then run `npm test` and `npm run build`.
 
 ## 工程与运维手册
 
 | 任务 | 仓库文档 |
 |---|---|
-| 查看产品规划 | [Rockfox Camp CLI 与 App：共享服务、使用体验与发布计划](docs/product-plan.md) · [实施 Checklist](docs/product-checklist.md) |
+| 查看产品规划 | [Rockfox Camp 桌面应用：架构、使用体验与发布计划](docs/product-plan.md) · [实施 Checklist](docs/product-checklist.md) |
 | 了解基础使用统计 | [查看统计状态与上报示例](docs/cli.md#基础使用统计) · [Rockfox 多产品遥测与 Camp 统计口径](docs/telemetry.md) · [实施与验收](docs/product-checklist.md#产品遥测) |
-| 使用 CLI 管理本机服务 | [CLI 命令手册](docs/cli.md) |
+| 使用内置 CLI 管理本机服务 | [内置命令与调用方式](docs/cli.md) |
 | 构建并隔离验证桌面应用 | [桌面开发版](docs/ci-and-release.md#桌面开发版) |
 | 下载品牌标志 | [Rockfox 与 Camp 原图、尺寸、浅色和深色版本](docs/brand/README.md) |
 | 设计和评审变更 | [架构、开发与管理后台 UX 规范](docs/engineering-handbook.md) |
 | 添加、安装与管理客户端 | [我的客户端与安装](docs/deployment.md#我的客户端与安装) · [接入中心设计与路线图](docs/client-hub.md) |
 | 选择回归用例、判断验收范围 | [测试规范](docs/engineering-handbook.md#测试规范) |
-| 安装、配置、排障或回滚 | [macOS / Windows 部署手册](docs/deployment.md) · [Windows M365 专项实践](docs/windows-m365-best-practices.md) |
+| 安装、配置、升级与故障恢复 | [macOS / Windows 部署手册](docs/deployment.md) · [Windows M365 专项实践](docs/windows-m365-best-practices.md) |
 | 检查候选版本、交付安装包 | [CI 与发布规范](docs/ci-and-release.md) · [新 Windows 电脑恢复发布环境](docs/release-and-updates.md#新电脑恢复发布环境) |
 
-These guides live in the source repository, not in the runtime tarball.
+The embedded runtime includes the CLI reference. The full guides live in the source repository.
 
 ## Current provider model
 
@@ -169,12 +171,13 @@ The `.../` gateway entries refer to the private state directory in the first
 row; `configLibrary` entries refer to Claude's separate third-party directory.
 Other applications' profiles and normal Claude cloud history are not gateway data.
 The new default state directory starts fresh; the previous directory is not
-read automatically. `rockfox-camp` is the only CLI command name. See the
+read automatically. `rockfox-camp` below is shorthand for the [embedded CLI](docs/cli.md). See the
 [cutover plan](docs/camp-naming.md) before switching an existing installation.
 
 ## Requirements and authorization
 
-- Node.js >=22.12 on Windows or macOS; `gh` must be on PATH for GitHub requests.
+- The app includes Node.js. Source development requires Node.js >=22.12.
+  `gh` must be on PATH for GitHub requests.
 - For Zhipu, add an [API key](#智谱-glm). GitHub and Microsoft sign-in are not required.
 - For Agnes, create an API key in the [developer console](https://platform.agnes-ai.com/).
   In **供应商连接 → 添加账户 → Agnes**, paste it and select **验证并保存**.
@@ -801,14 +804,14 @@ requests a normal quit and never force-kills the App. For subsequent launches,
 open **配置** and choose **启动 App**, **重启 App** or **新建会话**. Opening the
 drawer only checks the saved selection against the current catalog.
 
-Alternatively, expand **手动启动命令** and run the command from the Rockfox
-installation directory with the same state directory and port:
+Alternatively, expand **手动启动命令** or use the [embedded CLI](docs/cli.md)
+with the same state directory and port:
 
 ```sh
-node cli.mjs antigravity --client app
-node cli.mjs antigravity --client cli --model agnes/ACCOUNT/agnes-3.0-flash -- --no-server
-node cli.mjs antigravity --client app --provider github-personal --account ACCOUNT
-node cli.mjs antigravity --client cli --provider github-personal --account ACCOUNT --model MODEL_ID -- --no-server
+rockfox-camp antigravity --client app
+rockfox-camp antigravity --client cli --model agnes/ACCOUNT/agnes-3.0-flash -- --no-server
+rockfox-camp antigravity --client app --provider github-personal --account ACCOUNT
+rockfox-camp antigravity --client cli --provider github-personal --account ACCOUNT --model MODEL_ID -- --no-server
 ```
 
 Replace `ACCOUNT` and `MODEL_ID` with the account ID and original model ID.
@@ -833,7 +836,7 @@ The model menu is fixed at launch (pin one with `--model` if more than 32
 qualify). Requests recheck the live catalog and reject stale or missing
 models. Changing a saved selection does not reroute an existing client.
 To replace the one-year TLS certificate and revoke **all** Antigravity
-credentials, run `node cli.mjs rotate-antigravity --port 18189 --confirm`
+credentials, run `rockfox-camp rotate-antigravity --port 18189 --confirm`
 against the running service, then relaunch those clients from Rockfox.
 Keep the identity directory private; do not share it or install the certificate
 system-wide. Before upgrading from a per-process listener, save your work
@@ -841,33 +844,23 @@ and quit the old App once, then relaunch it from the updated gateway.
 Verify **Enterprise Gateway** in the client, select an eligible model, start a new
 conversation and match the answer to a successful Chat request in **请求诊断**.
 
-## Standalone distribution and login startup
+## Desktop installation and login startup
 
-```sh
-npm run pack:cli
-npm install -g /absolute/output/rockfox-camp-cli-X.Y.Z.tgz
-rockfox-camp setup
-rockfox-camp service startup --json
-rockfox-camp service startup --set on
-```
-
-The tarball includes all gateway modules, the local `admin/` console assets and
-this repository's own `broker-worker.mjs`, which uses the official MSAL package.
-The installed package needs neither checkout nor root `node_modules`. Do not
-distribute local state or client credentials. Replace the example archive path
-with the one printed by `pack:cli`. Installation alone does not enable login startup.
+Install the signed `.dmg` or `.exe` for your system and CPU, open Rockfox Camp
+and start the local service when prompted. No separate npm installation is
+needed. Installation alone does not enable login startup.
 
 Windows Task Scheduler runs **Rockfox Camp Server** at the current user's
 interactive logon. macOS uses `com.rockfox.camp.server`. Both target the
-managed runtime's `current` entry, not the checkout or the npm installation.
+managed runtime's `current` entry, not the checkout or the app window.
 In **系统信息 → 后台服务**, confirm a switch change in the native dialog on
 the host. Cancelling or timing out leaves the setting unchanged. The switch
 only affects the next login, not the current process or tray/menu startup.
-See [deployment](docs/deployment.md#设置登录启动) for local-prefix installation.
+See [deployment](docs/deployment.md#设置登录启动) for platform-specific details.
 
 ## Daily operations and upgrades
 
-For an installed CLI:
+For diagnostics, use the [CLI bundled with the app](docs/cli.md):
 
 ```sh
 # Check the process and the login registration separately.
@@ -885,10 +878,11 @@ rockfox-camp models --provider github-emu --account work_emu
 rockfox-camp smoke --provider github-personal --account octocat --model gpt-6.1-sol
 ```
 
-For an authenticated health check without exposing the key in command arguments:
+For an authenticated macOS health check, use the [app runtime](docs/cli.md#调用内置命令)
+without exposing the key in command arguments:
 
 ```sh
-node --input-type=module <<'NODE'
+"$camp_runtime/node" --input-type=module <<'NODE'
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -908,18 +902,19 @@ Health reports the listener's availability and supported Provider IDs, **not**
 their credentials, model permissions or inference readiness. Change the port if
 you selected a non-default port during setup.
 
-To upgrade within the new Camp layout, verify and install the next CLI archive,
-then review and confirm the managed service switch:
+Use **桌面设置 → 版本更新 → 检查更新** to update the app, embedded CLI and
+managed service together. After a manual app installation, review and confirm
+the service upgrade in **桌面设置 → 本机服务 → 升级本机服务** or use the new app's embedded CLI:
 
 ```sh
 rockfox-camp service update --plan
 rockfox-camp service update --apply PLAN_ID
 ```
 
-Do not regenerate the local key, repeat client setup, or replace account state
-just to update code. The installed CLI and App share the same independent
-service. Use `rockfox-camp service rollback --plan` to inspect the previous
-compatible version. Do not start a second foreground gateway on the same port.
+Camp only upgrades forward. If a new service fails to activate, Camp tries to
+restart the original service on the same port. If recovery cannot be confirmed,
+check the service status and private backups before retrying. Do not regenerate
+the local key, repeat client setup or start a second gateway on that port.
 
 ### Returning to the previous setup
 
@@ -1022,8 +1017,8 @@ inference must be verified separately for each account.
 
 The client observations below describe the gateway integration before this
 repository's independent worker extraction, not a new verification of every
-client against a fresh installation. Validate the separately packed distribution
-and its physical broker before deploying an update. This repository does not
+client against a fresh installation. Validate the desktop app and its physical
+broker before deploying an update. This repository does not
 include another application's implementation or its tests.
 
 The independent extraction itself passed **43 tests** and its own build.

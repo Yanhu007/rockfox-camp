@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { access, cp, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { access, cp, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -34,7 +34,8 @@ try {
   const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
   assert.equal(pkg.name, name);
   assert.equal(pkg.version, initialVersion);
-  assert(!pkg.private && !pkg.devDependencies && !pkg.scripts);
+  if (!upgrade) assert.equal(pkg.private, true);
+  assert(!pkg.devDependencies && !pkg.scripts);
   assert.deepEqual(pkg.bin, { 'rockfox-camp': 'cli.mjs' });
   const payload = await verifyPayload(root, initialVersion, receipt?.revision ?? process.env.GITHUB_SHA);
   if (receipt) assert.equal(payload.payloadSha256, receipt.payloadSha256);
@@ -173,22 +174,26 @@ try {
   await assertPreserved();
   const candidatePrefix = join(prefix, 'candidate');
   const next = cliInstallation(candidatePrefix, directory, home);
-  const candidate = upgrade ? next.root : candidatePrefix;
-  const nextVersion = target?.version ?? initialVersion.replace(/\d+$/, patch => String(BigInt(patch) + 1n));
+  const bootstrap = (base, name) => import(pathToFileURL(join(base, 'packages', 'bootstrap', `${name}.mjs`)));
+  async function newerFixture(previous) {
+    const version = previous.replace(/\d+$/, patch => String(BigInt(patch) + 1n));
+    const path = join(candidatePrefix, version);
+    await cp(root, path, { recursive: true });
+    await writeFile(join(path, 'package.json'), JSON.stringify({ ...pkg, version }));
+    return { root: path, version };
+  }
+  let candidate;
   if (upgrade) {
     await mkdir(candidatePrefix);
     next.install(upgrade);
-    const installed = await verifyPayload(candidate, nextVersion, target.revision);
+    const installed = await verifyPayload(next.root, target.version, target.revision);
     assert.equal(installed.payloadSha256, target.payloadSha256);
     assert.equal((await next.command('status')).instanceId, first.instanceId);
+    candidate = { root: next.root, version: target.version };
   } else {
-    await cp(root, candidate, { recursive: true });
-    await writeFile(join(candidate, 'package.json'), JSON.stringify({ ...pkg, version: nextVersion }));
+    candidate = await newerFixture(initialVersion);
   }
-  const { planRuntimeChange, applyRuntimeChange, planRuntimeRepair, repairRuntime } = await import(
-    pathToFileURL(join(candidate, 'packages', 'bootstrap', 'transition.mjs')));
-  const nextService = await import(pathToFileURL(join(candidate, 'packages', 'bootstrap', 'service.mjs')));
-  const nextRuntime = await import(pathToFileURL(join(candidate, 'packages', 'bootstrap', 'managed.mjs')));
+  const { planRuntimeChange, applyRuntimeChange } = await bootstrap(candidate.root, 'transition');
   const plan = await planRuntimeChange(options);
   if (upgrade) {
     assert.deepEqual(await next.command('service', 'update', '--plan'), plan);
@@ -201,74 +206,75 @@ try {
   authorizing = false;
   assert.equal(starts, 1);
   failActivation = true;
-  await assert.rejects(applyRuntimeChange(options, plan.planId), { code: 'RUNTIME_ROLLED_BACK' });
+  await assert.rejects(applyRuntimeChange(options, plan.planId), { code: 'RUNTIME_RESTORED' });
   assert.equal((await activeRuntime(store, directory)).slot, current.slot);
   assert.equal((await command('status')).payloadSha256, payload.payloadSha256);
   await assertPreserved();
   await assert.rejects(applyRuntimeChange(options, plan.planId), { code: 'RUNTIME_PLAN_CHANGED' });
   failActivation = false;
   const change = await applyRuntimeChange(options, (await planRuntimeChange(options)).planId);
-  assert.equal(change.version, nextVersion);
+  assert.equal(change.version, candidate.version);
+  assert.equal((await planRuntimeChange(options)).unchanged, true);
+  const liveStatus = await command('status');
+  assert.equal(liveStatus.instanceId, change.instanceId);
+  assert.equal(liveStatus.payloadSha256, plan.to.payloadSha256);
   if (!upgrade) {
-    const older = await import(pathToFileURL(join(root, 'packages', 'bootstrap', 'transition.mjs')));
+    const older = await bootstrap(root, 'transition');
     await assert.rejects(older.planRuntimeChange(options), { code: 'RUNTIME_DOWNGRADE' });
     await assert.rejects(older.applyRuntimeChange(options, plan.planId), { code: 'RUNTIME_DOWNGRADE' });
     assert.equal((await command('status')).instanceId, change.instanceId);
-  }
-  const rollback = await command('service', 'rollback', '--plan');
-  assert.equal(rollback.to.version, initialVersion);
-  assert.equal(rollback.to.payloadSha256, payload.payloadSha256);
-  assert.equal((await activeRuntime(store, directory)).version, nextVersion);
-  if (upgrade) {
+  } else {
     assert.equal((await next.command('status')).payloadSha256, target.payloadSha256);
-    assert.equal((await command('status')).instanceId, change.instanceId);
-    assert.deepEqual(await next.command('service', 'rollback', '--plan'), rollback);
   }
   await assertPreserved(join(directory, 'service-backups', change.backupId));
   await assertPreserved();
-  const back = await applyRuntimeChange(options, rollback.planId, true);
-  assert.equal(back.version, initialVersion);
-  assert.equal((await activeRuntime(store, directory)).slot, current.slot);
-  assert.equal((await command('status')).payloadSha256, payload.payloadSha256);
-  await assertPreserved(join(directory, 'service-backups', back.backupId));
-  await assertPreserved();
   if (!upgrade && ['win32', 'darwin'].includes(process.platform)) {
-    const helper = base => import(pathToFileURL(join(base, 'packages', 'bootstrap', 'desktop-update.mjs')));
-    const { desktopUpdate: before } = await helper(root);
-    const { desktopUpdate: after } = await helper(candidate);
+    const { desktopUpdate: before } = await bootstrap(candidate.root, 'desktop-update');
     managedServer = false;
     await assert.rejects(before('plan', null, options), { code: 'RUNTIME_NOT_CONFIGURED' });
     managedServer = true;
     const offer = await before('plan', null, options);
     authorizing = true;
     await assert.rejects(before('suspend', offer.planId, options), { code: 'SERVER_BUSY' });
-    assert.equal((await command('status')).instanceId, back.instanceId);
+    assert.equal((await command('status')).instanceId, change.instanceId);
     authorizing = false;
     await before('suspend', offer.planId, options);
     assert.equal((await command('status')).status, 'stopped');
     await before('restore', offer.binding, options);
-    assert.equal((await command('status')).version, initialVersion);
+    assert.equal((await command('status')).version, candidate.version);
     await assert.rejects(before('suspend', offer.planId, options), { code: 'RUNTIME_PLAN_CHANGED' });
+    candidate = await newerFixture(candidate.version);
+    const { desktopUpdate: after } = await bootstrap(candidate.root, 'desktop-update');
     const retry = await before('plan', null, options);
     await before('suspend', retry.planId, options);
     await assert.rejects(after('resume', 'unrelated', options), { code: 'RUNTIME_PLAN_CHANGED' });
     await after('resume', retry.binding, options);
     const live = await command('status');
-    assert.equal(live.version, nextVersion);
+    assert.equal(live.version, candidate.version);
     assert.equal(live.url, first.url);
-    assert.notEqual(live.instanceId, back.instanceId);
+    assert.notEqual(live.instanceId, change.instanceId);
     await assert.rejects(after('resume', retry.binding, options), { code: 'RUNTIME_PLAN_CHANGED' });
-    await applyRuntimeChange(options, (await planRuntimeChange(options, true)).planId, true);
+    await assert.rejects(before('plan', null, options), { code: 'RUNTIME_DOWNGRADE' });
     await instance.close();
-    const stopped = await before('plan', null, options);
-    await before('suspend', stopped.planId, options);
-    await after('resume', stopped.binding, options);
+    await assert.rejects(after('restore', retry.binding, options), { code: 'RUNTIME_PLAN_CHANGED' });
+    const stopped = await after('plan', null, options);
+    await after('suspend', stopped.planId, options);
+    candidate = await newerFixture(candidate.version);
+    const { desktopUpdate: latest } = await bootstrap(candidate.root, 'desktop-update');
+    await latest('resume', stopped.binding, options);
     assert.equal((await command('status')).status, 'stopped');
-    assert.equal((await activeRuntime(store, directory)).version, nextVersion);
-    await nextService.startService(options);
-    await applyRuntimeChange(options, (await planRuntimeChange(options, true)).planId, true);
+    const older = await bootstrap(root, 'transition');
+    await assert.rejects(older.planRuntimeRepair(options), { code: 'RUNTIME_DOWNGRADE' });
+    await assert.rejects(older.repairRuntime(options, plan.planId), { code: 'RUNTIME_DOWNGRADE' });
+    assert.equal((await startService(options)).version, candidate.version);
     await assertPreserved();
   }
+  const nextService = await bootstrap(candidate.root, 'service');
+  const nextRuntime = await bootstrap(candidate.root, 'managed');
+  const { planRuntimeRepair, repairRuntime } = await bootstrap(candidate.root, 'transition');
+  const upgraded = await nextRuntime.activeRuntime(store, directory);
+  assert.equal(upgraded.version, candidate.version);
+  assert(!(await readdir(store)).some(name => name === 'switch-back' || name.startsWith('previous-')));
   const beforeRestart = starts;
   if (receipt && !upgrade) await writeInventory(receipt, root, process.version);
   uninstall();
@@ -276,12 +282,13 @@ try {
   assert.match(await (await fetch(`${instance.url}/admin`)).text(), /Rockfox Camp/);
   const { node, launcher } = launcherPaths(join(store, 'current'));
   const check = JSON.parse(execFileSync(node, [launcher, '--check'], { cwd: home, env, encoding: 'utf8', timeout: 20_000 }));
-  assert.equal(check.payloadSha256, payload.payloadSha256);
+  assert.equal(check.version, candidate.version);
+  assert.equal(check.payloadSha256, upgraded.payloadSha256);
   await instance.close();
   const restarted = await nextService.startService({ ...options, port: undefined });
   assert.equal(restarted.url, first.url);
   assert.equal(starts, beforeRestart + 1);
-  await writeFile(join(current.slot, 'admin', 'app.js'), 'changed');
+  await writeFile(join(upgraded.slot, 'admin', 'app.js'), 'changed');
   await assert.rejects(planRuntimeRepair(options), { code: 'RUNTIME_REPAIR_REQUIRES_STOP' });
   await assert.rejects(nextService.restartService({ ...options, instanceId: restarted.instanceId, confirm: true }), { code: 'RUNTIME_DAMAGED' });
   assert.equal((await nextService.startService(options)).instanceId, restarted.instanceId);
@@ -295,11 +302,11 @@ try {
     : await repairRuntime(options, repair.planId);
   assert.equal(repaired.port, port);
   const selected = await nextRuntime.activeRuntime(store, directory);
-  assert.equal(selected.version, nextVersion);
-  assert.notEqual(selected.slot, current.slot);
+  assert.equal(selected.version, candidate.version);
+  assert.notEqual(selected.slot, upgraded.slot);
   assert.equal(selected.payloadSha256, repair.to.payloadSha256);
   if (process.platform === 'win32') await verifyNativeModules(selected.slot, `windows-${process.arch}`);
-  assert.equal(await readFile(join(current.slot, 'admin', 'app.js'), 'utf8'), 'changed');
+  assert.equal(await readFile(join(upgraded.slot, 'admin', 'app.js'), 'utf8'), 'changed');
   await assert.rejects(repairRuntime(options, repair.planId), { code: 'RUNTIME_PLAN_CHANGED' });
   assert.equal(starts, beforeRestart + 1);
   if (upgrade) {
@@ -309,13 +316,13 @@ try {
     assert.equal((await next.command('status')).payloadSha256, target.payloadSha256);
     await instance.close();
     next.uninstall();
-    await assert.rejects(access(candidate), { code: 'ENOENT' });
+    await assert.rejects(access(candidate.root), { code: 'ENOENT' });
     const repairedInfo = JSON.parse(execFileSync(node, [launcher, '--check'], { cwd: home, env, encoding: 'utf8', timeout: 20_000 }));
     assert.equal(repairedInfo.payloadSha256, target.payloadSha256);
-    console.log(`Upgrade and rollback: ${receipt.revision.slice(0, 12)} -> ${target.revision.slice(0, 12)} verified.`);
+    console.log(`Forward upgrade and failure recovery: ${receipt.revision.slice(0, 12)} -> ${target.revision.slice(0, 12)} verified.`);
   }
   await assertPreserved();
-  console.log('CLI candidate: global install, shared server, versioned runtime, launcher, uninstall and integrity checks passed.');
+  console.log('Embedded CLI: isolated install, shared server, versioned runtime, launcher, uninstall and integrity checks passed.');
 } finally {
   await instance?.close();
   await rm(prefix, { recursive: true, force: true, maxRetries: 3 });

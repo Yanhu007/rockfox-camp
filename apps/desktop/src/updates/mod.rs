@@ -35,7 +35,7 @@ pub enum Problem {
     ServiceBusy,
     ServicePort,
     ServiceUnverified,
-    ServiceRolledBack,
+    ServiceRestored,
     ServiceStartup,
     ServiceRecovery,
     Install,

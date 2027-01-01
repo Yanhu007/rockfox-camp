@@ -84,11 +84,11 @@ test('one immutable daily report per state directory across entries, restart, we
     ['desktop', 'new', true, true, null, null],
     ['desktop', 'none', true, false, 1, 'up'],
     ['cli', 'none', false, true, 7, 'same'],
-    ['desktop', 'none', true, false, 30, 'down'],
+    ['desktop', 'none', true, false, 30, null],
   ]);
 });
 
-test('a later entry updates its version baseline without changing the first report', async t => {
+test('a lower version contributes to distribution without lowering the same-entry upgrade baseline', async t => {
   const f = await fixture(t);
   const collector = await f.start();
   await collector.activity('cli', '1.0.0', 'arm64');
@@ -100,8 +100,11 @@ test('a later entry updates its version baseline without changing the first repo
   f.nextDay(2);
   await collector.activity('cli', '2.0.0', 'arm64');
   await f.waitFor(data => !data.queue.length);
+  f.nextDay(3);
+  await collector.activity('cli', '3.0.0', 'arm64');
+  await f.waitFor(data => !data.queue.length);
   assert.deepEqual(f.sent.map(({ body }) => [body.entry, body.version, body.version_change]), [
-    ['cli', '1.0.0', null], ['desktop', '1.0.0', null], ['cli', '2.0.0', 'down'],
+    ['cli', '1.0.0', null], ['desktop', '1.0.0', null], ['cli', '2.0.0', null], ['cli', '3.0.0', 'same'],
   ]);
 });
 
@@ -320,6 +323,7 @@ test('only an approved staged payload can select production transport; metadata 
     } });
     const directory = join(out, 'stage');
     const pkg = JSON.parse(await readFile(join(directory, 'package.json'), 'utf8'));
+    assert.equal(pkg.private, true);
     const mod = await import(pathToFileURL(join(directory, 'packages/server/telemetry.mjs')));
     const payload = await verifyPayload(directory, source.version, revision);
     assert.equal(mod.telemetryRelease(pkg, {}), enabled);
@@ -371,7 +375,7 @@ test('only an approved staged payload can select production transport; metadata 
   for (const key of ['CI', 'GITHUB_ACTIONS', 'NODE_TEST_CONTEXT', 'CAMP_TEST_NO_UPDATES']) {
     assert.equal(mod.telemetryRelease(pkg, { [key]: '1' }), false);
   }
-  for (const changes of [{ private: true }, { name: 'rockfox-camp' }, { version: '1.2.3-dev' }, { camp: {} }]) {
+  for (const changes of [{ private: false }, { name: 'rockfox-camp' }, { version: '1.2.3-dev' }, { camp: {} }]) {
     assert.equal(mod.telemetryRelease({ ...pkg, ...changes }, {}), false);
   }
 });

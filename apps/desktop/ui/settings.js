@@ -7,12 +7,11 @@ const labels = {
   RUNTIME_DAMAGED: '服务副本校验失败，请在下方修复。',
   RUNTIME_UNAVAILABLE: '无法加载应用内置组件，请重新安装桌面应用。无需另外安装 Node.js。',
   RUNTIME_INCOMPATIBLE: '运行目录版本不兼容，请先核实原安装版本。',
-  RUNTIME_DOWNGRADE: '本机服务版本较新，请先更新桌面应用。如需回退服务，请选择「预览回退」。',
-  RUNTIME_NO_ROLLBACK: '没有可回退的兼容版本。',
+  RUNTIME_DOWNGRADE: '本机服务版本较新，请先更新桌面应用。',
   RUNTIME_PLAN_CHANGED: '计划已失效，请重新预览。',
   RUNTIME_REPAIR_REQUIRES_STOP: '请先停止本机服务，再修复副本。',
   RUNTIME_REPAIR_FAILED: '修复副本未通过检查。原文件未替换，请核对应用安装。',
-  RUNTIME_ROLLED_BACK: '切换失败，已重新启动原版本。',
+  RUNTIME_RESTORED: '升级未完成，已恢复原服务。',
   RUNTIME_RECOVERY_REQUIRED: '未能确认恢复，请核对私有备份和运行目录，不要重复操作。',
   SERVER_BUSY: '仍有请求、授权、安装或同步在进行。请稍后再试。',
   SERVER_INSTANCE_CHANGED: '服务实例已变化，请重新检测。',
@@ -22,7 +21,7 @@ const labels = {
   STARTUP_CHANGED: '登录启动项已发生变化，请重新检测后再试。',
 };
 const describe = code => labels[code] ?? '操作未完成，请重新检测并检查本机安装和权限。';
-const actions = ['stop', 'repair', 'update', 'rollback'];
+const actions = ['stop', 'repair', 'update'];
 const portalNavItems = [...document.querySelectorAll('[data-portal-view]')];
 let pending;
 let info;
@@ -98,7 +97,7 @@ async function refresh(message = '', origin) {
   }
   if (info?.version) element('sidebarVersion').textContent = info.version;
   element('repair').hidden = !stopped || !(managed || ['RUNTIME_DAMAGED', 'M365_BROKER_NOT_INSTALLED'].includes(service.reason));
-  element('update').hidden = element('rollback').hidden = !running || !managed;
+  element('update').hidden = !running || !managed;
   element('stop').hidden = !running;
   element('runtime').textContent = info ? `内置 Node.js ${info.node}` : describe(doctor.reason);
   element('github').textContent = !info ? '' : info.dependencies.githubCli
@@ -137,7 +136,7 @@ async function preview(action) {
       ? `停止后，外部客户端暂时无法调用模型。当前有 ${info.active} 个活跃请求，忙时不会强制停止。`
       : action === 'repair'
         ? `从本机安装包重建 ${describeVersion(plan.to)} 服务副本。保留原文件和端口 ${plan.port}，不启动服务。`
-        : `从 ${describeVersion(plan.from)} 切换至 ${describeVersion(plan.to)}。服务会暂时停止，备份私有状态并核验目录。`;
+        : `从 ${describeVersion(plan.from)} 升级至 ${describeVersion(plan.to)}。服务会暂时停止，备份私有状态并核验目录。`;
     pending = { action, proof: plan.planId };
     element('plan').hidden = false;
   } catch (code) {
@@ -184,7 +183,7 @@ const updateProblems = {
   'service-busy': '还有请求、授权、安装或同步任务。请等任务完成后再试。',
   'service-port': '无法确认原端口上的服务。请核对占用者，正常退出后再试。不会强制退出或更换端口。',
   'service-unverified': '无法核实服务副本或登录启动项。请重新检测；如果在终端运行了服务，请先在原终端正常停止。',
-  'service-rolled-back': '新版服务未通过检查，已恢复原服务。请检查本机服务后再切换。',
+  'service-restored': '新版服务未通过检查，已恢复原服务。请检查本机服务后再升级。',
   'service-startup': '未能确认登录启动项已切换。请检查旧登录项，再核对「登录时」的设置。',
   'service-recovery': '未能确认服务已恢复。请重新检测，核对服务状态和原端口后再启动。',
   install: '更新未完成，请重新检查或使用官方安装包修复。',
@@ -229,7 +228,7 @@ function showUpdate(view) {
   element('installResult').hidden = lastInstall == null;
   element('installResult').classList.toggle('warning', lastInstall === false || Boolean(serviceProblem));
   const serviceHint = serviceProblem === 'service-busy' && lastInstall
-    ? '服务仍在忙。任务结束后，请在下方切换本机服务版本；如服务已停，请返回工作台启动。'
+    ? '服务仍在忙。任务结束后，请在下方升级本机服务；如服务已停，请返回工作台启动。'
     : updateProblems[serviceProblem] || updateProblems['service-recovery'];
   element('installResult').textContent = serviceProblem
     ? (lastInstall ? '桌面应用已更新。' : '上次更新未完成。') + serviceHint

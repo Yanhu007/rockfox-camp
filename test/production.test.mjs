@@ -12,7 +12,6 @@ import { releaseFiles } from '../scripts/production/package.mjs';
 import { checkReleaseIdentities, loadMacOSCredentials, loadR2Credentials, loadTauriCredentials,
   windowsApproval, windowsSigningAccount } from '../scripts/production/infisical.mjs';
 import { verifyAsset, verifyDraft } from '../scripts/production/github.mjs';
-import { checkNpm, npmRun } from '../scripts/production/registry.mjs';
 import { preflight } from '../scripts/production/preflight.mjs';
 import { approvalName, reserveSigningOutput, signBundle, stageInstaller, toolEnvironment, verifyProvenance } from '../scripts/production/sign-windows.mjs';
 
@@ -48,7 +47,7 @@ test('App preflight reports missing protections without requiring npm provisioni
   });
   const report = issues.join('\n');
   assert(!report.includes('CSC_LINK') && !report.includes('TAURI_SIGNING_PRIVATE_KEY'));
-  assert.doesNotMatch(report, /CAMP_FIRST_|npm/i);
+  assert.doesNotMatch(report, /npm/i);
   assert.doesNotMatch(report, /CERTUM_EMAIL|SimplySign Desktop/);
   for (const field of ['production-windows', 'CAMP_WINDOWS_CERT_SHA256', 'production-cdn', 'production-macos', 'release.yml',
     'INFISICAL_PRODUCTION_IDENTITY_ID', 'INFISICAL_MACOS_PROJECT_ID', 'INFISICAL_CDN_PROJECT_ID',
@@ -91,21 +90,6 @@ test('App release and recovery require neither local signing tools nor an npm ac
   assert.match((await preflight({ ...options, restoring: true })).issues.join(' '), /production-windows/);
 });
 
-test('npm only accepts its own enabled manual release for this exact version on protected main', () => {
-  const env = { GITHUB_REPOSITORY: 'Yanhu007/rockfox-camp', GITHUB_REF: 'refs/heads/main',
-    GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_REF_PROTECTED: 'true', GITHUB_SHA: '1'.repeat(40),
-    GITHUB_WORKFLOW_REF: 'Yanhu007/rockfox-camp/.github/workflows/release-npm.yml@refs/heads/main',
-    GITHUB_ACTOR: 'Yanhu007', GITHUB_TRIGGERING_ACTOR: 'Yanhu007', CAMP_NPM_VERSION: version,
-    CAMP_NPM_RELEASE_ENABLED: 'true' };
-  assert.equal(npmRun(env), env.GITHUB_SHA);
-  for (const change of [
-    { CAMP_NPM_RELEASE_ENABLED: undefined, CAMP_RELEASE_ENABLED: 'true' },
-    { GITHUB_REF: `refs/tags/${tag}`, GITHUB_EVENT_NAME: 'push' },
-    { GITHUB_WORKFLOW_REF: env.GITHUB_WORKFLOW_REF.replace('release-npm', 'release') },
-    { GITHUB_REF_PROTECTED: 'false' }, { GITHUB_TRIGGERING_ACTOR: 'someone-else' }, { CAMP_NPM_VERSION: `${version}-rc.1` },
-  ]) assert.throws(() => npmRun({ ...env, ...change }));
-});
-
 test('release preparation requires the exact tip of protected main, not an older merged commit', () => {
   const revision = 'a'.repeat(40);
   const main = { name: 'main', protected: true, commit: { sha: revision } };
@@ -126,16 +110,6 @@ test('the signing draft must belong to this exact run; an existing asset cannot 
   const asset = { name: file.name, size: file.size, digest: `sha256:${file.sha256}`, state: 'uploaded' };
   verifyAsset(asset, file);
   assert.throws(() => verifyAsset({ ...asset, digest: 'sha256:changed' }, file), /conflict/);
-});
-
-test('resuming npm distinguishes a missing version from a verified or conflicting publication', () => {
-  const registry = { 'dist-tags': { latest: version }, versions: {
-    [version]: { name: 'rockfox-camp-cli', version, dist: { integrity: 'sha512-archive' } },
-  } };
-  assert.equal(checkNpm(null, 'sha512-archive'), false);
-  assert.equal(checkNpm(registry, 'sha512-archive'), true);
-  assert.throws(() => checkNpm(registry, 'sha512-other'), /conflict/);
-  assert.throws(() => checkNpm({ ...registry, 'dist-tags': { latest: 'different' } }, 'sha512-archive'), /conflict/);
 });
 
 function productionRun(version, id) {

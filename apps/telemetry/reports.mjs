@@ -42,7 +42,7 @@ async function summary(db, id, product, day, today) {
   const month = monthStart(day);
   const [history, cumulative, platforms, versions] = await db.batch([
     db.prepare(`SELECT day, active, activated, existing, unknown, week_first, month_first, retained_1, retained_7,
-      retained_30, comparable, upgrades, downgrades
+      retained_30, comparable, upgrades
       FROM product_daily WHERE product_id = ? AND day BETWEEN ? AND ? ORDER BY day DESC`)
       .bind(id, shiftDay(day, -30), day),
     db.prepare('SELECT SUM(activated) AS total FROM product_daily WHERE product_id = ? AND day <= ?').bind(id, day),
@@ -54,7 +54,7 @@ async function summary(db, id, product, day, today) {
       FROM platform_daily WHERE product_id = ? AND day BETWEEN ? AND ?
       GROUP BY platform, arch ORDER BY active DESC, platform, arch`)
       .bind(day, day, week, month, id, week < month ? week : month, day),
-    db.prepare(`SELECT entry, version, active, comparable, upgrades, downgrades FROM entry_daily
+    db.prepare(`SELECT entry, version, active, comparable, upgrades FROM entry_daily
       WHERE product_id = ? AND day = ? ORDER BY active DESC, entry, version`).bind(id, day),
   ]);
   const rows = history.results;
@@ -122,8 +122,8 @@ function dashboard(products, data, today) {
   <p>存量首次观察 ${display(daily?.existing)} · 来源不明 ${display(daily?.unknown)} · 仅新增计入累计激活</p>
   ${table('系统与架构', ['系统', '架构', '新增', '日活', '日活占比', '周活', '月活'],
     data.platforms.map(p => [p.platform, p.arch, p.activated, p.active, percent(p.percent), p.weekly, p.monthly]))}
-  ${table('当日首个入口与版本', ['入口', '版本', '日活', '可比较', '升级', '回退'],
-    data.versions.map(v => [v.entry, v.version, v.active, v.comparable, v.upgrades, v.downgrades]))}
+  ${table('当日首个入口与版本', ['入口', '版本', '日活', '可比较', '升级'],
+    data.versions.map(v => [v.entry, v.version, v.active, v.comparable, v.upgrades]))}
   ${table('当日回访', ['激活日', '间隔', '当日新增基数', '回访', '留存率'],
     data.retention.map(r => [r.cohort, `${r.offset} 天`, r.activated, r.returned, percent(r.percent)]))}
   ${table('近 31 天有报告的日期', ['日期', '日活', '新增', '存量首次观察', '来源不明', '升级率'],

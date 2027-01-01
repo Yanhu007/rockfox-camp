@@ -107,7 +107,7 @@ jobs:
           name: rockfox-camp-upgrade-baseline
           path: dist/upgrade-from
       - if: runner.os == 'macOS' || runner.os == 'Windows'
-        name: Verify upgrade, rollback, repair and uninstall against the shared candidate
+        name: Verify forward upgrades, failure recovery, repair and uninstall
         shell: bash
         run: npm run verify:cli -- dist/upgrade-from/rockfox-camp-cli-*.tgz dist/rockfox-camp-cli-*.tgz
       - if: runner.os == 'macOS'

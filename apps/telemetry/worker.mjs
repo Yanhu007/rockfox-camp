@@ -51,7 +51,7 @@ async function record(db, report, limit) {
   };
   const changes = {
     comparable: Number(version_change !== null),
-    upgrades: Number(version_change === 'up'), downgrades: Number(version_change === 'down'),
+    upgrades: Number(version_change === 'up'),
   };
   try {
     await db.batch([

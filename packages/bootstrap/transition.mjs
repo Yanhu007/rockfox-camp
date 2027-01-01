@@ -8,7 +8,7 @@ import { githubEnvironment } from '../../auth.mjs';
 import { ProxyError, readGatewayKey, writePrivate } from '../../state.mjs';
 import { callCamp } from '../control-client/index.mjs';
 import { withStartupLock } from '../server/control.mjs';
-import { activeRuntime, packaged, previousRuntime, runtimeRoot, stageRuntime, switchRuntime } from './managed.mjs';
+import { activeRuntime, packaged, runtimeRoot, stageRuntime, switchRuntime } from './managed.mjs';
 import { compareVersion, isProductionVersion } from './payload.mjs';
 import { portInUse, serviceStatus, startPreparedRuntime, stopService } from './service.mjs';
 
@@ -102,7 +102,7 @@ export async function replaceStoppedRuntime(options, root, active, repair = fals
     if ((await serviceStatus(options)).status !== 'stopped' || await portInUse(active.port)) {
       throw new ProxyError('RUNTIME_REPAIR_REQUIRES_STOP', 409);
     }
-  }, { repair });
+  });
   return candidate;
 }
 
@@ -114,25 +114,24 @@ export function verifyRunningRuntime(running, active) {
   }
 }
 
-async function inspectChange(options, rollback) {
+async function inspectUpdate(options) {
   if (!packaged) throw new ProxyError('STANDALONE_RUNTIME_REQUIRED', 409);
   const running = await serviceStatus(options);
   if (running.status !== 'running') throw new ProxyError('SERVER_NOT_RUNNING', 503);
   const root = await runtimeRoot(options.directory, options);
   const active = await activeRuntime(root, options.directory);
   verifyRunningRuntime(running, active);
-  if (!rollback) preventDowngrade(active);
-  const previous = rollback ? await previousRuntime(root, active) : null;
-  const target = previous ?? { version: manifest.version, ...manifest.camp };
-  const plan = { action: rollback ? 'rollback' : 'update', port: active.port, instanceId: running.instanceId,
+  preventDowngrade(active);
+  const target = { version: manifest.version, ...manifest.camp };
+  const plan = { action: 'update', port: active.port, instanceId: running.instanceId,
     from: identity(active), to: identity(target), unchanged: active.version === target.version
       && active.revision === target.revision && active.payloadSha256 === target.payloadSha256 };
   const planId = createHash('sha256').update(JSON.stringify([basename(root), basename(active.slot), plan])).digest('hex');
-  return { plan: { ...plan, planId }, root, active, previous };
+  return { plan: { ...plan, planId }, root, active };
 }
 
-export async function planRuntimeChange(options, rollback = false) {
-  return (await inspectChange(options, rollback)).plan;
+export async function planRuntimeChange(options) {
+  return (await inspectUpdate(options)).plan;
 }
 
 export async function activateCandidate(directory, instanceId) {
@@ -145,14 +144,14 @@ export async function activateCandidate(directory, instanceId) {
   }
 }
 
-export async function applyRuntimeChange(options, planId, rollback = false) {
+export async function applyRuntimeChange(options, planId) {
   const { directory } = options;
   if (!planId) throw new ProxyError('RUNTIME_CONFIRMATION_REQUIRED', 409);
   return withStartupLock(directory, async () => {
-    const { plan, root, active, previous } = await inspectChange(options, rollback);
+    const { plan, root, active } = await inspectUpdate(options);
     if (planId !== plan.planId) throw new ProxyError('RUNTIME_PLAN_CHANGED', 409);
     if (plan.unchanged) return { outcome: 'unchanged', version: active.version };
-    const candidate = previous ?? await stageRuntime(root, directory, plan.port);
+    const candidate = await stageRuntime(root, directory, plan.port);
     if (JSON.stringify(identity(candidate)) !== JSON.stringify(plan.to)) throw new ProxyError('RUNTIME_PLAN_CHANGED', 409);
     await stopService({ directory, port: plan.port, instanceId: plan.instanceId, confirm: true, requireRunning: true, waitForExit: true });
     return activateReplacement(options, root, active, candidate);
@@ -186,7 +185,7 @@ export async function activateReplacement(options, root, active, candidate, orig
       throw Object.assign(new ProxyError('RUNTIME_RECOVERY_REQUIRED', 503),
         { result: { backupId, reason: recovery instanceof ProxyError ? recovery.code : 'SERVER_START_FAILED' } });
     }
-    throw Object.assign(new ProxyError('RUNTIME_ROLLED_BACK', 409),
+    throw Object.assign(new ProxyError('RUNTIME_RESTORED', 409),
       { result: { backupId, reason: error instanceof ProxyError ? error.code : 'RUNTIME_SWITCH_FAILED' } });
   }
 }

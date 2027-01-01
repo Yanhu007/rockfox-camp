@@ -2,7 +2,7 @@
 
 面向开发者和评审者。**现状**描述仓库已有行为；**规范**是新增或修改功能时的验收要求，不代表旧实现已全部满足。待办和分平台验收证据只登记在[实施 Checklist](product-checklist.md#待办总表)。
 
-[CLI 与 App 产品规划](product-plan.md) · [架构设计](#架构设计) · [开发规范](#开发规范) · [管理后台 UX](#管理后台-ux) · [测试规范](#测试规范) · [部署手册](deployment.md) · [CI 与发布](ci-and-release.md)
+[桌面 App 产品规划](product-plan.md) · [架构设计](#架构设计) · [开发规范](#开发规范) · [管理后台 UX](#管理后台-ux) · [测试规范](#测试规范) · [部署手册](deployment.md) · [CI 与发布](ci-and-release.md)
 
 ## 架构设计
 
@@ -43,6 +43,8 @@ flowchart LR
 [Server 本机控制通道](../packages/server/control.mjs)在初始化账户、审计与同步前独占实际状态目录对应的命名管道或 Unix 域套接字，不增加 TCP 端口。每次启动生成独立 TLS 身份和控制凭据，私有 `camp-control.json` 仅供[本机控制客户端](../packages/control-client/index.mjs)验证实例和协议，不能用 `proxy.key` 代替。Windows 创建文件时限定当前用户与 SYSTEM；Unix 使用私有目录和 `0600`。该文件不纳入备份、诊断或发布包。退出后移除；异常中断后由下一位持锁者重建。
 
 [服务生命周期](../packages/bootstrap/service.mjs)通过 `server.info` 读取当前实例和活动摘要，不触发账户刷新或客户端探测。停止和重启确认绑定 `instanceId`。有未结束请求、授权、同步或安装时返回 `SERVER_BUSY`，由调用者稍后重试；不强杀或切换端口。新生成的 macOS LaunchAgent 仅在异常退出时重启，已有的常驻启动项须单独核对。
+
+[服务升级](../packages/bootstrap/transition.mjs)和修复只使用当前 App 附带的载荷，在预览和持锁执行时都拒绝低版本。安装或激活失败才尝试恢复原服务；激活成功后不得复用旧交接凭据。临时目录链接用于原子替换，私有状态备份用于数据恢复，两者都不是历史版本选择器。
 
 [登录启动](../packages/bootstrap/startup.mjs)与进程状态分开核验。CLI 和内置设置通过受信本机入口确认；来自 HTTP 的请求即使带 `confirm: true` 也必须通过[独立系统弹窗](../packages/server/system.mjs)，不能由网页声明本机确认。只接受开关值，不接受任务名、文件、路径或命令。固定目录操作只打开当前服务数据目录。嵌入式测试默认没有这些系统权限；浏览器和控制通道测试注入替身。详见[切换方案](camp-naming.md)。
 

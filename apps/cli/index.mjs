@@ -29,16 +29,15 @@ const labels = {
   CONTROL_VERSION_MISMATCH: '本机服务协议不兼容，请先更新 Camp。',
   CONTROL_CONNECTION_FAILED: '无法验证或连接本机服务。请运行 rockfox-camp doctor。',
   RUNTIME_DIRECTORY_UNSAFE: '服务运行目录或权限不符合要求，未启动。请检查当前用户的安装位置和权限。',
-  RUNTIME_INCOMPATIBLE: '已安装服务与当前版本不兼容，请先核对升级或回退方案。',
-  RUNTIME_DOWNGRADE: '本机服务版本较新，请先更新当前安装包。需要回退时使用 rockfox-camp service rollback --plan。',
+  RUNTIME_INCOMPATIBLE: '已安装服务与当前版本不兼容，请先核对服务版本和升级要求。',
+  RUNTIME_DOWNGRADE: '本机服务版本较新，请先更新桌面应用。',
   RUNTIME_DAMAGED: '服务运行文件校验未通过。请保留用户数据并从可信安装包修复。',
   RUNTIME_REPAIR_REQUIRES_STOP: '修复前请先安全停止本机服务，并保留原端口。',
   RUNTIME_REPAIR_FAILED: '新副本未通过启动器检查，原有文件和数据已保留。',
   RUNTIME_IDENTITY_INVALID: '服务运行目录与预期配置不匹配。请核对当前用户和数据目录。',
-  RUNTIME_NO_ROLLBACK: '没有可回退的已验证版本。',
-  RUNTIME_PLAN_CHANGED: '服务或待切换的版本已变化，请重新预览。',
-  RUNTIME_ROLLED_BACK: '版本切换未完成，已重新启动原版本。',
-  RUNTIME_RECOVERY_REQUIRED: '无法确认原版本已恢复。请检查端口、服务状态及私有备份，不要重复执行切换。',
+  RUNTIME_PLAN_CHANGED: '服务或目标版本已变化，请重新预览。',
+  RUNTIME_RESTORED: '升级未完成，已恢复原服务。',
+  RUNTIME_RECOVERY_REQUIRED: '无法确认原服务已恢复。请检查端口、服务状态及私有备份，不要重复执行升级。',
   RUNTIME_SWITCH_INTERRUPTED: '发现未完成的版本切换。请先检查运行目录和原启动入口。',
   RUNTIME_NOT_CONFIGURED: '尚未配置本机服务。请先运行 rockfox-camp setup。',
   STARTUP_UNVERIFIED: '无法核对登录启动项的用户、目标或触发条件，未修改系统设置。',
@@ -46,7 +45,7 @@ const labels = {
   STARTUP_INSPECTION_FAILED: '无法核验系统登录启动设置，请检查当前用户的任务计划程序或 LaunchAgent 权限。',
   STARTUP_CHANGE_FAILED: '登录启动设置未能通过复核，请检查当前用户的系统设置。',
   STARTUP_PLATFORM_UNAVAILABLE: '当前系统未提供登录启动管理入口。',
-  STANDALONE_RUNTIME_REQUIRED: '请使用独立的 Node.js 或 Rockfox Camp 桌面应用。',
+  STANDALONE_RUNTIME_REQUIRED: '请使用 Rockfox Camp 桌面应用自带的运行环境。',
   SERVER_START_TIMEOUT: '另一个入口正在准备本机服务，请稍后重新检测。',
   INVALID_ARGUMENT: '请检查命令和选项，使用 rockfox-camp help 查看用法。',
   CONFIRMATION_REQUIRED: '此操作需要明确确认。',
@@ -91,17 +90,16 @@ function formatChange(result) {
   if (result.outcome === 'repaired') return `已修复 ${result.version} · 端口 ${result.port}。本机服务仍为停止状态。`;
   if (result.action === 'repair') return `${changeLabel(result)}\n计划 ID：${result.planId}\n从当前安装包重建服务副本，不启动服务或修改用户数据。`;
   if (result.unchanged || result.outcome === 'unchanged') return '当前服务已经使用该版本。';
-  if (result.outcome === 'activated') return `已切换到 ${result.version} · 端口 ${result.port} · 私有备份 ${result.backupId}`;
+  if (result.outcome === 'activated') return `已升级至 ${result.version} · 端口 ${result.port} · 私有备份 ${result.backupId}`;
   return `${changeLabel(result)}\n计划 ID：${result.planId}\n将暂时停止服务、备份私有状态并校验模型目录，不发送推理。`;
 }
 
 async function changeRuntime({ name, options, values, confirm, interactive }) {
-  const rollback = name === 'service rollback';
   const repair = name === 'service repair';
   if (values.apply !== undefined && (!values.apply || values.plan)) throw new ProxyError('INVALID_ARGUMENT', 400);
-  const apply = id => repair ? repairRuntime(options, id) : applyRuntimeChange(options, id, rollback);
+  const apply = id => repair ? repairRuntime(options, id) : applyRuntimeChange(options, id);
   if (values.apply) return apply(values.apply);
-  const plan = repair ? await planRuntimeRepair(options) : await planRuntimeChange(options, rollback);
+  const plan = repair ? await planRuntimeRepair(options) : await planRuntimeChange(options);
   if (values.plan || plan.unchanged) return plan;
   if (!interactive) throw Object.assign(new ProxyError('CONFIRMATION_REQUIRED', 409),
     { next: `rockfox-camp ${name} --plan，核对后使用 --apply PLAN_ID` });
@@ -140,9 +138,8 @@ export const commands = {
   start: { help: '启动或连接后台服务', run: ({ options }) => startService(options) },
   stop: { help: '安全停止服务，可绑定已核对的实例', flags: 'confirm instance', run: changeService },
   restart: { help: '沿用当前端口重启服务', flags: 'confirm', run: changeService },
-  'service update': { help: '切换到当前安装包的服务版本', flags: 'plan apply', run: changeRuntime, format: formatChange },
+  'service update': { help: '升级至当前应用附带的服务版本', flags: 'plan apply', run: changeRuntime, format: formatChange },
   'service repair': { help: '从当前安装包重建已停用的服务副本', flags: 'plan apply', run: changeRuntime, format: formatChange },
-  'service rollback': { help: '切回上一兼容版本', flags: 'plan apply', run: changeRuntime, format: formatChange },
   'service startup': {
     help: '核对服务登录启动，--set on|off 单独设置下次登录行为', flags: 'set confirm', run: startup, ops: ['service.startup.set'],
     format: s => s.kind === 'unverified' ? labels.STARTUP_UNVERIFIED

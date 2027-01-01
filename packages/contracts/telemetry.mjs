@@ -46,7 +46,7 @@ export function isDailyReport(row) {
     || !['new', 'existing', 'unknown', 'none'].includes(row.activation)
     || typeof row.first_in_week !== 'boolean' || typeof row.first_in_month !== 'boolean'
     || !(row.retention_day === null || RETENTION_DAYS.includes(row.retention_day))
-    || ![null, 'up', 'same', 'down'].includes(row.version_change)) return false;
+    || ![null, 'up', 'same'].includes(row.version_change)) return false;
   if (row.activation !== 'none' && (!row.first_in_week || !row.first_in_month
     || row.retention_day !== null || row.version_change !== null)) return false;
   return (row.day !== weekStart(row.day) || row.first_in_week)
@@ -54,8 +54,7 @@ export function isDailyReport(row) {
 }
 
 const desktopTargets = ['macos-arm64', 'macos-x64', 'windows-arm64', 'windows-x64'];
-const serverTargets = [...desktopTargets, 'linux-x64', 'linux-arm64'];
-export const campTargets = { desktop: desktopTargets, cli: serverTargets, portal: serverTargets };
+export const campTargets = { desktop: desktopTargets, cli: desktopTargets, portal: desktopTargets };
 
 export function supportsTarget(targets, { entry, platform, arch }) {
   return Object.hasOwn(targets, entry) && targets[entry].includes(`${platform}-${arch}`);

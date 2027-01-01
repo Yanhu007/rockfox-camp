@@ -84,6 +84,9 @@ test('offline commands and declined setup do not initialize state, open a browse
   assert.equal((await cli(['service', 'startup', '--set', 'on'], 4)).code, 'CONFIRMATION_REQUIRED');
   assert.equal((await cli(['service', 'startup', '--set', 'maybe'], 2)).code, 'INVALID_ARGUMENT');
   assert.equal((await cli(['service', 'migrate', '--plan'], 2)).code, 'INVALID_ARGUMENT');
+  assert.doesNotMatch((await cli(['service', '--help'])).help, /rollback|回退/);
+  assert.equal((await cli(['service', 'rollback', '--plan'], 2)).code, 'INVALID_ARGUMENT');
+  assert.equal((await cli(['service', 'rollback', '--apply', 'a'.repeat(64)], 2)).code, 'INVALID_ARGUMENT');
   assert.equal((await cli(['system', 'open-directory'], 4)).code, 'CONFIRMATION_REQUIRED');
   assert.equal((await cli(['portal', '--print-url'], 5)).code, 'SERVER_NOT_RUNNING');
   assert.equal((await cli(['portal', '--page', 'https://example.invalid'], 2)).code, 'INVALID_ARGUMENT');
