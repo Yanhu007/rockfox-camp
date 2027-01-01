@@ -194,8 +194,10 @@ function metricSummary(records, active, maximumConcurrent) {
     ['chat', 'messages', 'responses'].includes(record.action));
   const inference = allInference.filter(record => record.requestSource === 'client');
   const checks = allInference.filter(record => record.requestSource === 'admin');
+  const remote = allInference.filter(record => record.requestSource === 'remote');
   const successful = inference.filter(record => record.outcome === 'success').length;
   const successfulChecks = checks.filter(record => record.outcome === 'success').length;
+  const successfulRemote = remote.filter(record => record.outcome === 'success').length;
   const durations = inference.filter(record => record.outcome === 'success')
     .map(record => record.durationMs).filter(Number.isFinite);
   const errorCounts = {};
@@ -225,6 +227,9 @@ function metricSummary(records, active, maximumConcurrent) {
     checkCount: checks.length,
     successfulChecks,
     failedChecks: checks.length - successfulChecks,
+    remoteRequests: remote.length,
+    remoteSuccessfulRequests: successfulRemote,
+    remoteFailedRequests: remote.length - successfulRemote,
     successRate: inference.length >= 3
       ? Math.round(successful / inference.length * 1000) / 10
       : null,
@@ -613,7 +618,7 @@ async function inspectClients({ directory, home, platform, env, url, m365Support
 }
 
 const diagnosticFields = [
-  'timestamp', 'id', 'source', 'requestSource', 'action', 'provider', 'outcome', 'phase', 'code', 'status',
+  'timestamp', 'id', 'source', 'requestSource', 'remoteKeyId', 'publicModel', 'action', 'provider', 'outcome', 'phase', 'code', 'status',
   'clientId', 'clientSlot', 'durationMs', 'bytes', 'model', 'wire', 'stream', 'providerAccount', 'githubAccount',
   'upstreamWire', 'webSearchDisabled', 'finishReason', 'streamDone', 'streamTail', 'streamIssue',
   'firstTokenMs', 'modelCount', 'cacheTtlAdaptations', 'reason', 'upstreamCode', 'rejectedToolType', 'restartRequired', 'target',
@@ -699,6 +704,7 @@ export function createAdminConsole({
   antigravityLauncher,
   clientHubOptions,
   system,
+  remoteManager,
   development = false,
 }) {
   const sessionCookie = development ? `${SESSION_COOKIE}_dev` : SESSION_COOKIE;
@@ -1958,6 +1964,7 @@ export function createAdminConsole({
       clients: inspection.clients,
       antigravity: sessions,
       clientHub,
+      remote: remoteManager ? remoteManager.status() : null,
       limits: {
         maximumConcurrent,
         maximumRequestBytes: maximum,
@@ -2272,6 +2279,30 @@ export function createAdminConsole({
       await verifyDesktop(runtime, client, supplier);
       await initializeHub(runtime);
       return { members: await hub.membership(client, true) };
+    }
+    if (id.startsWith('remote.')) {
+      if (!remoteManager) throwAdmin('REMOTE_ACCESS_UNAVAILABLE', 503);
+      if (id === 'remote.status') return remoteManager.status();
+      if (id === 'remote.keys.list') return { keys: remoteManager.listKeys() };
+      if (body.confirm !== true) throwAdmin('REMOTE_CONFIRMATION_REQUIRED', 409);
+      if (id === 'remote.config.set') return remoteManager.updateConfig(body);
+      if (id === 'remote.keys.revoke') return { key: await remoteManager.revokeKey(body.keyId) };
+      if (!localControl) {
+        throwAdmin('REMOTE_KEY_LOCAL_CONTROL_ONLY', 403,
+          'Remote API keys can only be created or rotated via the local Camp CLI or desktop app, never over HTTP.');
+      }
+      if (id === 'remote.keys.create') {
+        const created = await remoteManager.createKey(body);
+        const status = remoteManager.status();
+        return {
+          ...created,
+          endpoint: status.publicUrl ? {
+            baseUrl: `${status.publicUrl}/v1`,
+            anthropicBaseUrl: status.publicUrl,
+          } : null,
+        };
+      }
+      if (id === 'remote.keys.rotate') return remoteManager.rotateKey(body.keyId);
     }
     await initializeHub(runtime);
     if (id === 'clients.shortcuts') return shortcuts(runtime, force);

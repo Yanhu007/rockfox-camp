@@ -52,6 +52,14 @@ const routes = [
   ['jobs.list', 'GET', 'clients/jobs', 'read'],
   ['jobs.show', 'GET', 'clients/jobs/:jobId', 'read', 'jobId'],
   ['jobs.cancel', 'POST', 'clients/jobs/:jobId/cancel', 'cancel', 'jobId'],
+  ['remote.status', 'GET', 'remote', 'read'],
+  ['remote.config.set', 'POST', 'remote/config', 'write',
+    'enabled mode listenHost listenPort publicUrl tlsCertPath tlsKeyPath maxConcurrent publishedModels confirm'],
+  ['remote.keys.list', 'GET', 'remote/keys', 'read'],
+  ['remote.keys.create', 'POST', 'remote/keys', 'write',
+    'name allowedModels expiresAt rateLimitPerMinute maxConcurrent dailyLimit monthlyLimit confirm'],
+  ['remote.keys.rotate', 'POST', 'remote/keys/:keyId/rotate', 'write', 'keyId confirm'],
+  ['remote.keys.revoke', 'POST', 'remote/keys/:keyId/revoke', 'remove', 'keyId confirm'],
   // Compatibility endpoints use the same dispatch, but are not exported over the local control channel.
   ['legacy.github.list', 'GET', 'github/accounts', 'read'],
   ['legacy.github.default', 'POST', 'github/accounts/default', 'write'],
@@ -74,11 +82,15 @@ const byId = new Map(operations.filter(op => !op.legacy).map(op => [op.id, op]))
 
 export function portalOperation(method, pathname) {
   const match = /^\/admin\/api\/clients\/(?:members\/([\w-]+)|jobs\/([\da-f-]+)(\/cancel)?)$/.exec(pathname);
+  const remoteKeyMatch = /^\/admin\/api\/remote\/keys\/(rkey-[1-9]\d*|[^/]+)\/(rotate|revoke)$/.exec(pathname);
   let params = {};
   if (match) {
     params = match[1] ? { client: match[1] } : { jobId: match[2] };
     pathname = match[1] ? '/admin/api/clients/members/:client'
       : `/admin/api/clients/jobs/:jobId${match[3] || ''}`;
+  } else if (remoteKeyMatch) {
+    params = { keyId: remoteKeyMatch[1] };
+    pathname = `/admin/api/remote/keys/:keyId/${remoteKeyMatch[2]}`;
   } else if (pathname.includes(':')) {
     throw new ProxyError('ADMIN_ROUTE_NOT_FOUND', 404);
   }
@@ -93,12 +105,15 @@ export function controlOperation(id, input) {
   if (!input || typeof input !== 'object' || Array.isArray(input)
     || Object.keys(input).some(key => !operation.fields.includes(key))
     || (operation.fields.includes('planId') && (typeof input.planId !== 'string' || !input.planId))
-    || (operation.fields.includes('jobId') && !/^[\da-f-]{36}$/.test(input.jobId))) {
+    || (operation.fields.includes('jobId') && !/^[\da-f-]{36}$/.test(input.jobId))
+    || (operation.fields.includes('keyId') && (typeof input.keyId !== 'string' || !input.keyId || input.keyId.length > 64))) {
     throw new ProxyError('INVALID_OPERATION_INPUT', 400);
   }
   for (const [key, value] of Object.entries(input)) {
     if (['supplier', 'target'].includes(key)) {
       if (value != null && (typeof value !== 'object' || Array.isArray(value))) throw new ProxyError('INVALID_OPERATION_INPUT', 400);
+    } else if (['publishedModels', 'allowedModels'].includes(key)) {
+      if (value != null && !Array.isArray(value)) throw new ProxyError('INVALID_OPERATION_INPUT', 400);
     } else if (['confirm', 'restart', 'replace', 'launch', 'enabled', 'force'].includes(key)) {
       if (typeof value !== 'boolean') throw new ProxyError('INVALID_OPERATION_INPUT', 400);
     } else if (value != null && !['string', 'number', 'boolean'].includes(typeof value)) {
