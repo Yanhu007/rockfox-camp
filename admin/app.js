@@ -2706,9 +2706,9 @@ function handlePageClick(event) {
   if (action === 'disable-remote-access') {
     void (async () => {
       try {
-        await api('/admin/api/remote/config', { method: 'POST', body: { enabled: false, mode: 'local', confirm: true } });
+        await post('/admin/api/remote/config', { enabled: false, mode: 'local', confirm: true });
         showToast('已关闭远程共享', '远程推理入口已停止，已有密钥状态保持不变。');
-        await loadState(true);
+        await loadState({ silent: true });
       } catch (error) {
         showToast('关闭远程共享失败', errorMessage(error), true);
       }
@@ -2720,9 +2720,9 @@ function handlePageClick(event) {
     if (!keyId) return;
     void (async () => {
       try {
-        await api(`/admin/api/remote/keys/${encodeURIComponent(keyId)}/revoke`, { method: 'POST', body: { confirm: true } });
+        await post(`/admin/api/remote/keys/${encodeURIComponent(keyId)}/revoke`, { confirm: true });
         showToast('远程密钥已撤销', `${keyId} 已永久失效并中止相关在途请求。`);
-        await loadState(true);
+        await loadState({ silent: true });
       } catch (error) {
         showToast('撤销远程密钥失败', errorMessage(error), true);
       }

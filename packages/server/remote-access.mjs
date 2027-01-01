@@ -122,6 +122,9 @@ function validateConfig(input, previous = defaultState().config) {
   if (typeof mode !== 'string' || !VALID_MODES.has(mode)) {
     throw new ProxyError('INVALID_REMOTE_CONFIG', 400);
   }
+  if (input.enabled === true && mode === 'local') {
+    throw new ProxyError('INVALID_REMOTE_CONFIG', 400, 'Specify mode "lan" or "public" when enabling remote access.');
+  }
   const enabled = mode === 'local' ? false : (input.enabled !== undefined ? Boolean(input.enabled) : previous.enabled);
   const listenHost = input.listenHost !== undefined ? validateListenHost(input.listenHost) : previous.listenHost;
   const listenPort = input.listenPort !== undefined ? validateListenPort(input.listenPort) : previous.listenPort;

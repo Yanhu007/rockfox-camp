@@ -161,6 +161,25 @@ test('RG0 & RG1.1: remote access is disabled by default, gated during candidate 
   assert.equal(initial.mode, 'local');
   assert.equal(initial.listening, false);
 
+  // Enabling remote access without switching mode away from 'local' must fail explicitly rather than silently succeeding.
+  await assert.rejects(
+    f.gateway.invoke('remote.config.set', {
+      enabled: true,
+      publicUrl: 'https://camp.example.com',
+      confirm: true,
+    }),
+    { code: 'INVALID_REMOTE_CONFIG', status: 400 },
+  );
+  await assert.rejects(
+    f.gateway.invoke('remote.config.set', {
+      enabled: true,
+      mode: 'local',
+      publicUrl: 'https://camp.example.com',
+      confirm: true,
+    }),
+    { code: 'INVALID_REMOTE_CONFIG', status: 400 },
+  );
+
   const configured = await f.gateway.invoke('remote.config.set', {
     enabled: true,
     mode: 'public',
