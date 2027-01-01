@@ -1,9 +1,24 @@
 import { isInferenceInRange } from './usage.mjs';
 
 const INFERENCE_ACTIONS = new Set(['chat', 'messages', 'responses']);
+const REMOTE_ADMISSION_CODES = new Set([
+  'REMOTE_QUOTA_EXCEEDED',
+  'REMOTE_RATE_LIMITED',
+  'REMOTE_CONCURRENCY_LIMITED',
+  'REMOTE_GATEWAY_BUSY',
+  'INVALID_REMOTE_KEY',
+  'REMOTE_KEY_REVOKED',
+  'REMOTE_KEY_EXPIRED',
+  'REMOTE_KEY_ROTATED',
+  'REMOTE_ACCESS_DISABLED',
+]);
 
 function isLocalLimit(record) {
   return ['GATEWAY_BUSY', 'CONCURRENCY_LIMIT_EXCEEDED'].includes(record.code);
+}
+
+function isRemoteAdmissionRejection(record) {
+  return record.requestSource === 'remote' && REMOTE_ADMISSION_CODES.has(record.code);
 }
 
 function isRateLimitRecord(record) {
@@ -59,7 +74,8 @@ export function analyzeRuntimeHealth({
     Number.isFinite(Date.parse(record.timestamp))
     && Date.parse(record.timestamp) >= cutoff
     && Date.parse(record.timestamp) <= now);
-  const recentInference = recent.filter(record => INFERENCE_ACTIONS.has(record.action) && !isLocalLimit(record));
+  const recentInference = recent.filter(record =>
+    INFERENCE_ACTIONS.has(record.action) && !isLocalLimit(record) && !isRemoteAdmissionRejection(record));
   const findings = [];
 
   // 1. Active catalog/auth findings from current provider summaries (immediate, observable state).

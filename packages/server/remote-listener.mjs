@@ -431,6 +431,7 @@ export function createRemoteListener({
           readFile(cfg.tlsCertPath, 'utf8'),
           readFile(cfg.tlsKeyPath, 'utf8'),
         ]);
+        if (isClosing()) return;
         next = createHttpsServer({ cert, key }, (req, res) => {
           const op = handle(req, res);
           pending.add(op);
@@ -438,6 +439,7 @@ export function createRemoteListener({
         });
         nextProtocol = 'https';
       } else {
+        if (isClosing()) return;
         next = createHttpServer((req, res) => {
           const op = handle(req, res);
           pending.add(op);
@@ -458,6 +460,12 @@ export function createRemoteListener({
     } catch (error) {
       try { next.close(); } catch {}
       lastError = error.code === 'EADDRINUSE' ? 'REMOTE_PORT_BUSY' : 'REMOTE_LISTEN_FAILED';
+      return;
+    }
+    if (isClosing()) {
+      const closed = new Promise(resolve => next.close(() => resolve()));
+      next.closeAllConnections();
+      await closed;
       return;
     }
     const addr = next.address();
@@ -512,8 +520,10 @@ export function createRemoteListener({
         maxConcurrent: limits.maxConcurrent,
       };
     },
-    async close() {
-      await stopListener('GATEWAY_SHUTDOWN');
+    close() {
+      const task = syncQueue.then(() => stopListener('GATEWAY_SHUTDOWN'));
+      syncQueue = task.catch(() => {});
+      return task;
     },
   };
 }

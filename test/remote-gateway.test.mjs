@@ -240,6 +240,13 @@ test('RG0 & RG1.1: remote access is disabled by default, gated during candidate 
     await new Promise(r => setTimeout(r, 20));
   }
   assert.equal(candidate.gateway.remoteStatus().listening, true);
+
+  // Closing immediately after finishValidation() must serialize with sync() and never leak a listener.
+  await candidate.gateway.close();
+  const raceCandidate = await createFixture(t, { directory: f.directory, validating: true });
+  raceCandidate.gateway.finishValidation(() => {});
+  await raceCandidate.gateway.close();
+  assert.equal(raceCandidate.gateway.remoteStatus().listening, false);
 });
 
 test('RG1.2: plaintext keys are only issued via local control channel, never via HTTP Portal, and never persisted or logged', async t => {
@@ -407,20 +414,33 @@ test('RG1.3 & RG1.4: public catalog hides internal accounts, routes all 3 wires,
   assert.equal(stillOverQuota.status, 429);
   assert.equal((await stillOverQuota.json()).error.code, 'REMOTE_QUOTA_EXCEEDED');
 
-  // Audit & usage isolation: remote calls (3 succeeded + 2 quota-rejected = 5) do not pollute local client metrics.
+  // Trigger one more quota rejection (3 total 429s) and verify healthAnalysis does NOT misclassify it as upstream rate limiting.
+  const thirdOverQuota = await fetch(`${remoteUrl}/v1/responses`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${rotated.apiKey}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model: 'public-gpt', input: 'hi' }),
+  });
+  assert.equal(thirdOverQuota.status, 429);
+
+  // Audit & usage isolation: remote calls (3 succeeded + 3 quota-rejected = 6) do not pollute local client metrics or upstream health.
   const state = await f.gateway.invoke('overview');
   assert.equal(state.metrics.totalRequests, 0);
-  assert.equal(state.metrics.remoteRequests, 5);
+  assert.equal(state.metrics.remoteRequests, 6);
   assert.equal(state.metrics.remoteSuccessfulRequests, 3);
-  assert.equal(state.metrics.remoteFailedRequests, 2);
+  assert.equal(state.metrics.remoteFailedRequests, 3);
+  assert.equal(
+    state.health.findings.some(item => ['rate_limited', 'auth_failed'].includes(item.category)),
+    false,
+    'Remote quota/key rejections must not be misclassified as upstream provider rate_limited or auth_failed',
+  );
   const usage = await f.gateway.invoke('usage.summary', { range: '24h' });
-  assert.equal(usage.remoteRequests, 5);
+  assert.equal(usage.remoteRequests, 6);
   assert.equal(usage.clientRequests, 0);
   assert.equal(usage.byRemoteKey.length, 1);
   assert.equal(usage.byRemoteKey[0].keyId, keyA.key.id);
-  assert.equal(usage.byRemoteKey[0].requests, 5);
+  assert.equal(usage.byRemoteKey[0].requests, 6);
   assert.equal(usage.byRemoteKey[0].successfulRequests, 3);
-  assert.equal(usage.byRemoteKey[0].failedRequests, 2);
+  assert.equal(usage.byRemoteKey[0].failedRequests, 3);
 
   // Per-key rate limit returns 429 REMOTE_RATE_LIMITED.
   const keyRate = await f.gateway.invoke('remote.keys.create', {
